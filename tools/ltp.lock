@@ -1,0 +1,4 @@
+# The Linux Test Project (GPL), whose tests of system calls are run as
+# programs on arcane (tools/make-ltp.sh; the part "ltp" of tools/test-boot.sh): built
+# into build/, never part of arcane.
+https://github.com/linux-test-project/ltp/releases/download/20240524/ltp-full-20240524.tar.xz 2b7c07bb281b7ec49981eeb06c4b66f147b103977254632678d384034f6e9663

@@ -7,13 +7,13 @@ use core::ptr::addr_of_mut;
 
 use jinxed::linux::abi::*;
 use jinxed::linux::fds::Fd;
-use jinxed::linux::jobs::{may_join, plus, rusage, stopped, Job, Who, CONTINUED, LIMITS, RLIMIT_NOFILE};
+use jinxed::linux::jobs::{may_join, plus, rusage, stopped, Job, Who, CONTINUED, LIMITS, RLIMIT_NOFILE, SLACK};
 use jinxed::linux::pending::{self as pend, Info};
 use jinxed::linux::signal::NSIG;
-use jinxed::tasks::{Slots, WaitChild, MAX_TASKS};
+use jinxed::tasks::{Slots, WaitChild, JSH, MAX_TASKS};
 
 use super::mem::{bytes, user};
-use super::{proc, signal, Lx};
+use super::{proc, ptrace, signal, Lx};
 use crate::process::Space;
 use crate::{cputime, sched};
 
@@ -45,7 +45,10 @@ pub fn of(lx: &Lx) -> &'static mut Job {
 
 /// The task in `slot` started as a copy of the one in `parent`.
 pub fn started(slot: usize, parent: usize) {
-    let new = at(parent).child(sched::id_of(slot));
+    let mut new = at(parent).child(sched::id_of(slot));
+    // Its filters are those of the thread that makes it, not its program's.
+    let me = at(sched::current_slot());
+    (new.seccomp, new.no_new_privs) = (me.seccomp, me.no_new_privs);
     *at(slot) = new;
 }
 
@@ -88,11 +91,15 @@ pub fn unwatch(slot: usize) {
 /// may wait for that, and gets SIGCHLD.
 pub fn told(linux: u64, sig: u32) {
     let Some(slot) = sched::slot_of(signal::lx_at(linux).leader) else { return };
+    // Its tracer hears it from the thread itself.
+    if ptrace::traced(slot) && ptrace::tracer(slot) == sched::id_of(sched::parent_slot(slot)) {
+        return;
+    }
     at(slot).event = if sig == 0 { CONTINUED } else { stopped(sig) };
     let parent = sched::parent_slot(slot);
     sched::wake_parent(parent);
     let (code, status) = if sig == 0 { (pend::CLD_CONTINUED, pend::SIGCONT) } else { (pend::CLD_STOPPED, sig) };
-    signal::child_stopped(parent, Info { sig: pend::SIGCHLD, code, pid: sched::id_of(slot), uid: UID, status: status as i64 });
+    signal::child_stopped(parent, Info { sig: pend::SIGCHLD, code, pid: sched::id_of(slot), uid: UID, status: status as i64, errno: 0 });
 }
 
 const WNOHANG: u64 = 1;
@@ -108,6 +115,10 @@ fn wait(lx: &Lx, who: Who, options: u64) -> Result<Option<(u32, u32, Job)>, i64>
     loop {
         let mut pick = |slot: usize, id: u32| who.is(id, at(slot).pgid);
         let keep = options & WNOWAIT != 0 || options & WEXITED == 0;
+        let is = |id: u32, pgid: u32| who.is(id, pgid);
+        if let Some((id, status)) = ptrace::waited(lx.leader, options & WNOWAIT != 0, is) {
+            return Ok(Some((id, status, sched::any_slot(id).map_or(Job::new(id, id), |s| *at(s)))));
+        }
         match sched::wait_child(lx.leader, keep, &mut pick) {
             WaitChild::Done(slot, id, o) if options & WEXITED != 0 => {
                 let c = *at_id(slot, id);
@@ -116,7 +127,7 @@ fn wait(lx: &Lx, who: Who, options: u64) -> Result<Option<(u32, u32, Job)>, i64>
                 }
                 return Ok(Some((id, proc::status(o), c)));
             }
-            WaitChild::NoChild => return Err(-ECHILD),
+            WaitChild::NoChild if !ptrace::traces(lx.leader, is) => return Err(-ECHILD),
             _ => {}
         }
         let me = sched::slot_of(lx.leader).unwrap_or(0);
@@ -161,6 +172,9 @@ pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         if at != 0 {
             user(lx, root, at, len, true).ok_or(-EFAULT)?;
         }
+    }
+    if a[0] as i32 == i32::MIN {
+        return Err(-ESRCH);
     }
     let who = Who::from_pid(a[0] as i32, of(lx).pgid);
     let Some((id, status, job)) = wait(lx, who, a[2] | WEXITED)? else { return Ok(0) };
@@ -208,11 +222,12 @@ pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         let info = got.map_or([0; 128], |(id, st, _)| {
             let (code, status) = match st {
                 CONTINUED => (pend::CLD_CONTINUED, pend::SIGCONT),
+                _ if st & 0xff == 0x7f && ptrace::traces(lx.leader, |t, _| t == id) => (4, st >> 8), // CLD_TRAPPED
                 _ if st & 0xff == 0x7f => (pend::CLD_STOPPED, st >> 8),
                 _ if st & 0x7f == 0 => (pend::CLD_EXITED, st >> 8),
                 _ => (pend::CLD_KILLED, st & 0x7f),
             };
-            Info { sig: pend::SIGCHLD, code, pid: id, uid: UID, status: status as i64 }.to_bytes()
+            Info { sig: pend::SIGCHLD, code, pid: id, uid: UID, status: status as i64, errno: 0 }.to_bytes()
         });
         user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.copy_from_slice(&info);
     }
@@ -348,7 +363,9 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         2 => put(lx, root, a[1], &of(lx).parent_death.to_le_bytes()),
         3 => Ok(1), // GET_DUMPABLE
         4 | 8 if a[1] <= 1 => Ok(0), // SET_DUMPABLE, SET_KEEPCAPS: nothing to dump or keep
-        7 | 21 => Ok(0), // GET_KEEPCAPS, GET_SECCOMP
+        7 => Ok(0), // GET_KEEPCAPS
+        21 => Ok(super::seccomp::mode(me).0 as i64),
+        22 => super::seccomp::set(lx, root, a),
         15 => {
             let mut name = [0u8; 15];
             // As far as it can be read: a short name may end a page.
@@ -366,16 +383,42 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             put(lx, root, a[1], &name)
         }
         23 if a[1] <= 40 => Ok(0), // CAPBSET_READ: no capabilities
-        29 => Ok(0),               // SET_TIMERSLACK
-        30 => Ok(50_000),
-        37 => put(lx, root, a[1], &[0; 4]), // GET_CHILD_SUBREAPER
+        25 => put(lx, root, a[1], &1u32.to_le_bytes()), // GET_TSC: it can be read
+        26 if a[1] == 1 => Ok(0),
+        29 => {
+            at(me).slack = if a[1] == 0 { SLACK } else { a[1].min(i32::MAX as u64) as u32 };
+            Ok(0)
+        }
+        30 => Ok(at(me).slack as i64),
+        36 => {
+            of(lx).takes_in = a[1] != 0;
+            Ok(0)
+        }
+        37 => put(lx, root, a[1], &(of(lx).takes_in as u32).to_le_bytes()),
         38 if a[1..5] == [1, 0, 0, 0] => {
             at(me).no_new_privs = true;
             Ok(0)
         }
-        39 => Ok(at(me).no_new_privs as i64),
-        _ => Err(-EINVAL), // SET_VMA, SET_SECCOMP, SET_CHILD_SUBREAPER...
+        39 if a[1..5] == [0; 4] => Ok(at(me).no_new_privs as i64),
+        _ => Err(-EINVAL), // SET_VMA...
     }
+}
+
+/// Who takes in the children of the task in `slot` when it ends: the nearest
+/// Linux program above it that asked to (PR_SET_CHILD_SUBREAPER), or jsh.
+pub fn heir(slot: usize) -> usize {
+    let mut s = slot;
+    // (No longer way up than there are tasks.)
+    for _ in 0..MAX_TASKS {
+        s = sched::parent_slot(s);
+        if s == JSH || sched::linux_of(s) == 0 || sched::linux_of(slot) == 0 {
+            break;
+        }
+        if at(s).takes_in && !sched::is_thread(s) {
+            return s;
+        }
+    }
+    JSH
 }
 
 /// The task in `slot` calls itself `to` (15 bytes at most, up to a 0).
@@ -417,6 +460,28 @@ const ATTR: u64 = 48;
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let root = s.root;
     Some(super::result(match n {
+        // (All but SCHED_YIELD and the priorities, by number.)
+        nr::SCHED_SETPARAM | nr::SCHED_GETPARAM | nr::SCHED_SETSCHEDULER | nr::SCHED_GETSCHEDULER | nr::SCHED_RR_GET_INTERVAL if (a[0] as i32) < 0 => Err(-EINVAL),
+        nr::SCHED_SETPARAM | nr::SCHED_GETPARAM if a[1] == 0 => Err(-EINVAL),
+        nr::IOPRIO_GET => match a[0].checked_sub(1).map(|w| priorities(lx, w, a[1])).ok_or(-EINVAL) {
+            // The highest: the lowest number.
+            Ok(Ok(all)) => all.map(|j| j.ioprio as i64).min().ok_or(-ESRCH),
+            Ok(Err(e)) | Err(e) => Err(e),
+        },
+        nr::IOPRIO_SET => (|| {
+            // Its class (none, real time, best effort, idle) and level.
+            match (a[2] >> 13, a[2] & 0x1fff) {
+                (0, 0) | (2, 0..=7) | (3, _) => {}
+                (1, 0..=7) => return Err(-EPERM),
+                _ => return Err(-EINVAL),
+            }
+            let mut r = Err(-ESRCH);
+            for j in priorities(lx, a[0].checked_sub(1).ok_or(-EINVAL)?, a[1])? {
+                j.ioprio = a[2] as u16;
+                r = Ok(0);
+            }
+            r
+        })(),
         nr::GETPGRP => Ok(of(lx).pgid as i64),
         nr::GETPGID => process(lx, a[0]).map(|s| at(s).pgid as i64),
         nr::GETSID => process(lx, a[0]).map(|s| at(s).sid as i64),
@@ -574,6 +639,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
 fn pid_of(lx: &mut Lx, fd: u64) -> Result<u32, i64> {
     match lx.fds.get(fd as i32 as i64) {
         Some(Fd::Pid { id, .. }) => Ok(*id),
+        // Its folder in /proc, as before there was `pidfd_open`.
+        Some(Fd::Dir { open }) => super::opens::get(*open).path.as_str().strip_prefix("/proc/").and_then(|p| p.parse().ok()).ok_or(-EBADF),
         _ => Err(-EBADF),
     }
 }

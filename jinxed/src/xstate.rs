@@ -100,9 +100,54 @@ pub fn read(area: &mut [u8], frame: &[u8], features: u64, mxcsr: u32) {
     }
 }
 
+/// The x87 and SSE registers of `area`, as `fxsave` gives them: where the CPU
+/// only told that they are as after a reset, what is there is old.
+pub fn legacy(area: &[u8]) -> [u8; LEGACY] {
+    let mut b: [u8; LEGACY] = area[..LEGACY].try_into().unwrap();
+    let has = if area.len() > LEGACY { u64_at(area, LEGACY) } else { X87_SSE };
+    if has & 1 == 0 {
+        b[..24].fill(0);
+        b[32..160].fill(0);
+        b[..2].copy_from_slice(&CONTROL);
+    }
+    if has & 2 == 0 {
+        b[160..416].fill(0);
+    }
+    b
+}
+
+/// Puts them in `area`, the others staying: only the bits of MXCSR in `mxcsr`,
+/// as others would fault when jinxed loads them.
+pub fn set_legacy(area: &mut [u8], b: &[u8; LEGACY], mxcsr: u32) {
+    area[..LEGACY].copy_from_slice(b);
+    let m = u32_at(b, 24) & mxcsr;
+    area[24..28].copy_from_slice(&m.to_le_bytes());
+    if area.len() > LEGACY {
+        area[LEGACY] |= X87_SSE as u8;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_debugger_reads_and_writes_the_old_ones() {
+        let mut a = area();
+        assert_eq!(legacy(&a), a[..LEGACY]);
+        // Told as reset: AVX is all there is.
+        a[LEGACY] = AVX as u8;
+        let b = legacy(&a);
+        assert_eq!((&b[..24], &b[32..416]), (&[&CONTROL[..], &[0; 22]].concat()[..], &[0; 384][..]));
+        assert_eq!(b[24..28], MXCSR);
+        let upper = a[LEGACY + HEADER..].to_vec();
+        set_legacy(&mut a, &[0xFF; LEGACY], 0xffbf);
+        assert_eq!((u32_at(&a, 24), u64_at(&a, LEGACY)), (0xffbf, ALL & 7));
+        assert_eq!((legacy(&a)[160], &a[LEGACY + HEADER..]), (0xFF, &upper[..]));
+        let mut small = [7; LEGACY];
+        set_legacy(&mut small, &[1; LEGACY], 0);
+        assert_eq!((legacy(&small)[0], legacy(&small)[24]), (1, 0));
+    }
 
     const SIZE: usize = 2688;
     const ALL: u64 = X87_SSE | AVX | AVX512;

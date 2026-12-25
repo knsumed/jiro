@@ -73,7 +73,7 @@ pub fn tick(now: u64) {
         if t.sig == 0 {
             continue;
         }
-        let info = Info { sig: t.sig, code: SI_TIMER, pid: id as u32, uid: t.over as u32, status: t.value };
+        let info = Info { sig: t.sig, code: SI_TIMER, pid: id as u32, uid: t.over as u32, status: t.value, errno: 0 };
         match t.thread {
             0 => t.over = signal::ring(at, None, info) as u64,
             who => {

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -118,6 +119,9 @@ static void about_me(char **argv) {
     CHECK(n == (int)(strlen(argv[0]) + strlen(argv[1]) + 2) && !strcmp(p, argv[0]) && !strcmp(p + strlen(p) + 1, argv[1]), "cmdline");
     CHECK(pread(fd, p, 3, 1) == 3 && !memcmp(p, argv[0] + 1, 3) && pread(fd, p, 3, 1 << 30) == 0, "cmdline, from the middle");
     close(fd);
+    unsigned long *aux = (void *)slurp("/proc/self/auxv", 5);
+    while (aux[0] && aux[0] != AT_ENTRY) aux += 2;
+    CHECK(aux[0] == AT_ENTRY && aux[1] == getauxval(AT_ENTRY), "auxv");
     CHECK(!strncmp(slurp("/proc/self/environ", 5), "HOME=/arcane/home", 16), "environ");
     CHECK(readlink("/proc/self/exe", to, 255) > 0 && stat(to, &a) == 0 && stat("/proc/self/exe", &b) == 0 && a.st_ino == b.st_ino, "exe");
     CHECK(getcwd(p, sizeof p) && memset(to, 0, 256) && readlink("/proc/self/cwd", to, 255) > 0 && !strcmp(p, to), "cwd");

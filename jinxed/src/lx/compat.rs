@@ -33,8 +33,13 @@ extern "C" fn jinxed_linux_syscall32(r: &mut Regs) {
     // changes that segment (`set_thread_area`, `execve`, `clone`) would
     // make the iretq that returns to it fault in jinxed.
     r.ss = crate::arch::gdt::USER_DATA as u64;
-    let n = r.rax as u32;
-    let a = [r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp].map(|v| v & 0xffff_ffff);
+    let (n, a) = match super::before(lx, r, r.rax as u32 as u64) {
+        Ok((n, a)) => (n as u32, a),
+        Err((n, a, v)) => {
+            r.rax = v as u32 as u64;
+            return super::finish(r, n, u64::MAX, a);
+        }
+    };
     let (x86, v) = match i386::call(n) {
         Some(Call::Same(x)) => (x, super::syscall(s, lx, r, x, a)),
         Some(Call::Own) => {

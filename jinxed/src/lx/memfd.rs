@@ -145,7 +145,7 @@ pub fn create(lx: &mut Lx, root: u64, name: u64, flags: u64) -> Result<i64, i64>
     if flags & !(CLOEXEC | ALLOW_SEALING | NOEXEC_SEAL | EXEC) != 0 || flags & (NOEXEC_SEAL | EXEC) == NOEXEC_SEAL | EXEC {
         return Err(-EINVAL);
     }
-    cstr(lx, root, name, &mut [0; 250]).map_err(|_| -EINVAL)?;
+    cstr(lx, root, name, &mut [0; 250]).map_err(|e| if e == -EFAULT { e } else { -EINVAL })?;
     let (id, gen) = new_or_collect(0)?;
     // MFD_NOEXEC_SEAL: sealable, and never executable (as Linux).
     if flags & NOEXEC_SEAL != 0 {

@@ -44,6 +44,9 @@ pub enum Fd {
     Timer { id: u8, gen: u16, nonblock: bool },
     /// Files and folders watched for changes (`inotify_init`).
     Notify { id: u8, gen: u16, nonblock: bool },
+    /// A POSIX message queue (`mq_open`), and whether it may be read and
+    /// written.
+    Queue { id: u8, gen: u16, read: bool, write: bool, nonblock: bool },
     /// The signals of `mask` sent to whoever reads it (`signalfd`).
     Signals { mask: u64, nonblock: bool },
     /// A stream of sound, played or recorded (`/dev/snd/pcmC0D0p`).
@@ -81,6 +84,7 @@ impl Fd {
             | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
             | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
             | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. })
+            | (Queue { id, gen, .. }, Queue { id: i, gen: g, .. })
             | (Drm { id, gen, .. }, Drm { id: i, gen: g, .. })
             | (Pcm { id, gen, .. }, Pcm { id: i, gen: g, .. }) => (id, gen) == (i, g),
             (Pty { id, gen, master, .. }, Pty { id: i, gen: g, master: m, .. }) => (id, gen, master) == (i, g, m),
@@ -113,7 +117,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. } | Fd::Drm { .. }
+            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Pcm { .. } | Fd::Drm { .. }
         )
     }
 }

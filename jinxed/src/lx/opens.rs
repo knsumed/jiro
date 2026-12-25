@@ -61,6 +61,21 @@ pub fn is_open(path: &Path) -> bool {
     table().is_some_and(|t| t.used().any(|o| o.path == *path))
 }
 
+/// Is a program in the middle of reading the folder `dir` (`getdents`)?
+pub fn reads(dir: &str) -> bool {
+    table().is_some_and(|t| t.used().any(|o| o.pos > 2 && o.path.as_str() == dir))
+}
+
+/// Name number `at` (`files::place`) of the folder that holds `path` went,
+/// or (`new`) came: those who read it go on where they were.
+pub fn shift(path: &str, at: Option<u64>, new: bool) {
+    let (Some(at), Some(t)) = (at, table()) else { return };
+    let dir = jfs::parent(path);
+    for o in t.used().filter(|o| o.pos > at && o.path.as_str() == dir) {
+        o.pos = if new { o.pos + 1 } else { o.pos - 1 };
+    }
+}
+
 /// Gives `to` as the new name of `from` to those who hold it or, for a
 /// folder, what is in it.
 pub fn rename(from: &Path, to: &Path) {

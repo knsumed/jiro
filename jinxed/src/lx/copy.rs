@@ -93,6 +93,9 @@ pub fn sendfile(s: &mut Space, lx: &mut Lx, to: i64, from: i64, ptr: u64, len: u
     if place(lx, to)?.is_some_and(|(_, append)| append) {
         return Err(-EINVAL);
     }
+    if len == 0 && files::open_flags(*lx.fds.get(to).ok_or(-EBADF)?) & O_ACCMODE == O_RDONLY {
+        return Err(-EBADF);
+    }
     let at = at.unwrap_or(pos);
     let n = copy(s, lx, from, at, to, None, len)?;
     moved(lx, s.root, ptr, from, at + n as u64)?;
@@ -256,7 +259,32 @@ pub fn vmsplice(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, flags
     if flags & NONBLOCK != 0 && io::of(lx, &f, 0) == 0 {
         return Err(-EAGAIN);
     }
-    files::vector(s, lx, fd, iov, count, write, None, false)
+    let Fd::Pipe { id, gen, .. } = f else { return files::vector(s, lx, fd, iov, count, write, None, false) };
+    if !write {
+        return files::vector(s, lx, fd, iov, count, write, None, false);
+    }
+    // As much as the pipe holds now: it waits only while that is nothing.
+    let mut done = 0;
+    for i in 0..if count > 1024 { return Err(-EINVAL) } else { count } {
+        let e = user(lx, s.root, iov.saturating_add(i * 16), 16, false).ok_or(-EFAULT)?;
+        let (base, len) = (u64::from_le_bytes(e[..8].try_into().unwrap()), u64::from_le_bytes(e[8..].try_into().unwrap()));
+        if len == 0 {
+            continue;
+        }
+        let n = match pipe::room(id, gen, flags & NONBLOCK != 0 || done > 0) {
+            Ok(room) => files::write(lx, s.root, fd, base, len.min(room as u64), None),
+            Err(e) => Err(e),
+        };
+        match n {
+            Ok(n) => done += n,
+            Err(_) if done > 0 => break,
+            Err(e) => return Err(e),
+        }
+        if (n.unwrap_or(0) as u64) < len {
+            break;
+        }
+    }
+    Ok(done)
 }
 
 /// `sync_file_range`, `readahead` and `fadvise64`: `flags` is a set for

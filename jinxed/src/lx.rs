@@ -24,6 +24,7 @@ mod mapped;
 pub mod mem;
 pub mod memfd;
 pub mod misc;
+mod mq;
 mod netconf;
 pub mod notify;
 pub mod opens;
@@ -31,12 +32,15 @@ pub mod pad;
 mod pipe;
 mod proc;
 pub mod procfs;
+mod ptrace;
+mod seccomp;
 mod shm;
 pub mod shared;
 pub mod pty;
 pub mod signal;
 pub mod snd;
 pub mod sock;
+mod sysv;
 mod timers;
 pub mod tty;
 
@@ -122,6 +126,9 @@ pub struct Lx {
     /// another, each ended by a 0.
     args: (u64, u64),
     env: (u64, u64),
+    /// Where its auxiliary vector is (`/proc/PID/auxv`: gdb places a program
+    /// by it).
+    aux: (u64, u64),
     /// Kept for who reads it back: jinxed ends the program that asks for the
     /// memory that is not there.
     oom_score_adj: i16,
@@ -193,12 +200,26 @@ pub fn release(at: u64) -> bool {
     lx.users == 0
 }
 
+/// The Linux thread in `slot` ends, `last`: with its process; its memory (page
+/// tables `root`) is still there.
+pub fn ending(slot: usize, root: u64, last: bool, outcome: jinxed::tasks::Outcome) {
+    if last {
+        proc::give_back(slot, root);
+    }
+    ptrace::ending(slot, outcome);
+    proc::leave_locks(slot, root);
+    if last {
+        sysv::ending(sched::id_of(slot));
+    }
+}
+
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
     signal::ended(slot);
     io::unwatch(slot);
     locks::unwatch(slot);
+    sysv::ended(slot);
 }
 
 /// Most bytes one read or write moves (a program asking more gets less).
@@ -285,8 +306,8 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
         }
         &*at
     };
-    let mut args: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
-    let mut env: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
+    let mut args: [&[u8]; 256] = [b""; 256];
+    let mut env: [&[u8]; 256] = [b""; 256];
     let (mut argc, mut envc) = (1, 0);
     for (what, value) in text.lines().filter_map(|l| l.split_once('\t')) {
         let (list, n) = match what {
@@ -376,6 +397,8 @@ pub fn destroy(at: u64) {
     }
     if let Some(v) = view.filter(|v| !all().any(|l| l.view.is_some_and(|o| core::ptr::eq(o, *v)))) {
         shm::forget(v);
+        sysv::forget(v);
+        mq::forget(v);
     }
     io::collect();
 }
@@ -503,14 +526,14 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     let bottom = stack_top - STACK_SIZE;
     let prot = mem::with_exec(lx, PROT_READ | PROT_WRITE | if img.exec_stack { PROT_EXEC } else { 0 });
     lx.vmas.add(bottom, STACK_SIZE, prot, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
-    const START: u64 = 16 * PAGE;
-    let mut page = stack_top - START;
+    let start = page_up(jinxed::linux::stack::size(args, env) + far.start).filter(|s| *s <= STACK_SIZE / 4).ok_or(LoadError::OutOfMemory)?.max(16 * PAGE);
+    let mut page = stack_top - start;
     while page < stack_top {
         mem::map_page(lx, root, page, mem::flags(prot)).map_err(oom)?;
         page += PAGE;
     }
     // SAFETY: just mapped, writable, in the loaded space.
-    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - START) as *mut u8, START as usize) };
+    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - start) as *mut u8, start as usize) };
     let hwcap = core::arch::x86_64::__cpuid(1).edx as u64;
     let uid = abi::UID as u64;
     let aux = [
@@ -532,18 +555,22 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
         (AT_HWCAP2, 0),
         (AT_MINSIGSTKSZ, jinxed::linux::signal::frame_max(jinxed::xstate::frame_size(arch::fpu::size()) as u64)),
     ];
-    let used = START as usize - far.start as usize;
+    let used = start as usize - far.start as usize;
     let rsp = build_sized(stack_top - far.start, args, env, &aux, random[..16].try_into().unwrap(), &mut out[..used], word).ok_or(LoadError::OutOfMemory)?;
     // The first word is how many arguments there are, the next where the
     // first one is.
     if !args.is_empty() {
-        let at = (rsp + word - (stack_top - START)) as usize;
+        let at = (rsp + word - (stack_top - start)) as usize;
         let mut first = [0u8; 8];
         first[..word as usize].copy_from_slice(&out[at..at + word as usize]);
         let first = u64::from_le_bytes(first);
         let len = |list: &[&[u8]]| list.iter().map(|s| s.len() as u64 + 1).sum::<u64>();
         lx.args = (first, first + len(args));
         lx.env = (lx.args.1, lx.args.1 + len(env));
+        // Behind the count and the two lists, each ended by a 0; with the
+        // three pairs `build_sized` adds.
+        let at = rsp + word * (args.len() + env.len() + 3) as u64;
+        lx.aux = (at, at + word * 2 * (aux.len() as u64 + 3));
     }
     Ok((entry, rsp))
 }
@@ -567,8 +594,13 @@ extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     };
     let _jinxed = crate::cputime::enter();
     first_call(lx);
-    let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
-    let n = r.rax;
+    let (n, a) = match before(lx, r, r.rax) {
+        Ok(call) => call,
+        Err((n, a, v)) => {
+            r.rax = v as u64;
+            return finish(r, n, n, a);
+        }
+    };
     #[cfg(feature = "lx-trace")]
     trace_call(s, lx, n, a);
     // Every register comes from the signal frame.
@@ -580,6 +612,27 @@ extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     }
     r.rax = syscall(s, lx, r, n, a) as u64;
     finish(r, n, n, a);
+}
+
+type Args = [u64; 6];
+
+/// The running thread is about to make call `n` (its own number, an i386
+/// program's too): its tracer sees it, and its seccomp filters say if it may.
+/// Err: it is not made, and what it answers.
+fn before(lx: &mut Lx, r: &mut Regs, n: u64) -> Result<(u64, Args), (u64, Args, i64)> {
+    let made = ptrace::enter(r, n);
+    let a = ptrace::args(r, lx.compat);
+    let Some(n) = made else { return Err((n, a, r.rax as i64)) };
+    seccomp::ask(lx, r, n, &a).map(|_| (n, a)).map_err(|v| (n, a, v))
+}
+
+/// A thread or a process just started, on its way to user mode for the first
+/// time (from `arch::switch`).
+#[no_mangle]
+extern "C" fn jinxed_linux_born(r: &mut Regs) {
+    if ptrace::traced(sched::current_slot()) {
+        signal::deliver(r, None);
+    }
 }
 
 impl Lx {
@@ -614,10 +667,16 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
     match n {
         nr::CLONE => result(proc::clone(s, lx, r, a, a[2])),
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
-        nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
+        nr::FORK => result(proc::fork(s, lx, r, 0, 0, None, 0)),
+        nr::VFORK => result(proc::clone(s, lx, r, [proc::VFORK, 0, 0, 0, 0, 0], 0)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, abi::AT_FDCWD, [a[0], a[1], a[2], 0, 0, 0])),
         nr::EXECVEAT => result(proc::execve(s, lx, r, a[0] as i32 as i64, [a[1], a[2], a[3], a[4], 0, 0])),
+        nr::EXIT | nr::EXIT_GROUP => {
+            let code = a[0] & 0xff;
+            ptrace::exiting(r, (code as u32) << 8);
+            proc::exit(s, lx, code as i64, n == nr::EXIT_GROUP)
+        }
         nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
         nr::RT_SIGACTION => signal::action(lx, s.root, a),
         nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
@@ -650,6 +709,7 @@ fn finish(r: &mut Regs, again: u64, n: u64, a: [u64; 6]) {
     if r.rax as i64 == -abi::EPIPE && broken_pipe_signals(n, a) {
         signal::raise(jinxed::linux::pending::SIGPIPE);
     }
+    ptrace::leave(r);
     signal::deliver(r, Some((again, n)));
 }
 
@@ -710,6 +770,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     match n {
         nr::READ => result(files::read(s, lx, a[0] as i64, a[1], a[2], None)),
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),
+        nr::PREAD64 | nr::PWRITE64 if (a[3] as i64) < 0 => -abi::EINVAL,
         nr::PREAD64 => result(files::read(s, lx, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None, false)),
@@ -860,6 +921,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
         nr::DUP2 => result(files::dup2(lx, a[0] as i64, a[1] as i64, 0, true)),
+        nr::DUP3 if a[0] as i32 == a[1] as i32 || a[2] & !0o2000000 != 0 => -abi::EINVAL,
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),
         nr::FCNTL => result(files::fcntl(lx, root, a[0] as i64, a[1], a[2])),
         // musl gives the number as an int: its top is not Linux's to read.
@@ -879,14 +941,35 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MINCORE => result(mem::mincore(lx, root, a[0], a[1], a[2])),
         nr::MREMAP => result(mem::mremap(lx, root, a)),
 
-        nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),
-        nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),
         nr::FUTEX => result(proc::futex(s, lx, a)),
         nr::PAUSE => {
             while signal::block(None).is_ok() {}
             -abi::EINTR
         }
         nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),
+        nr::PTRACE => result(ptrace::call(lx, root, a)),
+        nr::PROCESS_VM_READV | nr::PROCESS_VM_WRITEV => result(ptrace::copy(s, lx, n == nr::PROCESS_VM_WRITEV, a)),
+        nr::SHMGET => result(sysv::shmget(lx, a)),
+        nr::SHMAT => result(sysv::shmat(lx, root, a)),
+        nr::SHMDT => result(sysv::shmdt(lx, root, a[0])),
+        nr::SHMCTL => result(sysv::shmctl(lx, root, a)),
+        nr::SEMGET => result(sysv::semget(lx, a)),
+        nr::SEMOP => result(sysv::semop(lx, root, a, 0)),
+        nr::SEMTIMEDOP => result(sysv::semop(lx, root, a, a[3])),
+        nr::SEMCTL => result(sysv::semctl(lx, root, a)),
+        nr::MSGGET => result(sysv::msgget(lx, a)),
+        nr::MSGSND => result(sysv::msgsnd(lx, root, a)),
+        nr::MSGRCV => result(sysv::msgrcv(lx, root, a)),
+        nr::MSGCTL => result(sysv::msgctl(lx, root, a)),
+        nr::MQ_OPEN => result(mq::open(lx, root, a)),
+        nr::MQ_UNLINK => result(mq::unlink(lx, root, a[0])),
+        nr::MQ_TIMEDSEND => result(mq::send(lx, root, a)),
+        nr::MQ_TIMEDRECEIVE => result(mq::receive(lx, root, a)),
+        nr::MQ_NOTIFY => result(mq::notify(lx, root, a)),
+        nr::MQ_GETSETATTR => result(mq::attr(lx, root, a)),
+        nr::UNSHARE => result(proc::unshare(lx, a[0])),
+        nr::KCMP => result(ptrace::kcmp(lx, a)),
+        nr::SECCOMP => result(seccomp::call(lx, root, a)),
         nr::GETPID => lx.leader as i64,
         nr::GETTID => sched::current_id() as i64,
         nr::GETPPID => proc::getppid(lx),

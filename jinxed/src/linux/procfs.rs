@@ -6,6 +6,7 @@
 
 use core::fmt::{self, Write};
 
+use super::ipc;
 use super::abi::{self, UID};
 use crate::acpi::platform::MAX_CPUS;
 use super::{fds::MAX_FDS, opens, vma::{Kind, Vma, MAX_AREAS}, PAGE, USER_LOW};
@@ -140,6 +141,7 @@ pub enum Link {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
+    Auxv,
     Cgroup,
     Cmdline,
     Comm,
@@ -222,6 +224,7 @@ const PROC: &[Entry] = &[
 
 /// `task` last: a thread's folder has the rest.
 const PROCESS: &[Entry] = &[
+    ("auxv", What::File(File::Auxv)),
     ("cgroup", What::File(File::Cgroup)),
     ("cmdline", What::File(File::Cmdline)),
     ("comm", What::File(File::Comm)),
@@ -272,15 +275,30 @@ const SYSCTL: &[Entry] = &[
                     ("max_user_watches", What::Number(super::notify::WATCHES as u64)),
                 ]),
             ),
+            (
+                "mqueue",
+                dir(&[
+                    ("msg_default", What::Number(ipc::MQ_LETTERS)),
+                    ("msg_max", What::Number(ipc::MQ_LETTERS)),
+                    ("msgsize_default", What::Number(ipc::MQ_SIZE)),
+                    ("msgsize_max", What::Number(ipc::MQ_SIZE)),
+                    ("queues_max", What::Number(ipc::MAX as u64)),
+                ]),
+            ),
             ("nr_open", What::Number(MAX_FDS as u64)),
+            ("pipe-max-size", What::Number(super::PIPE_MAX)),
         ]),
     ),
     (
         "kernel",
         dir(&[
             ("cap_last_cap", What::Number(40)),
+            ("core_pattern", What::Text("core\n")),
             ("domainname", What::Text("(none)\n")),
             ("hostname", What::Text("arcane\n")),
+            ("msgmax", What::Number(ipc::LETTER_MAX)),
+            ("msgmnb", What::Number(ipc::QUEUE_BYTES)),
+            ("msgmni", What::Number(ipc::MAX as u64)),
             ("osrelease", What::Text(abi::RELEASE_LINE)),
             ("ostype", What::Text("Linux\n")),
             ("overflowgid", What::Number(65534)),
@@ -296,6 +314,11 @@ const SYSCTL: &[Entry] = &[
                     ("uuid", What::File(File::Uuid)),
                 ]),
             ),
+            ("sem", What::Text("512\t16384\t100\t32\n")),
+            ("shmall", What::Number(ipc::SHM_BYTES / PAGE * ipc::MAX as u64)),
+            ("shmmax", What::Number(ipc::SHM_BYTES)),
+            ("shmmni", What::Number(ipc::MAX as u64)),
+            ("tainted", What::Number(0)),
             ("threads-max", What::Number(MAX_TASKS as u64)),
             ("version", What::Text(abi::VERSION_NAME_LINE)),
         ]),
@@ -546,6 +569,9 @@ pub struct Task<'a> {
     /// Signal sets: waiting for the thread, for the program, blocked,
     /// ignored, caught.
     pub signals: [u64; 5],
+    /// Who traces it, whether it may never have more rights, its seccomp
+    /// mode and filters.
+    pub kept: [u32; 4],
     /// Room in its table of open files, and how it ended (`wait4`).
     pub files: u32,
     pub exit: u32,
@@ -601,7 +627,7 @@ pub fn status(w: &mut Window, t: &Task) {
         b'Z' => "Z (zombie)",
         _ => "S (sleeping)",
     };
-    let _ = write!(w, "\nUmask:\t0022\nState:\t{state}\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t0\n", t.leader, t.id, t.parent);
+    let _ = write!(w, "\nUmask:\t0022\nState:\t{state}\nTgid:\t{}\nNgid:\t0\nPid:\t{}\nPPid:\t{}\nTracerPid:\t{}\n", t.leader, t.id, t.parent, t.kept[0]);
     let _ = write!(w, "Uid:\t{UID}\t{UID}\t{UID}\t{UID}\nGid:\t{UID}\t{UID}\t{UID}\t{UID}\nFDSize:\t{}\nGroups:\t\n", t.files);
     let m = &t.mem;
     // As Linux: what has no memory (a zombie, jsh) has no such lines.
@@ -617,7 +643,8 @@ pub fn status(w: &mut Window, t: &Task) {
     for name in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
         let _ = writeln!(w, "{name}:\t{:016x}", 0);
     }
-    w.raw(b"NoNewPrivs:\t0\nSeccomp:\t0\nCpus_allowed:\t");
+    let _ = write!(w, "NoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{}\n", t.kept[1], t.kept[2], t.kept[3]);
+    w.raw(b"Cpus_allowed:\t");
     cpu_mask(w, t.cpus);
     w.raw(b"Cpus_allowed_list:\t");
     cpu_list(w, t.cpus);

@@ -2,8 +2,7 @@
 //! for each of their lists. jinxed watches names, not what they name: a file
 //! deleted and made again is a new one, and its watch is gone, as on Linux.
 //!
-//! Not told: a file opened, read, or closed without a change, and changes
-//! of its attributes.
+//! Not told: a file opened, read, or closed without a change.
 
 use crate::fs::same_path;
 use super::abi::{EINVAL, ENOSPC};
@@ -21,6 +20,7 @@ const HEAD: usize = 16;
 pub const EVENTS: usize = QUEUE / HEAD;
 
 const MODIFY: u32 = 0x2;
+const ATTRIB: u32 = 0x4;
 const CLOSE_WRITE: u32 = 0x8;
 const MOVED_FROM: u32 = 0x40;
 const MOVED_TO: u32 = 0x80;
@@ -42,6 +42,8 @@ const ONESHOT: u32 = 0x8000_0000;
 pub enum Did<'a> {
     Made { folder: bool },
     Wrote,
+    /// Its mode or its times are others.
+    Attributes,
     /// Whoever wrote it is done.
     Closed,
     Deleted { folder: bool },
@@ -207,8 +209,11 @@ impl Table {
         match did {
             Did::Made { folder } => self.tell(path, 0, CREATE | dir(folder), 0),
             Did::Wrote => self.tell(path, MODIFY, MODIFY, 0),
+            Did::Attributes => self.tell(path, ATTRIB, ATTRIB, 0),
             Did::Closed => self.tell(path, CLOSE_WRITE, CLOSE_WRITE, 0),
             Did::Deleted { folder } => {
+                // (It has one name less.)
+                self.tell(path, ATTRIB, 0, 0);
                 self.tell(path, DELETE_SELF, DELETE | dir(folder), 0);
                 self.gone(path);
             }
@@ -308,6 +313,13 @@ mod tests {
             (wd, CREATE | ISDIR, "d".to_string()), (wd, DELETE, x()),
         ]);
         assert_eq!(t.waiting(id), 0);
+        let own = t.add(id, &p("/a/y"), ATTRIB | DELETE_SELF).unwrap();
+        t.happened("/a/y", Did::Attributes);
+        t.happened("/a/y", Did::Deleted { folder: false });
+        let y = || "y".to_string();
+        assert_eq!(events(&mut t, id), [
+            (wd, ATTRIB, y()), (own, ATTRIB, String::new()), (wd, DELETE, y()), (own, DELETE_SELF, String::new()), (own, IGNORED, String::new()),
+        ]);
     }
 
     #[test]

@@ -32,9 +32,17 @@ pub struct Job {
     pub nice: i32,
     /// SCHED_OTHER, SCHED_BATCH or SCHED_IDLE.
     pub policy: u32,
+    /// `ioprio_set` and PR_SET_TIMERSLACK: only kept and told
+    /// (all disk requests wait in one line, and timers are never early).
+    pub ioprio: u16,
+    pub slack: u32,
     /// The signal it asked for when its parent ends (0: none).
     pub parent_death: u32,
     pub no_new_privs: bool,
+    /// It takes in what its children leave behind (PR_SET_CHILD_SUBREAPER).
+    pub takes_in: bool,
+    /// Its seccomp filters (`lx::seccomp`; 0: none), a thread's own.
+    pub seccomp: u16,
     /// `PR_SET_NAME` (a thread's own; empty: its program's).
     pub name: [u8; 16],
     pub limits: [[u64; 2]; LIMITS],
@@ -49,26 +57,30 @@ pub struct Job {
     pub event: u32,
 }
 
+/// As long as nobody said: best effort, level 4; 50 us.
+const IOPRIO: u16 = 0x4004;
+pub const SLACK: u32 = 50_000;
+
 impl Job {
     /// Task `id`, that no Linux program started: alone in `group`.
     pub const fn new(id: u32, group: u32) -> Job {
         let mut limits = [[INFINITY; 2]; LIMITS];
         limits[RLIMIT_DATA] = [MAX_PAGES * PAGE; 2];
-        limits[3] = [STACK_SIZE; 2];
+        limits[3] = [STACK_SIZE, INFINITY];
         limits[4] = [0; 2]; // no core files
         limits[RLIMIT_NOFILE] = [MAX_FDS as u64; 2];
         limits[RLIMIT_AS] = [MAX_PAGES * PAGE; 2];
         limits[13] = [0; 2]; // RLIMIT_NICE, RLIMIT_RTPRIO: no priorities to have
         limits[14] = [0; 2];
         Job {
-            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false,
+            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, ioprio: IOPRIO, slack: SLACK, parent_death: 0, no_new_privs: false, takes_in: false, seccomp: 0,
             name: [0; 16], limits, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0,
         }
     }
 
     /// Its child (or thread) `id`, just started.
     pub fn child(&self, id: u32) -> Job {
-        Job { id, execd: false, parent_death: 0, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0, ..*self }
+        Job { id, execd: false, parent_death: 0, takes_in: false, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0, ..*self }
     }
 
     /// It waited for its child `c`.

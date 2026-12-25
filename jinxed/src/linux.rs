@@ -12,10 +12,12 @@ use crate::memory::WINDOW;
 pub mod abi;
 pub mod alsa;
 pub mod attrs;
+pub mod bpf;
 pub mod drm;
 pub mod elf;
 pub mod fds;
 pub mod i386;
+pub mod ipc;
 pub mod jobs;
 pub mod locale;
 pub mod locks;
@@ -23,6 +25,7 @@ pub mod notify;
 pub mod opens;
 pub mod pending;
 pub mod procfs;
+pub mod ptrace;
 pub mod signal;
 pub mod stack;
 pub mod term;
@@ -70,6 +73,9 @@ pub const SCRATCH32_END: u64 = 0xFFF0_0000;
 pub const STACK32_TOP: u64 = 0xFFE0_0000;
 /// The highest an i386 program's loader may end (its stack is above).
 pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE - Layout::PLACES32 * PAGE;
+
+/// Most bytes in a pipe.
+pub const PIPE_MAX: u64 = 64 << 10;
 
 /// Most pages of memory one Linux program may hold (2 GiB).
 pub const MAX_PAGES: u64 = 512 * 1024;

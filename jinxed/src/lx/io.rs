@@ -13,10 +13,11 @@ use jinxed::linux::fds::Fd;
 use jinxed::linux::opens;
 use jinxed::linux::vma::Kind;
 
-use super::{bus, drm, epoll, event, inet, mapped, memfd, notify, pad, pipe, pty, signal, snd, sock, Lx};
+use super::{bus, drm, epoll, event, inet, mapped, memfd, mq, notify, pad, pipe, pty, signal, snd, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
+pub const POLLPRI: i16 = 0x2;
 pub const POLLOUT: i16 = 0x4;
 pub const POLLHUP: i16 = 0x10;
 pub const POLLNVAL: i16 = 0x20;
@@ -33,6 +34,7 @@ pub struct Seen {
     events: [u64; event::MAX / 64],
     timers: [u64; event::MAX / 64],
     notify: u64,
+    queues: u64,
     snd: u64,
     drm: u64,
     /// Terminals: the masters, and the other ends.
@@ -64,6 +66,7 @@ impl Seen {
             Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(&mut self.events, id as usize),
             Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(&mut self.timers, id as usize),
             Fd::Notify { id, gen, .. } if notify::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.notify), id as usize),
+            Fd::Queue { id, gen, .. } if mq::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.queues), id as usize),
             Fd::Pcm { id, gen, .. } if snd::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.snd), id as usize),
             Fd::Drm { id, gen, .. } if drm::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.drm), id as usize),
             _ => {}
@@ -105,6 +108,9 @@ impl Seen {
     pub fn notify(&self, id: usize) -> bool {
         has(&[self.notify], id)
     }
+    pub fn queue(&self, id: usize) -> bool {
+        has(&[self.queues], id)
+    }
     pub fn snd(&self, id: usize) -> bool {
         has(&[self.snd], id)
     }
@@ -136,7 +142,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, snd: 0, drm: 0, ptys: [0; 2],
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, queues: 0, snd: 0, drm: 0, ptys: [0; 2],
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {
@@ -182,6 +188,7 @@ pub fn collect() {
         epoll::sweep(&s);
         event::sweep(&s);
         notify::sweep(&s);
+        mq::sweep(&s);
         // Before the memory they play from.
         snd::sweep(&s);
         drm::sweep(&s);
@@ -214,6 +221,7 @@ pub fn alive(f: &Fd) -> bool {
         Fd::Event { id, gen, .. } => event::event_gen(id) == Some(gen),
         Fd::Timer { id, gen, .. } => event::timer_gen(id) == Some(gen),
         Fd::Notify { id, gen, .. } => notify::gen_of(id) == Some(gen),
+        Fd::Queue { id, gen, .. } => mq::gen_of(id) == Some(gen),
         Fd::Pcm { id, gen, .. } => snd::gen_of(id) == Some(gen),
         Fd::Drm { id, gen, .. } => drm::gen_of(id) == Some(gen),
         Fd::Pty { id, gen, .. } => id == pty::JYU || pty::gen_of(id) == Some(gen),
@@ -233,6 +241,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Event { id, gen, .. } => event::event_events(id, gen),
         Fd::Timer { id, gen, .. } => event::timer_events(id, gen),
         Fd::Notify { id, gen, .. } => notify::events(id, gen),
+        Fd::Queue { id, gen, .. } => mq::events(id, gen),
         Fd::Pcm { id, gen, .. } => snd::events(id, gen),
         Fd::Ctl { seen, .. } => snd::volume_events(seen),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
@@ -269,6 +278,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Event { id, .. } => event::watch_event(id),
         Fd::Timer { id, .. } => event::watch_timer(id),
         Fd::Notify { id, .. } => notify::watch(id),
+        Fd::Queue { id, .. } => mq::watch(id),
         Fd::Pcm { id, .. } => snd::watch(id),
         Fd::Ctl { .. } => snd::watch_volume(),
         Fd::Signals { mask, .. } => signal::watch(mask),
@@ -296,6 +306,7 @@ pub fn unwatch(slot: usize) {
     inet::ended(slot);
     event::ended(slot);
     notify::ended(slot);
+    mq::ended(slot);
     snd::ended(slot);
     signal::unwatch(slot);
     pad::ended(slot);

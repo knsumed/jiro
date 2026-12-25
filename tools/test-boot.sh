@@ -21,6 +21,8 @@
 #     direction flag, registers after a syscall, memory not given back)
 # 18. protections: memory that is not code, AVX, on several CPUs
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
+#     linux-calls: seccomp, ptrace, IPC; ltp: the Linux Test Project;
+#     linux-tools: strace, gdb, tmux, sshd...
 # 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
@@ -1648,6 +1650,53 @@ if [ -d build/glibc-root ]; then
   else echo "PASS [linux-gnu] no missing call"; fi
 fi
 
+# linux-calls: what sandboxes, debuggers and databases ask of Linux: seccomp
+# filters, ptrace, System V and POSIX things to share, locks that outlive
+# their owner, and what the Linux Test Project found; each with arguments
+# meant to hurt.
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_UNTIL=60 BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-calls $(keys "cd linux" "run sandbox") until:no:namespaces \
+  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "run edges") until:edges:settings $(keys "tasks")
+for line in "sandbox: rejects ok" "sandbox: answers ok" "sandbox: traps ok" "sandbox: kills ok" "sandbox: strict ok" "sandbox: threads ok" "sandbox: inherits ok" "sandbox: many ok" \
+  "sandbox: again ok" "sandbox: no namespaces ok" "trace: calls ok" "trace: memory ok" "trace: breakpoint ok" "trace: signals ok" "trace: events ok" \
+  "trace: hostile ok" "trace: attach ok" "trace: seize ok" "ipc: shared memory ok" "ipc: semaphores ok" "ipc: messages ok" "ipc: queues ok" "ipc: locks ok" \
+  "ipc: signals in order ok" "ipc: left behind ok" "ipc: packets ok" "edges: past the end ok" "edges: emptied ok" "edges: arguments ok" "edges: family ok" \
+  "edges: files ok" "edges: settings ok"; do
+  serial_has linux-calls "$line"
+done
+if grep -q "jinxed panic\|FAILED" build/linux-calls.serial 2>/dev/null; then echo "FAIL [linux-calls] a panic or a failure"; ok=0; fi
+n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/linux-calls.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+if [ "$n" = 1 ]; then echo "PASS [linux-calls] no task left behind"
+else echo "FAIL [linux-calls] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+
+# ltp: the system call tests of the Linux Test Project (tools/make-ltp.sh
+# fetches and builds them; without them this part is skipped). Those named in
+# tests/linux/ltp/passes must pass. LTP_LINES="FROM TO": only that part of the list.
+if [ -x build/ltp/root/bin/getpid01 ]; then
+  rm -rf build/ltp-disk && cp -r build/root build/ltp-disk
+  mkdir -p build/ltp-disk/arcane/home/linux
+  cp -al build/ltp/root build/ltp-disk/arcane/linux/ltp
+  cp -r build/ltp/root/lib build/ltp/root/lib64 build/ltp-disk/arcane/linux/
+  # (`system` looks for the shell there.)
+  mkdir -p build/ltp-disk/arcane/linux/bin && cp build/ltp/root/bin/{sh,cp} build/ltp-disk/arcane/linux/bin/
+  cp build/linux-tests/ltprun build/ltp-disk/arcane/home/linux/
+  jfs/target/release/mkjfs --links --free 400 build/ltp-disk.img build/ltp-disk >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=${LTP_TIMEOUT:-7200} BOOT_UNTIL=${LTP_TIMEOUT:-7200} BOOT_EXTRA="-m 2G" BOOT_WAIT=2 BOOT_DISK=build/ltp-disk.img boot build/arcane.img ltp \
+    $(keys "run linux/ltprun /ltp/tests 60 ${LTP_LINES:-}") until:ltp:all:done $(keys "tasks")
+  rm -rf build/ltp-disk build/ltp-disk.img
+  grep -a "^ltp: all:" build/ltp.serial
+  if grep -aq "jinxed panic" build/ltp.serial; then echo "FAIL [ltp] panic"; ok=0; fi
+  n=0
+  while read -r name; do
+    if [ -n "${LTP_LINES:-}" ] && ! grep -aqE "^ltp: [A-Z]+ $name " build/ltp.serial; then continue; fi
+    grep -aq "^ltp: PASS $name " build/ltp.serial && n=$((n + 1)) || { echo "FAIL [ltp] $name does not pass any more"; ok=0; }
+  done < tests/linux/ltp/passes
+  echo "PASS [ltp] $n of those that must pass did"
+else
+  echo "SKIP [ltp] no tests (tools/make-ltp.sh makes them)"
+fi
+
 # wayland: Linux programs with windows on the desktop, through jinxed's
 # compositor and the real libwayland-client (tools/update-wayland.sh): a
 # test client (keymap, keys, pointer, frames, the close button), two of
@@ -3272,6 +3321,28 @@ if [ -d build/programs/root ]; then
   if grep -q "jinxed panic" build/programs-linux.serial 2>/dev/null; then echo "FAIL [programs-linux] unexpected panic"; ok=0; fi
 else
   echo "SKIP [programs-linux] the packages of tools/programs.lock could not be fetched"
+fi
+
+# linux-tools: strace, gdb, tmux, vim, a web server, sshd, PostgreSQL and
+# Python's own tests, as Alpine Linux builds them (tools/tools.lock, fetched
+# once), at work: tests/linux/tools. TOOLS="NAME...": only those.
+if [ ! -d build/tools/root ]; then
+  mkdir -p build/tools && python3 tools/linux-root.py tools/tools.lock build/tools/new >/dev/null 2>&1 && mv build/tools/new build/tools/root
+fi
+if [ -d build/tools/root ]; then
+  rm -rf build/tools-root && cp -r build/root build/tools-root
+  cp -alf build/tools/root/. build/tools-root/arcane/linux/
+  ln -sf bash build/tools-root/arcane/linux/bin/sh
+  cp -r tests/linux/tools build/tools-root/arcane/home/
+  jfs/target/release/mkjfs --links --free 300 build/tools.img build/tools-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=3000 BOOT_UNTIL=2900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/tools.img boot build/arcane.img linux-tools \
+    $(keys "run /arcane/linux/bin/bash tools/run.sh ${TOOLS:-}") until:all-done pause3 $(keys "tasks")
+  rm -rf build/tools.img build/tools-root
+  for t in ${TOOLS:-$(sed -n 's/^t \([a-z]*\) .*/\1/p; s/^for m in \(.*\); do/\1/p' tests/linux/tools/run.sh | sed '/ /s/[a-z][a-z]*/python-&/g')}; do serial_has linux-tools "ok: $t"; done
+  if grep -q "jinxed panic" build/linux-tools.serial 2>/dev/null; then echo "FAIL [linux-tools] panic"; ok=0; fi
+else
+  echo "SKIP [linux-tools] the packages of tools/tools.lock could not be fetched"
 fi
 
 # virtio-blk, virtio-scsi: arcane's files on the disks of virtual machines,

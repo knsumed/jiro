@@ -245,13 +245,18 @@ static void usr1(int sig) { (void)sig; got++; }
 static char *self;
 
 static void memory_program(void) {
+    /* `maps` last, and nothing else maps memory here: a late `looks` writes
+     * where `maps` had some, so nobody else's may come there. */
     pthread_t t[5];
     signal(SIGSEGV, fault);
     for (int i = 0; i < 5; i++)
-        if (pthread_create(&t[i], 0, i < 3 ? looks : i < 4 ? maps : counts, 0)) bad("pthread_create");
-    while (now() < until) together();
+        if (pthread_create(&t[i], 0, i < 3 ? looks : i < 4 ? counts : maps, 0)) bad("pthread_create");
     for (int i = 0; i < 5; i++) pthread_join(t[i], 0);
     if (!turns) bad("no turn of maps");
+}
+
+static void touch_program(void) {
+    while (now() < until) together();
 }
 
 static void futex_program(void) {
@@ -265,6 +270,39 @@ static void futex_program(void) {
         sum += (long)n;
     }
     if (sum != count) bad("a mutex let two in");
+}
+
+/* A lock with FUTEX_LOCK_PI: taken and given up without a call by one CPU
+ * while the kernel marks for another that it waits. */
+static pthread_mutex_t handed;
+static long under;
+static void *hands(void *arg) {
+    long mine = 0;
+    (void)arg;
+    while (now() < until)
+        for (int i = 0; i < 200; i++, mine++) {
+            if (pthread_mutex_lock(&handed)) bad("a PI mutex would not lock");
+            under++;
+            if (pthread_mutex_unlock(&handed)) bad("a PI mutex would not unlock");
+        }
+    return (void *)mine;
+}
+
+static void handed_program(void) {
+    pthread_t t[4];
+    pthread_mutexattr_t a;
+    long sum = 0;
+    pthread_mutexattr_init(&a);
+    if (pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT) || pthread_mutex_init(&handed, &a)) bad("no PI mutex");
+    alarm(60);
+    for (int i = 0; i < 4; i++)
+        if (pthread_create(&t[i], 0, hands, 0)) bad("pthread_create");
+    for (int i = 0; i < 4; i++) {
+        void *n;
+        pthread_join(t[i], &n);
+        sum += (long)n;
+    }
+    if (sum != under) bad("a PI mutex let two in");
 }
 
 static void *spins(void *arg) {
@@ -564,8 +602,8 @@ int main(int argc, char **argv) {
     self = argv[0];
     until = now() + seconds;
     if (!strcmp(what, "stress")) {
-        void (*const parts[])(void) = {memory_program, futex_program, process_program, pipe_program, register_program};
-        if (!all(parts, 5)) return 1;
+        void (*const parts[])(void) = {memory_program, touch_program, futex_program, handed_program, process_program, pipe_program, register_program};
+        if (!all(parts, 7)) return 1;
         puts("cpus: stress ok");
     } else if (!strcmp(what, "hostile")) {
         void (*const parts[])(void) = {races, frames, stale, takes, new_pages};

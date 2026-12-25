@@ -686,6 +686,22 @@ pub fn gs_base() -> u64 {
     slots()[current()].gs_base
 }
 
+/// Where the FS and GS segments of the task in `slot` start (not the running
+/// one: a tracer asks).
+pub fn bases(slot: usize) -> (u64, u64) {
+    (slots()[slot].fs_base, slots()[slot].gs_base)
+}
+
+pub fn set_bases(slot: usize, (fs, gs): (u64, u64)) {
+    (slots()[slot].fs_base, slots()[slot].gs_base) = (fs, gs);
+}
+
+/// The x87, SSE and AVX registers of the program in `slot`, which does not run.
+pub fn fpu(slot: usize) -> &'static mut [u8] {
+    // SAFETY: the slot's own area, that long, which nothing else uses now.
+    unsafe { core::slice::from_raw_parts_mut(slots()[slot].fpu as *mut u8, fpu::size()) }
+}
+
 pub fn wake_key() {
     table().wake_key();
 }
@@ -783,7 +799,10 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         crate::lx::signal::child_ended(slot, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
+    let heir = crate::lx::jobs::heir(slot);
     if linux_of(slot) != 0 {
+        let root = slots()[slot].space.as_ref().map_or(0, |s| s.root);
+        crate::lx::ending(slot, root, !table().get(slot).thread, outcome);
         crate::lx::jobs::ending(slot, crate::lx::signal::lx_at(linux_of(slot)));
     }
     if let Some(space) = slots()[slot].space.take() {
@@ -813,7 +832,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
-    let ended = table().end(slot, outcome);
+    let ended = table().end_to(slot, outcome, heir);
     if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
         table().release(slot);
     }

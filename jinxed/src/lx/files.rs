@@ -274,7 +274,7 @@ pub fn meta_fd(f: Fd) -> Result<Meta, i64> {
         Fd::Sock { id, .. } => made(Kind::Socket, super::sock::ino(id)),
         Fd::Inet { id, .. } => made(Kind::Socket, super::inet::ino(id)),
         Fd::Mem { id, gen, .. } => Ok(memory(id, gen)),
-        Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } | Fd::Notify { id, .. } => made(Kind::File, 0x4000 + id as u64),
+        Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } | Fd::Notify { id, .. } | Fd::Queue { id, .. } => made(Kind::File, 0x4000 + id as u64),
         Fd::Signals { .. } | Fd::Pid { .. } => made(Kind::File, 0x5000),
         _ => Err(-EBADF),
     }
@@ -337,6 +337,10 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
         // again, from its start.
         Target::Fd(f) => match f {
             _ if excl_new => return Err(-EEXIST),
+            Fd::Mem { id, gen, ro, .. } if flags & O_TRUNC != 0 && !ro && acc != O_RDONLY => {
+                super::memfd::resize(id, gen, 0)?;
+                Fd::Mem { id, gen, pos: 0, ro }
+            }
             Fd::Mem { id, gen, ro, .. } => Fd::Mem { id, gen, pos: 0, ro: ro || acc == O_RDONLY },
             Fd::File { open } => {
                 let Open { path, flags: was, .. } = *opens::get(open);
@@ -354,7 +358,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
             // It holds numbers that are its program's own.
             Fd::Epoll { .. } => return Err(-ENXIO),
             // As Linux: what has no file behind it is not opened again.
-            Fd::Sock { .. } | Fd::Inet { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-ENXIO),
+            Fd::Sock { .. } | Fd::Inet { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-ENXIO),
             // Another stream, if there is room for one.
             Fd::Pcm { id, .. } => super::snd::open(super::snd::what(id), flags & 0o4000 != 0)?,
             Fd::Ctl { .. } => super::snd::open(Snd::Control, flags & 0o4000 != 0)?,
@@ -482,6 +486,8 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Event { id, gen, nonblock } => super::event::read_event(lx, root, id, gen, nonblock, buf, len),
         Fd::Timer { id, gen, nonblock } => super::event::read_timer(lx, root, id, gen, nonblock, buf, len),
         Fd::Notify { id, gen, nonblock } => super::notify::read(lx, root, id, gen, nonblock, buf, len),
+        // (Not a text of its state, as on Linux: `mq_getattr` tells it.)
+        Fd::Queue { .. } => Err(-EINVAL),
         Fd::Signals { mask, nonblock } => super::notify::read_signals(lx, root, mask, nonblock, buf, len),
         Fd::Ctl { .. } => super::snd::read_events(lx, root, fd, buf, len),
         Fd::Input { .. } => super::pad::read(lx, root, fd, buf, len),
@@ -627,7 +633,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             return Ok(n);
         }
         Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
-        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => return Err(-EINVAL),
+        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => return Err(-EINVAL),
         _ => {}
     }
     let mut data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -635,7 +641,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Full => Err(-ENOSPC),
         Fd::Tty | Fd::Pty { .. } | Fd::Dir { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags, .. } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
@@ -652,8 +658,9 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
                 return made::write(p, b).map(|_| len as i64);
             }
             let to = match at {
+                // (As Linux: also a write that says where.)
+                _ if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 Some(a) => a,
-                None if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 None => pos,
             };
             let len = allowed(lx, to, len)?;
@@ -688,7 +695,9 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
     // part had to wait or the program's other threads ran.
     let which = |lx: &mut Lx| lx.fds.get(fd).map(|f| (*f, if let Fd::File { open } = *f { opens::get(open).gen } else { 0 }));
     let first = which(lx).ok_or(-EBADF)?;
-    user(lx, s.root, iov, count * 16, false).ok_or(-EFAULT)?;
+    if user(lx, s.root, iov, count * 16, false).ok_or(-EFAULT)?.chunks_exact(16).any(|e| e[15] & 0x80 != 0) {
+        return Err(-EINVAL);
+    }
     // Sockets that keep messages apart: all of it is one.
     let whole = match first.0 {
         Fd::Sock { .. } if pos.is_none() => super::sock::vector(lx, s.root, fd, iov, count, out)?,
@@ -964,25 +973,18 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
     let dir = folder.as_str();
     add(b".", super::attrs::ino(dir), Kind::Dir);
     add(b"..", super::attrs::ino(jfs::parent(dir)), Kind::Dir);
-    for name in ["proc", "sys", "dev"].iter().filter(|n| made(n)) {
-        add(name.as_bytes(), attrs::ino(name) as u64, Kind::Dir);
-    }
     files().list(dir, &mut |name, is_folder| {
         let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
-        let parts = [dir.as_bytes(), b"/", name.as_bytes()];
-        let mut n = 0;
-        for p in parts {
-            let k = p.len().min(whole.len() - n);
-            whole[n..n + k].copy_from_slice(&p[..k]);
-            n += k;
-        }
-        let whole = core::str::from_utf8(&whole[..n]).unwrap_or("");
-        let whole = if dir == "/" { &whole[1..] } else { whole };
-        if !fs::is_private(whole) && !is_gone(whole) && !made(name) {
+        let whole = joined(dir, name, &mut whole);
+        if !hidden(whole) && !made(name) {
             let link = !is_folder && files().info(whole).is_ok_and(|i| i.kind == jfs::Kind::Link);
             add(name.as_bytes(), super::attrs::ino(whole), if is_folder { Kind::Dir } else if link { Kind::Link } else { Kind::File });
         }
     });
+    // (After what is on the disk, where `place` counts.)
+    for name in ["proc", "sys", "dev"].iter().filter(|n| made(n)) {
+        add(name.as_bytes(), attrs::ino(name) as u64, Kind::Dir);
+    }
     super::fifo::list(dir, |name| add(name.as_bytes(), 1, Kind::Fifo));
     if used == 0 && full {
         return Err(-EINVAL);
@@ -991,6 +993,44 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         opens::get(*open).pos = index as u64;
     }
     Ok(used as i64)
+}
+
+/// `name` in the folder `dir`, as a path.
+fn joined<'a>(dir: &str, name: &str, buf: &'a mut [u8; 2 * fs::MAX_PATH + 1]) -> &'a str {
+    let mut n = 0;
+    for p in [if dir == "/" { "" } else { dir }, "/", name] {
+        let k = p.len().min(buf.len() - n);
+        buf[n..n + k].copy_from_slice(&p.as_bytes()[..k]);
+        n += k;
+    }
+    core::str::from_utf8(&buf[..n]).unwrap_or("")
+}
+
+/// What `getdents` never tells of.
+fn hidden(path: &str) -> bool {
+    fs::is_private(path) || is_gone(path)
+}
+
+/// Which one `path` is of the names `getdents` tells of its folder, if a
+/// program is in the middle of reading that: whoever takes a name away or
+/// makes one moves its place (`opens::shift`), else it would miss a name
+/// that is still there (`rm -r` that deletes as it reads), or see one twice.
+pub fn place(path: &str) -> Option<u64> {
+    let dir = jfs::parent(path);
+    if !opens::reads(dir) {
+        return None;
+    }
+    // After "." and "..".
+    let (mut n, mut found) = (2, false);
+    files().list(dir, &mut |name, _| {
+        let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
+        let whole = joined(dir, name, &mut whole);
+        found |= whole == path;
+        // shortcut: a real folder /proc, /sys or /dev is not told of, and
+        // counts here; look at `made` if one is ever there.
+        n += (!found && !hidden(whole)) as u64;
+    });
+    found.then_some(n)
 }
 
 pub fn getcwd(s: &mut Space, lx: &mut Lx, buf: u64, size: u64) -> Result<i64, i64> {
@@ -1236,6 +1276,9 @@ pub fn sync(lx: &mut Lx, fd: Option<i64>) -> Result<i64, i64> {
 }
 
 pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size: u64) -> Result<i64, i64> {
+    if size as i32 <= 0 {
+        return Err(-EINVAL);
+    }
     let mut to = [0u8; fs::MAX_PATH];
     let at = match target_link(s, lx, dirfd, ptr)? {
         Target::Arcane(p) => p,
@@ -1459,6 +1502,8 @@ pub fn only_path(lx: &mut Lx, n: u64, a: [u64; 6]) -> bool {
         nr::FCNTL if matches!(a[1], 4..=7 | 12..=14 | 36..=38) => &a[..1],
         nr::UTIMENSAT if a[1] == 0 => &a[..1],
         nr::SENDFILE => &a[..2],
+        nr::BIND | nr::LISTEN | nr::CONNECT | nr::ACCEPT | nr::ACCEPT4 | nr::SENDTO | nr::RECVFROM | nr::SENDMSG | nr::RECVMSG | nr::SHUTDOWN => &a[..1],
+        nr::GETSOCKNAME | nr::GETPEERNAME | nr::GETSOCKOPT | nr::SETSOCKOPT => &a[..1],
         nr::COPY_FILE_RANGE | nr::SPLICE => &[a[0], a[2]][..],
         nr::EPOLL_CTL => &a[2..3],
         nr::MMAP if a[3] & 0x20 == 0 => &a[4..5],
@@ -1499,7 +1544,7 @@ pub fn open_flags(f: Fd) -> u32 {
         Fd::File { open } => opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH),
         Fd::Mem { ro: true, .. } => O_RDONLY,
         Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY }) | if nonblock { 0o4000 } else { 0 },
-        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
+        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Queue { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
         Fd::Dir { open } => O_RDONLY | O_DIRECTORY | opens::get(open).flags & O_PATH,
         _ => O_RDWR,
     }
@@ -1525,7 +1570,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                     let flags = &mut opens::get(*open).flags;
                     *flags = (*flags & !(O_APPEND | O_NONBLOCK)) | (arg as u32 & (O_APPEND | O_NONBLOCK));
                 }
-                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Queue { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 Some(t @ (Fd::Tty | Fd::Pty { .. })) => *t = super::pty::unblocked(*t, arg & 0o4000 != 0),
@@ -1584,6 +1629,11 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
         Fd::Notify { id, gen, .. } if req == FIONREAD => {
             let n = super::notify::waiting(id, gen) as i32;
             user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&n.to_le_bytes());
+            return Ok(0);
+        }
+        // RNDGETENTCNT: always enough.
+        Fd::Random if req == 0x8004_5200 => {
+            user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&256u32.to_le_bytes());
             return Ok(0);
         }
         // FICLONE, FICLONERANGE: jfs shares no blocks (the caller then copies).
