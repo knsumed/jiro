@@ -27,6 +27,11 @@
 //! deleting one of the two keeps the sectors of the other, and a file that
 //! shares its sectors gets sectors of its own before it is changed in place.
 //!
+//! On a volume past 2 TiB (version 3) files take whole units of 8 sectors or
+//! more, and what a line says is the start is in units: its superblock says how
+//! many sectors one has. Everything else is as in version 2, whose unit is one
+//! sector.
+//!
 //! In memory, entries are kept sorted by path, with `/` before any other
 //! byte: a lookup is a binary search, and a folder's things come right
 //! after it, in name order. A table takes memory for the sectors it has
@@ -65,6 +70,8 @@ pub const V1_MAX_NAME: usize = 40;
 /// they are written in sector order.
 const DIRTY_LIST: usize = 8;
 const NO_SLOT: u16 = u16::MAX;
+/// Most sectors in a unit.
+const MAX_UNIT: u32 = 1 << 19;
 /// Entries a table may hold past `max_entries`: the second lines a power
 /// cut left (of a file, or of what was in a renamed folder), at mount.
 const SPARE: usize = 1024;
@@ -104,20 +111,20 @@ fn set(slots: &mut [u64], s: u16) {
 }
 
 pub trait Disk {
-    fn sectors(&self) -> u32;
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error>;
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error>;
+    fn sectors(&self) -> u64;
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error>;
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error>;
     /// Reads the sectors from `lba` that fill `buf` (a multiple of 512 bytes).
-    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+    fn read_many(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         for (k, s) in buf.as_chunks_mut().0.iter_mut().enumerate() {
-            self.read(lba + k as u32, s)?;
+            self.read(lba + k as u64, s)?;
         }
         Ok(())
     }
     /// Writes `buf` (a multiple of 512 bytes) to the sectors from `lba`.
-    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    fn write_many(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         for (k, s) in buf.as_chunks().0.iter().enumerate() {
-            self.write(lba + k as u32, s)?;
+            self.write(lba + k as u64, s)?;
         }
         Ok(())
     }
@@ -131,7 +138,7 @@ pub trait Disk {
     }
     /// What the `n` sectors from `lba` on hold is no longer of use: the disk
     /// may forget it. Only a hint: nothing says whether it did.
-    fn discard(&mut self, _lba: u32, _n: u32) {}
+    fn discard(&mut self, _lba: u64, _n: u32) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +181,8 @@ pub struct Info {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
-    pub sectors: u32,
-    pub used: u32,
+    pub sectors: u64,
+    pub used: u64,
     pub files: u32,
     pub folders: u32,
 }
@@ -186,13 +193,14 @@ pub struct Scan {
     pub files: u32,
     pub folders: u32,
     /// Sectors read (the table and the files' data).
-    pub sectors: u32,
+    pub sectors: u64,
     /// Files with a sector that cannot be read.
     pub unreadable: u32,
 }
 
 #[derive(Clone, Copy)]
 pub struct Entry {
+    /// The first of its units.
     start: u32,
     size: u32,
     /// Where its path is in `Table::paths`.
@@ -213,9 +221,10 @@ impl Entry {
         Entry { start, size, path: 0, next: 0, slot: NO_SLOT, to: NO_SLOT, len: 0, kind }
     }
 
-    fn sectors(&self) -> u32 {
+    /// The units it owns, each of `unit` sectors.
+    fn units(&self, unit: u32) -> u32 {
         match self.kind {
-            Kind::File | Kind::Link => sectors_for(self.size),
+            Kind::File | Kind::Link => units_for(self.size, unit),
             Kind::Folder => 0,
         }
     }
@@ -225,8 +234,18 @@ impl Entry {
     }
 }
 
-fn sectors_for(bytes: u32) -> u32 {
-    bytes.div_ceil(SECTOR as u32)
+fn units_for(bytes: u32, unit: u32) -> u32 {
+    bytes.div_ceil(unit * SECTOR as u32)
+}
+
+/// The sectors in a unit of a volume of `sectors`: so that every unit has a
+/// number of 32 bits.
+fn unit_for(sectors: u64) -> u32 {
+    match sectors {
+        0..=0xFFFF_FFFF => 1,
+        // A disk of 1 EiB or more, if there is one, is used in part.
+        n => n.div_ceil(u32::MAX as u64).next_power_of_two().clamp(8, MAX_UNIT as u64) as u32,
+    }
 }
 
 /// The order of paths: byte by byte, `/` before any other byte, so that
@@ -280,15 +299,15 @@ fn valid_name_v1(n: &str) -> bool {
 
 /// The table sectors `Volume::format` gives a disk of `sectors`: 1/128 of
 /// it, at least 80 (about 5 lines fit in a sector).
-pub fn default_table(sectors: u32) -> u32 {
-    (sectors / 128).clamp(V1_TABLE_SECTORS, MAX_TABLE_SECTORS)
+pub fn default_table(sectors: u64) -> u32 {
+    (sectors / 128).clamp(V1_TABLE_SECTORS as u64, MAX_TABLE_SECTORS as u64) as u32
 }
 
 /// The table sectors of the jfs on `disk`, to make a `Table` for it.
 pub fn table_sectors(disk: &mut impl Disk) -> Result<u32, Error> {
     let mut buf = [0u8; SECTOR];
     disk.read(0, &mut buf)?;
-    parse_super(&buf).map(|(_, _, table)| table).ok_or(Error::NotJfs)
+    parse_super(&buf).map(|s| s.table).ok_or(Error::NotJfs)
 }
 
 /// The entries of a volume, in memory of `Table::bytes`: big, so jinxed
@@ -296,14 +315,16 @@ pub fn table_sectors(disk: &mut impl Disk) -> Result<u32, Error> {
 pub struct Table {
     entries: &'static mut [Entry],
     count: usize,
+    /// Sectors in a unit, which files take whole.
+    unit: u32,
     /// Every entry, sorted by path (`cmp_path`).
     by_path: &'static mut [u32],
-    /// The files that own sectors, sorted by start.
+    /// The files that own units, sorted by start.
     by_start: &'static mut [u32],
     extents: usize,
-    /// No run of `run_len(j)` free sectors starts before `free_from[j]`.
+    /// No run of `run_len(j)` free units starts before `free_from[j]`.
     free_from: [u32; FITS],
-    /// The sectors files left since the last save, from the first of each
+    /// The units files left since the last save, from the first of each
     /// pair to before the second; how many pairs.
     left: [(u32, u32); DISCARDS],
     lefts: usize,
@@ -387,6 +408,7 @@ impl Table {
                 paths: take(&mut p, paths),
                 run: take(&mut p, BIG_RUN),
                 count: 0,
+                unit: 1,
                 extents: 0,
                 free_from: [0; FITS],
                 left: [(0, 0); DISCARDS],
@@ -566,7 +588,7 @@ impl Table {
     /// True if another entry owns the sectors of entry `i`.
     fn shared(&self, i: usize) -> bool {
         let e = &self.entries[i];
-        e.sectors() > 0
+        e.units(self.unit) > 0
             && self.extent_pos(i).is_some_and(|k| {
                 let same = |j: usize| self.entries[self.by_start[j] as usize].start == e.start;
                 (k > 0 && same(k - 1)) || (k + 1 < self.extents && same(k + 1))
@@ -574,7 +596,7 @@ impl Table {
     }
 
     fn link_extent(&mut self, i: usize) {
-        if self.entries[i].sectors() == 0 {
+        if self.entries[i].units(self.unit) == 0 {
             return;
         }
         let start = self.entries[i].start;
@@ -597,7 +619,7 @@ impl Table {
         }
     }
 
-    /// A file left the sectors from `from` to before `to`, for `discard_left`.
+    /// A file left the units from `from` to before `to`, for `discard_left`.
     fn leave(&mut self, from: u32, to: u32) {
         if from >= to {
             return;
@@ -613,11 +635,11 @@ impl Table {
         }
     }
 
-    /// The sector after extent `k`.
+    /// The unit after extent `k`.
     fn end_of(&self, k: usize) -> u32 {
         let e = &self.entries[self.by_start[k] as usize];
         // A damaged table may name any sector until `check`.
-        e.start.saturating_add(e.sectors())
+        e.start.saturating_add(e.units(self.unit))
     }
 
     fn mark(&mut self, slot: u16) {
@@ -741,7 +763,8 @@ fn path_of<'a>(paths: &'a [u8], e: &Entry) -> &'a [u8] {
 pub struct Volume<'t, D: Disk> {
     disk: D,
     t: &'t mut Table,
-    sectors: u32,
+    /// How many units it has.
+    units: u32,
     version: u8,
     /// Sectors of the table.
     table: u32,
@@ -765,17 +788,24 @@ impl<'t, D: Disk> Volume<'t, D> {
 
     /// Makes an empty jfs on `disk` with a table of `table` sectors.
     pub fn format_with(disk: D, t: &'t mut Table, table: u32) -> Result<Self, Error> {
-        let sectors = disk.sectors();
+        let unit = unit_for(disk.sectors());
+        Self::format_units(disk, t, table, unit)
+    }
+
+    /// As `format_with`, with units of `unit` sectors.
+    fn format_units(disk: D, t: &'t mut Table, table: u32, unit: u32) -> Result<Self, Error> {
         if table == 0 || table as usize > t.used.len() {
             return Err(Error::TableFull);
         }
-        if sectors <= TABLE_START + table {
+        let units = (disk.sectors() / unit as u64).min(u32::MAX as u64) as u32;
+        if units <= data_start(table, unit) {
             return Err(Error::DiskFull);
         }
         t.clear();
-        let mut v = Volume { disk, t, sectors, version: 2, table, data_dirty: false, unsynced: false, failed: false };
+        t.unit = unit;
+        let mut v = Volume { disk, t, units, version: 2, table, data_dirty: false, unsynced: false, failed: false };
         v.blank(0, table)?;
-        v.disk.write(0, &super_block(sectors, table))?;
+        v.disk.write(0, &super_block(units, table, unit))?;
         v.add(Entry::new(Kind::Folder, 0, 0), ROOT)?;
         v.save()?;
         Ok(v)
@@ -786,7 +816,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         self.t.run.fill(0);
         for s in (from..to).step_by(BIG_RUN / SECTOR) {
             let n = (to - s).min((BIG_RUN / SECTOR) as u32) as usize;
-            self.disk.write_many(TABLE_START + s, &self.t.run[..n * SECTOR])?;
+            self.disk.write_many((TABLE_START + s) as u64, &self.t.run[..n * SECTOR])?;
         }
         Ok(())
     }
@@ -799,11 +829,11 @@ impl<'t, D: Disk> Volume<'t, D> {
         if self.version == 1 || table <= self.table {
             return Ok(());
         }
-        let end = TABLE_START + table;
+        let end = data_start(table, self.t.unit);
         if table as usize > self.t.used.len() {
             return Err(Error::TableFull);
         }
-        if end >= self.sectors {
+        if end >= self.units {
             return Err(Error::DiskFull);
         }
         self.sync()?;
@@ -813,17 +843,17 @@ impl<'t, D: Disk> Volume<'t, D> {
         cleared?;
         self.blank(self.table, table)?;
         self.disk.flush()?;
-        let done = self.disk.write(0, &super_block(self.sectors, table)).and_then(|_| self.disk.flush());
+        let done = self.disk.write(0, &super_block(self.units, table, self.t.unit)).and_then(|_| self.disk.flush());
         if done.is_err() {
             // The disk may say either: no file goes where the table may be.
-            self.sectors = 0;
+            self.units = 0;
             return done;
         }
         self.table = table;
         Ok(())
     }
 
-    /// Moves the files that start before sector `end` after it.
+    /// Moves the files that start before unit `end` after it.
     fn clear_way(&mut self, end: u32) -> Result<(), Error> {
         // Lines a power cut may leave twice, at most `SPARE`.
         let mut twice = 0;
@@ -834,8 +864,9 @@ impl<'t, D: Disk> Volume<'t, D> {
             }
             // Never to sectors just left: the disk's table names them still.
             self.t.free_from.iter_mut().for_each(|f| *f = (*f).max(end));
-            let to = self.alloc(e.sectors())?;
-            self.copy_sectors(e.start, to, e.sectors())?;
+            let n = e.units(self.t.unit);
+            let to = self.alloc(n)?;
+            self.copy_units(e.start, to, n)?;
             // With all the names that share them.
             while self.t.extents > 0 && self.t.entries[self.t.by_start[0] as usize].start == e.start {
                 let i = self.t.by_start[0] as usize;
@@ -856,15 +887,16 @@ impl<'t, D: Disk> Volume<'t, D> {
     pub fn mount(mut disk: D, t: &'t mut Table) -> Result<Self, Error> {
         let mut buf = [0u8; SECTOR];
         disk.read(0, &mut buf)?;
-        let (version, sectors, table) = parse_super(&buf).ok_or(Error::NotJfs)?;
-        if sectors > disk.sectors() || sectors <= TABLE_START + table {
+        let Super { version, units, table, unit } = parse_super(&buf).ok_or(Error::NotJfs)?;
+        if units as u64 * unit as u64 > disk.sectors() || units <= data_start(table, unit) {
             return Err(Error::NotJfs);
         }
         if table as usize > t.used.len() {
             return Err(Error::TableFull);
         }
         t.clear();
-        let mut v = Volume { disk, t, sectors, version, table, data_dirty: false, unsynced: false, failed: false };
+        t.unit = unit;
+        let mut v = Volume { disk, t, units, version, table, data_dirty: false, unsynced: false, failed: false };
         match version {
             1 => v.load_v1()?,
             _ => {
@@ -892,7 +924,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let mut line = [0u8; table::MAX_LINE];
         let mut len = 0;
         for lba in TABLE_START..TABLE_START + self.table {
-            self.disk.read(lba, &mut buf)?;
+            self.disk.read(lba as u64, &mut buf)?;
             for &b in buf.iter() {
                 match b {
                     0 if len == 0 => return Ok(()),
@@ -921,7 +953,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             let k = s as usize % (BIG_RUN / SECTOR);
             if k == 0 {
                 let n = (BIG_RUN / SECTOR).min((self.table - s) as usize);
-                self.disk.read_many(TABLE_START + s, &mut run[..n * SECTOR])?;
+                self.disk.read_many((TABLE_START + s) as u64, &mut run[..n * SECTOR])?;
             }
             let buf = &run[k * SECTOR..(k + 1) * SECTOR];
             let end = buf.iter().position(|&b| b == 0).unwrap_or(SECTOR);
@@ -960,7 +992,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let mut m = 0;
         for i in 0..n {
             t.by_path[i] = i as u32;
-            if t.entries[i].sectors() > 0 {
+            if t.entries[i].units(t.unit) > 0 {
                 t.by_start[m] = i as u32;
                 m += 1;
             }
@@ -1057,11 +1089,11 @@ impl<'t, D: Disk> Volume<'t, D> {
             }
             // An empty file or a folder owns no sectors and says start 0; a
             // file's sectors lie in the data area.
-            let secs = e.sectors();
-            if secs == 0 && e.start != 0 {
+            let n = e.units(t.unit);
+            if n == 0 && e.start != 0 {
                 return Err(Error::BadTable);
             }
-            if secs > 0 && (e.start < self.data_start() || e.start as u64 + secs as u64 > self.sectors as u64) {
+            if n > 0 && (e.start < self.first() || e.start as u64 + n as u64 > self.units as u64) {
                 return Err(Error::BadTable);
             }
         }
@@ -1069,7 +1101,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             let a = &t.entries[t.by_start[k - 1] as usize];
             let b = &t.entries[t.by_start[k] as usize];
             let shares = self.version == 2 && a.start == b.start && a.size == b.size;
-            if !shares && b.start < a.start + a.sectors() {
+            if !shares && b.start < a.start + a.units(t.unit) {
                 return Err(Error::BadTable);
             }
         }
@@ -1099,9 +1131,19 @@ impl<'t, D: Disk> Volume<'t, D> {
         self.version
     }
 
-    /// The first sector after the table.
-    pub fn data_start(&self) -> u32 {
-        TABLE_START + self.table
+    /// The first sector after the table (and what is left of its unit).
+    pub fn data_start(&self) -> u64 {
+        self.sector(self.first())
+    }
+
+    /// The first unit files may have.
+    fn first(&self) -> u32 {
+        data_start(self.table, self.t.unit)
+    }
+
+    /// The first sector of unit `n`.
+    fn sector(&self, n: u32) -> u64 {
+        n as u64 * self.t.unit as u64
     }
 
     pub fn info(&self, path: &str) -> Result<Info, Error> {
@@ -1151,7 +1193,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let mut done = 0;
         while done < n {
             let at = offset as usize + done;
-            let (lba, within) = (e.start + (at / SECTOR) as u32, at % SECTOR);
+            let (lba, within) = (self.sector(e.start) + (at / SECTOR) as u64, at % SECTOR);
             let whole = (n - done) / SECTOR * SECTOR;
             if within == 0 && whole > 0 {
                 self.disk.read_many(lba, &mut buf[done..done + whole])?;
@@ -1184,8 +1226,9 @@ impl<'t, D: Disk> Volume<'t, D> {
             let ok = match last {
                 Some((start, ok)) if start == e.start => ok,
                 _ => {
-                    scan.sectors += e.sectors();
-                    (0..e.sectors()).all(|k| disk.read(e.start + k, &mut buf).is_ok())
+                    let (from, n) = (e.start as u64 * t.unit as u64, units_for(e.size, 1) as u64);
+                    scan.sectors += n;
+                    (from..from + n).all(|lba| disk.read(lba, &mut buf).is_ok())
                 }
             };
             last = Some((e.start, ok));
@@ -1208,14 +1251,14 @@ impl<'t, D: Disk> Volume<'t, D> {
         for &i in &t.by_start[..t.extents] {
             let e = &t.entries[i as usize];
             if last != Some(e.start) {
-                data += e.sectors() as u64;
+                data += e.units(t.unit) as u64;
                 last = Some(e.start);
             }
         }
         let all = t.all();
         Usage {
-            sectors: self.sectors,
-            used: (self.data_start() as u64 + data).min(self.sectors as u64) as u32,
+            sectors: self.sector(self.units),
+            used: (self.first() as u64 + data).min(self.units as u64) * t.unit as u64,
             files: all.iter().filter(|e| e.kind != Kind::Folder).count() as u32,
             folders: all.iter().filter(|e| e.kind == Kind::Folder).count() as u32,
         }
@@ -1232,7 +1275,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         } else {
             self.check_new(path)?;
         }
-        let start = self.alloc(sectors_for(size))?;
+        let start = self.alloc(units_for(size, self.t.unit))?;
         self.write_at(start, 0, data, false)?;
         match found {
             Some(i) => {
@@ -1259,7 +1302,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         self.check_new(path)?;
         let size = target.len() as u32;
-        let start = self.alloc(sectors_for(size))?;
+        let start = self.alloc(units_for(size, self.t.unit))?;
         self.write_at(start, 0, target, false)?;
         self.add(Entry::new(Kind::Link, start, size), path)?;
         self.save()
@@ -1273,7 +1316,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             return Err(Error::Exists);
         }
         self.check_new(path)?;
-        let start = self.alloc(sectors_for(size))?;
+        let start = self.alloc(units_for(size, self.t.unit))?;
         self.add(Entry::new(Kind::File, start, size), path)?;
         self.save()
     }
@@ -1325,14 +1368,14 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         let new_size = u32::try_from(e.size as u64 + data.len() as u64).map_err(|_| Error::DiskFull)?;
         self.settle()?;
-        let (old_secs, new_secs) = (e.sectors(), sectors_for(new_size));
+        let (old, new) = (e.units(self.t.unit), units_for(new_size, self.t.unit));
         let in_place =
-            e.start != 0 && !self.t.shared(i) && self.is_free(e.start + old_secs, new_secs - old_secs, i);
+            e.start != 0 && !self.t.shared(i) && self.is_free(e.start + old, new - old, i);
         let start = if in_place {
             e.start
         } else {
-            let to = if old_secs >= BIG { self.alloc_middle(new_secs)? } else { self.alloc(new_secs)? };
-            self.copy_sectors(e.start, to, old_secs)?;
+            let to = if old >= BIG / self.t.unit { self.alloc_middle(new)? } else { self.alloc(new)? };
+            self.copy_units(e.start, to, old)?;
             to
         };
         self.write_at(start, e.size, data, false)?;
@@ -1358,10 +1401,10 @@ impl<'t, D: Disk> Volume<'t, D> {
         if size >= e.size {
             return Ok(());
         }
-        let n = sectors_for(size);
+        let n = units_for(size, self.t.unit);
         let start = if n > 0 && self.t.shared(i) {
             let to = self.alloc(n)?;
-            self.copy_sectors(e.start, to, n)?;
+            self.copy_units(e.start, to, n)?;
             to
         } else {
             self.settle()?;
@@ -1589,7 +1632,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         t.unplace(i);
         t.unlink_extent(i);
         let e = t.entries[i];
-        t.leave(e.start, e.start + e.sectors());
+        t.leave(e.start, e.start + e.units(t.unit));
         t.by_path.copy_within(pos + 1..t.count, pos);
         t.count -= 1;
         // The last entry takes its number.
@@ -1606,7 +1649,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
     }
 
-    /// Gives entry `i` the sectors from `start` and the size `size`.
+    /// Gives entry `i` the units from `start` and the size `size`.
     fn set_extent(&mut self, i: usize, start: u32, size: u32) -> Result<(), Error> {
         let old = self.t.entries[i];
         let v2 = self.version == 2;
@@ -1623,34 +1666,37 @@ impl<'t, D: Disk> Volume<'t, D> {
             self.t.place(i, self.table)?;
         } else {
             // One that grew where it is left none.
-            let kept = if start == old.start { self.t.entries[i].sectors() } else { 0 };
-            self.t.leave(old.start + kept, old.start + old.sectors());
+            let unit = self.t.unit;
+            let kept = if start == old.start { self.t.entries[i].units(unit) } else { 0 };
+            self.t.leave(old.start + kept, old.start + old.units(unit));
         }
         self.t.link_extent(i);
         placed
     }
 
-    /// The start of entry `i`'s sectors, first copied to sectors of its
+    /// The start of entry `i`'s units, first copied to units of its
     /// own if another file shares them.
     fn own(&mut self, i: usize) -> Result<u32, Error> {
         let e = self.t.entries[i];
         if !self.t.shared(i) {
             return Ok(e.start);
         }
-        let to = self.alloc(e.sectors())?;
-        self.copy_sectors(e.start, to, e.sectors())?;
+        let n = e.units(self.t.unit);
+        let to = self.alloc(n)?;
+        self.copy_units(e.start, to, n)?;
         self.set_extent(i, to, e.size)?;
         self.save()?;
         Ok(to)
     }
 
-    fn copy_sectors(&mut self, from: u32, to: u32, n: u32) -> Result<(), Error> {
+    fn copy_units(&mut self, from: u32, to: u32, n: u32) -> Result<(), Error> {
         self.data_dirty |= n > 0;
         // shortcut: all of a file in one go, nothing else runs meanwhile;
         // in parts between the calls once files of GiB are common.
         const STEP: usize = BIG_RUN / SECTOR;
+        let (from, to, n) = (self.sector(from), self.sector(to), self.sector(n));
         for k in (0..n).step_by(STEP) {
-            let s = &mut self.t.run[..(n - k).min(STEP as u32) as usize * SECTOR];
+            let s = &mut self.t.run[..(n - k).min(STEP as u64) as usize * SECTOR];
             self.disk.read_many(from + k, s)?;
             self.disk.write_many(to + k, s)?;
         }
@@ -1713,11 +1759,11 @@ impl<'t, D: Disk> Volume<'t, D> {
         Ok(())
     }
 
-    /// True if sectors `[start, start + n)` are on the disk and used by no
+    /// True if units `[start, start + n)` are on the disk and used by no
     /// file other than entry `except`.
     fn is_free(&self, start: u32, n: u32, except: usize) -> bool {
         let end = start as u64 + n as u64;
-        if end > self.sectors as u64 || (n > 0 && start < self.data_start()) {
+        if end > self.units as u64 || (n > 0 && start < self.first()) {
             return false;
         }
         // The last file that starts before `end` is also the last to end.
@@ -1735,13 +1781,13 @@ impl<'t, D: Disk> Volume<'t, D> {
         Ok(())
     }
 
-    /// First free run of `n` sectors (0 for an empty file).
+    /// First free run of `n` units (0 for an empty file).
     fn alloc(&mut self, n: u32) -> Result<u32, Error> {
         self.settle()?;
         if n == 0 {
             return Ok(0);
         }
-        let first = self.data_start();
+        let first = self.first();
         let t = &mut *self.t;
         let mut at = (0..FITS).filter(|&j| run_len(j) <= n).map(|j| t.free_from[j]).fold(first, u32::max) as u64;
         let from = t.by_start[..t.extents].partition_point(|&k| (t.entries[k as usize].start as u64) < at);
@@ -1751,7 +1797,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             }
             at = at.max(t.end_of(k) as u64);
         }
-        if at + n as u64 > self.sectors as u64 {
+        if at + n as u64 > self.units as u64 {
             return Err(Error::DiskFull);
         }
         for j in (0..FITS).filter(|&j| run_len(j) >= n) {
@@ -1760,19 +1806,19 @@ impl<'t, D: Disk> Volume<'t, D> {
         Ok(at as u32)
     }
 
-    /// `n` sectors in the middle of the largest free run, for a big file
+    /// `n` units in the middle of the largest free run, for a big file
     /// that grows: right after the last file, it would stand in the way of
     /// that one and be copied again soon.
     fn alloc_middle(&self, n: u32) -> Result<u32, Error> {
-        if self.sectors == 0 {
+        if self.units == 0 {
             // A table that could not grow (`grow`).
             return Err(Error::DiskFull);
         }
         let t = &*self.t;
-        let mut at = self.data_start();
+        let mut at = self.first();
         let (mut start, mut len) = (0, 0);
         let files = t.by_start[..t.extents].iter().map(|&k| &t.entries[k as usize]);
-        for (s, end) in files.map(|e| (e.start, e.start + e.sectors())).chain([(self.sectors, self.sectors)]) {
+        for (s, end) in files.map(|e| (e.start, e.start + e.units(t.unit))).chain([(self.units, self.units)]) {
             if s.saturating_sub(at) > len {
                 (start, len) = (at, s - at);
             }
@@ -1784,7 +1830,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         Ok(start + (len - n) / 2)
     }
 
-    /// Writes `data` at byte `offset` of the extent starting at `start`.
+    /// Writes `data` at byte `offset` of the extent starting at unit `start`.
     /// A sector written in part keeps what it held before `offset`, and
     /// after the end of `data` too if `keep` (else that is zero: past the
     /// end of the file).
@@ -1795,7 +1841,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let mut done = 0;
         while done < data.len() {
             let at = offset as usize + done;
-            let lba = start + (at / SECTOR) as u32;
+            let lba = self.sector(start) + (at / SECTOR) as u64;
             let within = at % SECTOR;
             let whole = (data.len() - done) / SECTOR * SECTOR;
             if within == 0 && whole > 0 {
@@ -1841,12 +1887,12 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// deleting a lot holds nothing up; the disk is never told of the others:
     /// tell it of all free sectors now and then when SSDs get slow from it.
     fn discard_left(&mut self) {
-        let (first, sectors) = (self.data_start(), self.sectors);
+        let (first, units, unit) = (self.first(), self.units, self.t.unit);
         let lefts = core::mem::take(&mut self.t.lefts);
-        let mut room = DISCARD_MOST;
+        let mut room = DISCARD_MOST / unit;
         let t = &*self.t;
         for &(lo, hi) in &t.left[..lefts] {
-            let (mut at, hi) = (lo.max(first), hi.min(sectors));
+            let (mut at, hi) = (lo.max(first), hi.min(units));
             // Another name may have them still.
             let from = t.by_start[..t.extents].partition_point(|&k| t.entries[k as usize].start < at);
             let mut k = from.saturating_sub(1);
@@ -1855,7 +1901,7 @@ impl<'t, D: Disk> Volume<'t, D> {
                 let start = if held { t.entries[t.by_start[k] as usize].start.min(hi) } else { hi };
                 if start > at {
                     let n = (start - at).min(room);
-                    self.disk.discard(at, n);
+                    self.disk.discard(at as u64 * unit as u64, n * unit);
                     room -= n;
                 }
                 at = at.max(if held { t.end_of(k) } else { hi });
@@ -1868,7 +1914,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     fn save_v1(&mut self) -> Result<(), Error> {
         let mut buf = [0u8; SECTOR];
         let mut pos = 0;
-        let mut lba = TABLE_START;
+        let mut lba = TABLE_START as u64;
         let end = self.data_start();
         let disk = &mut self.disk;
         let mut put = |bytes: &[u8]| -> Result<(), Error> {
@@ -1939,42 +1985,67 @@ fn write_slot<D: Disk>(disk: &mut D, t: &Table, s: u16) -> Result<(), Error> {
         table::write_line(&t.entries[i], t.path(i), &mut put)?;
         at = t.entries[i].next as usize;
     }
-    disk.write(TABLE_START + s as u32, &buf)
+    disk.write((TABLE_START + s as u32) as u64, &buf)
 }
 
-/// The superblock of a version 2 disk.
-fn super_block(sectors: u32, table: u32) -> [u8; SECTOR] {
+/// The first unit after a table of `table` sectors.
+fn data_start(table: u32, unit: u32) -> u32 {
+    (TABLE_START + table).div_ceil(unit)
+}
+
+/// The superblock of a version 2 disk, or of a version 3 one, of `units` of
+/// `unit` sectors.
+fn super_block(units: u32, table: u32, unit: u32) -> [u8; SECTOR] {
     let mut sb = [0u8; SECTOR];
     let mut n = 0;
     let mut put = |part: &[u8]| {
         sb[n..n + part.len()].copy_from_slice(part);
         n += part.len();
     };
-    put(b"jfs 2\nsectors ");
-    put(table::decimal(sectors, &mut [0; 10]));
+    put(if unit == 1 { b"jfs 2\nsectors " } else { b"jfs 3\nunits " });
+    put(table::decimal(units, &mut [0; 10]));
     put(b"\ntable 1 ");
     put(table::decimal(table, &mut [0; 10]));
     put(b"\n");
+    if unit > 1 {
+        put(b"unit ");
+        put(table::decimal(unit, &mut [0; 10]));
+        put(b"\n");
+    }
     sb
 }
 
-/// `jfs <version>\nsectors <n>\ntable 1 <table sectors>\n`: the version,
-/// the sectors and the table sectors.
-fn parse_super(s: &[u8; SECTOR]) -> Option<(u8, u32, u32)> {
+/// What a superblock says; version 3 counts as 2, with units.
+struct Super {
+    version: u8,
+    units: u32,
+    /// Sectors of the table.
+    table: u32,
+    unit: u32,
+}
+
+/// `jfs <version>\nsectors <n>\ntable 1 <table sectors>\n`, or in version 3
+/// `units <n>` and then `unit <sectors>\n`.
+fn parse_super(s: &[u8; SECTOR]) -> Option<Super> {
     let version = match s.get(..6)? {
         b"jfs 1\n" => 1,
         b"jfs 2\n" => 2,
+        b"jfs 3\n" => 3,
         _ => return None,
     };
-    let mut rest = s[6..].strip_prefix(b"sectors ")?;
-    let sectors = number(&mut rest, b'\n')?;
+    let mut rest = s[6..].strip_prefix(if version == 3 { &b"units "[..] } else { b"sectors " })?;
+    let units = number(&mut rest, b'\n')?;
     let mut rest = rest.strip_prefix(b"table 1 ")?;
     let table = number(&mut rest, b'\n')?;
+    let unit = match version {
+        3 => number(&mut rest.strip_prefix(b"unit ")?, b'\n').filter(|u| u.is_power_of_two() && (8..=MAX_UNIT).contains(u))?,
+        _ => 1,
+    };
     let ok = match version {
         1 => table == V1_TABLE_SECTORS,
         _ => (1..=MAX_TABLE_SECTORS).contains(&table),
     };
-    ok.then_some((version, sectors, table))
+    ok.then_some(Super { version: version.min(2), units, table, unit })
 }
 
 /// A decimal number ended by `end`; `rest` moves past both.
