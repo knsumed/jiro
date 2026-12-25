@@ -1,6 +1,6 @@
 //! Atheros' USB Wi-Fi adapters: the bytes between `jinxed::wifi::ath9k`,
 //! which knows what they mean, and the adapter's four pipes; its program,
-//! from the disk; and the station (`jinxed::wifi::station`) on top. One
+//! from the disk; for the station (`air`) on top. One
 //! adapter at a time. Everything runs from `step`, once a tick and while a
 //! program waits for the network.
 
@@ -10,20 +10,12 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::task::{Context, Waker};
 
-use jinxed::crypto::wipe;
-use jinxed::settings::draw::Buf;
-use jinxed::settings::wifi::{Air, NOT_NEAR, SHOWN};
-use lang::key;
-use jinxed::net::Mac;
 use jinxed::wifi::ath9k::{self, Bus as Chip, End, AIR, OUT_MAX, PART, PROGRAM_AT, PROGRAM_MAX, PROGRAM_START};
-use jinxed::wifi::known::{self, Known, Network};
-use jinxed::wifi::station::{Near, Peer, Radio, State as Doing, Station, Why};
-use jinxed::wifi::{unknown, Name, Security};
+use jinxed::wifi::station::{Peer, Radio};
 
 use super::*;
+use crate::air::{self, trouble, Id, Trouble};
 use crate::disk;
-use crate::serial::Echo;
-use crate::usbbus::next_gen;
 
 /// The adapter's program (tools/make-wifi.sh gets it).
 pub const PROGRAM: &str = "/arcane/system/firmware/htc_9271.fw";
@@ -62,7 +54,6 @@ enum Stage {
 
 pub struct Wifi {
     pub slot: u32,
-    gen: u32,
     id: (u16, u16),
     /// Endpoint 0, but while it is in use.
     ep0: Option<Ring>,
@@ -150,15 +141,6 @@ impl Wifi {
     }
 }
 
-/// An adapter's numbers, as lists of them have them.
-pub struct Id(pub (u16, u16));
-
-impl core::fmt::Display for Id {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        write!(f, "{:04x}:{:04x}", self.0 .0, self.0 .1)
-    }
-}
-
 /// What outlives an adapter that is taken out, made for the first one.
 struct Kept {
     /// In its own frames: `task` holds on to it.
@@ -166,12 +148,8 @@ struct Kept {
     /// The chip's life, polled: in its own frames, `room` bytes.
     task: Option<Pin<&'static mut dyn Future<Output = ()>>>,
     room: Option<(u64, u64)>,
-    station: Option<Station>,
     /// The program is on its way: its file's part.
     part: [u8; PART],
-    /// The last name joined, and how often that changed.
-    joined: Option<Name>,
-    gen: u32,
 }
 
 impl Kept {
@@ -183,51 +161,13 @@ impl Kept {
 }
 
 static mut KEPT: Option<NonNull<Kept>> = None;
-static mut KNOWN: Option<Known> = None;
-/// Why there is no Wi-Fi though there is an adapter, for the settings.
-static mut TROUBLE: Trouble = Trouble::None;
 /// When an adapter was started again last.
 static mut AGAIN: u64 = 0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Trouble {
-    None,
-    /// `PROGRAM` is not on the disk.
-    NoProgram,
-    Broken(&'static str),
-}
 
 fn kept() -> Option<&'static mut Kept> {
     // SAFETY: set once, to frames of its own that are never freed; borrows
     // are short and jinxed runs one thing at a time.
     unsafe { (*addr_of_mut!(KEPT)).map(|mut k| k.as_mut()) }
-}
-
-fn trouble(t: Trouble) {
-    unsafe { *addr_of_mut!(TROUBLE) = t };
-}
-
-/// The networks known, from their file the first time.
-pub fn known() -> &'static mut Known {
-    let k = unsafe { &mut *addr_of_mut!(KNOWN) };
-    k.get_or_insert_with(|| {
-        let mut text = [0u8; known::FILE_MAX];
-        let n = disk::files().read(known::PATH, 0, &mut text).unwrap_or(0);
-        let k = Known::parse(&text[..n.min(text.len())]);
-        wipe(&mut text);
-        k
-    })
-}
-
-/// Writes them back. The buffer is on the stack: it holds passwords, and is
-/// wiped.
-fn save() {
-    let mut text = Buf::<{ known::FILE_MAX }>::new();
-    let _ = known().write(&mut text);
-    if disk::files().write(known::PATH, text.as_str().as_bytes()).is_err() {
-        let _ = writeln!(crate::serial::Serial, "wifi: the disk did not take the networks");
-    }
-    text.wipe();
 }
 
 /// The station's way to the adapter.
@@ -310,7 +250,6 @@ impl Xhci {
         self.bulk_pipes(at, slot, input, 0, &pipes)?;
         self.wifi = Some(Wifi {
             slot,
-            gen: next_gen(),
             id,
             ep0: Some(ep0),
             buf,
@@ -361,28 +300,43 @@ fn parts() -> Option<(&'static mut Xhci, Wifi)> {
     all().find_map(|x| x.wifi.take().map(|w| (x, w)))
 }
 
-/// The adapter at work: its driver's time, once a tick at least. `deliver`
-/// gets the Ethernet frames that came.
-pub fn step(mut deliver: impl FnMut(&[u8])) {
-    // The disk may be on this controller too, whose events for the adapter
-    // are only kept while it is in its place: read before, written after.
-    if all().all(|x| x.wifi.is_none()) {
-        return;
-    }
-    known();
-    let Some((x, mut w)) = parts() else { return };
+pub fn there() -> bool {
+    all().any(|x| x.wifi.is_some())
+}
+
+/// Whether an adapter's program runs.
+pub fn runs() -> bool {
+    all().any(|x| x.wifi.as_ref().is_some_and(|w| w.stage == Stage::Run))
+}
+
+/// An adapter without a driver: who made it, and its numbers.
+pub fn stranger() -> Option<(&'static str, (u16, u16))> {
+    all().find_map(|x| x.stranger).map(|(_, id, maker)| (maker, id))
+}
+
+/// `air::step`, for an adapter that is there. True if the known networks
+/// changed.
+pub fn step(deliver: &mut dyn FnMut(&[u8])) -> bool {
+    let Some((x, mut w)) = parts() else { return false };
     let now = sched::now_ms();
     let mut changed = false;
     match w.stage {
         Stage::File(at) if now >= at => load(x, &mut w, 0, now),
         Stage::Load(n) => load(x, &mut w, n, now),
-        Stage::Run => changed = work(x, &mut w, now, &mut deliver),
+        Stage::Run => changed = work(x, &mut w, now, deliver),
         _ => {}
     }
     x.wifi = Some(w);
-    if changed {
-        save();
+    changed
+}
+
+/// `f` with the way to the adapter, if there is one that runs.
+pub fn with(f: &mut dyn FnMut(&mut dyn Radio)) {
+    let Some((x, mut w)) = parts() else { return };
+    if let Some(k) = kept().filter(|_| w.stage == Stage::Run) {
+        f(&mut Way { chip: k.chip(), w: &mut w, db: x.db });
     }
+    x.wifi = Some(w);
 }
 
 /// A part of the program to the adapter, from byte `n` on.
@@ -399,10 +353,10 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
     let got = match got {
         Ok(got) if got.min(PART) + n > 0 && n + got.min(PART) <= PROGRAM_MAX => got.min(PART),
         _ => {
-            if unsafe { *addr_of_mut!(TROUBLE) } != Trouble::NoProgram {
+            if air::troubled() != Trouble::NoProgram(PROGRAM) {
                 let _ = writeln!(log, "wifi: {} needs {}, which is not on the disk (tools/make-wifi.sh gets it)", w.name(), PROGRAM);
             }
-            trouble(Trouble::NoProgram);
+            trouble(Trouble::NoProgram(PROGRAM));
             w.stage = Stage::File(now + RETRY_MS);
             return;
         }
@@ -438,7 +392,7 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
 fn make(frames: &mut FrameAllocator) -> Option<&'static mut Kept> {
     let chip = NonNull::new(frames.alloc_contiguous((size_of::<Chip>() as u64).div_ceil(PAGE))? as *mut Chip)?;
     let at = frames.alloc_contiguous((size_of::<Kept>() as u64).div_ceil(PAGE))? as *mut Kept;
-    let new = Kept { chip, task: None, room: None, station: None, part: [0; PART], joined: None, gen: 0 };
+    let new = Kept { chip, task: None, room: None, part: [0; PART] };
     // SAFETY: frames of its own, identity-mapped, kept for good.
     unsafe {
         at.write(new);
@@ -450,8 +404,7 @@ fn make(frames: &mut FrameAllocator) -> Option<&'static mut Kept> {
 /// The chip's life begins again.
 fn begin(k: &mut Kept, now: u64) {
     k.task = None;
-    k.station = None;
-    k.joined = None;
+    air::off();
     // SAFETY: its own frames, and nobody borrows it now.
     unsafe { k.chip.write(Chip::new()) };
     k.chip().set_now(now);
@@ -513,32 +466,21 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
         }
     }
     let Some(mac) = chip.mac() else { return false };
-    let st = k.station.get_or_insert_with(|| {
-        let _ = writeln!(crate::serial::Serial, "wifi: {} works, {}", w.name(), Hex(mac));
-        Station::new(mac)
-    });
-    let before = (st.state(known()), st.error);
     // What came through the air.
-    for _ in 0..RX {
-        let i = w.rx_head;
-        let Some(len) = w.rx[i].1 else { break };
-        // SAFETY: the transfer ended: nobody writes there.
-        let b = unsafe { core::slice::from_raw_parts((w.air + (i * AIR) as u64) as *const u8, (len as usize).min(AIR)) };
-        let mut air = Way { chip, w, db };
-        chip.heard(b, |f, signal, channel| {
-            crate::rng::stir(signal as u64 ^ (f.len() as u64) << 8, true);
-            st.receive(f, channel, signal, now, &mut air, deliver)
-        });
-        w.listen_air(db, i);
-        w.rx_head = (i + 1) % RX;
-    }
-    let changed = st.step(known(), now, &mut Way { chip, w, db });
-    said(st, before);
-    if let Some((name, ..)) = st.with().filter(|_| st.online() && k.joined != st.with().map(|n| n.0)) {
-        k.joined = Some(name);
-        k.gen = next_gen();
-    }
-    changed
+    air::work(w.id, "ath9k_htc (wi-fi)", mac, now, &mut Way { chip, w, db }, |st, air| {
+        for _ in 0..RX {
+            let i = air.w.rx_head;
+            let Some(len) = air.w.rx[i].1 else { break };
+            // SAFETY: the transfer ended: nobody writes there.
+            let b = unsafe { core::slice::from_raw_parts((air.w.air + (i * AIR) as u64) as *const u8, (len as usize).min(AIR)) };
+            chip.heard(b, |f, signal, channel| {
+                crate::rng::stir(signal as u64 ^ (f.len() as u64) << 8, true);
+                st.receive(f, channel, signal, now, air, deliver)
+            });
+            air.w.listen_air(db, i);
+            air.w.rx_head = (i + 1) % RX;
+        }
+    })
 }
 
 /// The adapter's answers, in their order.
@@ -560,37 +502,9 @@ fn broken(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, now: u64) {
     let (v, words) = (c.version.get(), c.words.get());
     let _ = writeln!(crate::serial::Serial, "wifi: {} stopped: {} (chip {:08x}, program {}.{}, command {}, note \"{}\", {:08x} {:08x} {:08x}). To have it corrected, send this line to arcane's makers.", w.name(), why, c.chip.get(), v.0, v.1, c.last.get(), c.note.get(), words[0], words[1], words[2]);
     trouble(Trouble::Broken(why));
-    k.station = None;
+    air::off();
     w.stage = Stage::Dead;
     x.again(w, now);
-}
-
-/// What changed since `before`, for the log; the networks' names are not
-/// kept there, for a report.
-fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
-    let mut log = crate::serial::Serial;
-    if let Some((name, why)) = st.error.filter(|_| st.error != before.1) {
-        let _ = write!(log, "wifi: ");
-        let _ = write!(Echo, "{}", name);
-        let _ = match why {
-            Why::Refused(n) => writeln!(log, " refused, reason {}", n),
-            _ => writeln!(log, ": {}", why.text()),
-        };
-    }
-    if let Some((name, bssid, _)) = st.with().filter(|_| st.online() && before.0 != Doing::Online) {
-        let _ = write!(log, "wifi: on ");
-        let _ = write!(Echo, "{}", name);
-        let _ = writeln!(log, " ({}, {})", Hex(bssid), st.protection());
-    }
-}
-
-struct Hex(Mac);
-
-impl core::fmt::Display for Hex {
-    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let [a, b, c, d, e, g] = self.0;
-        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
-    }
 }
 
 impl Xhci {
@@ -621,127 +535,3 @@ pub(super) fn sleeps(x: &mut Xhci) {
     x.wifi = Some(w);
 }
 
-/// The adapter and its station, for what the user asks.
-fn with<R>(f: impl FnOnce(&mut Station, &mut Way) -> R) -> Option<R> {
-    let (x, mut w) = parts()?;
-    let r = kept().filter(|_| w.stage == Stage::Run).and_then(|k| {
-        let chip = k.chip();
-        Some(f(k.station.as_mut()?, &mut Way { chip, w: &mut w, db: x.db }))
-    });
-    x.wifi = Some(w);
-    r
-}
-
-/// The card, for `netdev`: which one, and on which network, of all since
-/// boot, and its address.
-pub fn card() -> Option<(u32, Mac)> {
-    let w = all().find_map(|x| x.wifi.as_ref()).filter(|w| w.stage == Stage::Run)?;
-    let k = kept()?;
-    Some((k.gen.max(w.gen), k.station.as_ref()?.mac))
-}
-
-pub fn online() -> bool {
-    card().is_some() && kept().and_then(|k| k.station.as_ref()).is_some_and(|s| s.online())
-}
-
-pub fn has_room() -> bool {
-    with(|s, air| s.has_room(air)).unwrap_or(false)
-}
-
-pub fn send(frame: &[u8]) -> bool {
-    with(|s, air| s.send(frame, sched::now_ms(), air)).unwrap_or(false)
-}
-
-/// Whether it is on, and the network it is on. None without an adapter that
-/// works.
-pub fn brief() -> Option<(bool, Option<Name>)> {
-    let on = known().on;
-    with(|s, _| (on, s.with().filter(|_| s.online()).map(|w| w.0)))
-}
-
-/// What the settings and `wifi` show. Asking keeps the list fresh.
-pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
-    const NONE: Near = Near { name: Name::EMPTY, signal: NOT_NEAR, channel: 0, security: Security::Open, known: false, used: false };
-    let k = known();
-    let now = sched::now_ms();
-    let mut near = [NONE; SHOWN + known::MAX];
-    let mut n = 0;
-    let got = with(|s, _| {
-        s.watch(now);
-        n = if k.on { s.list(k, now, &mut near[..SHOWN]) } else { 0 };
-        (s.state(k), s.with().map(|w| (w.0, w.2)), s.protection(), s.error)
-    });
-    let Some((state, with, protection, error)) = got else {
-        let mut what = Buf::new();
-        return f(&Air { lack: Some((lack(&mut what), what.as_str())), on: k.on, ..Air::NONE });
-    };
-    // The known ones that are not near, so that they can be forgotten.
-    for net in k.iter() {
-        if !near[..n].iter().any(|o| o.known && o.name == net.name) {
-            let security = if net.secret.get().is_empty() { Security::Open } else { Security::Wpa2 };
-            near[n] = Near { name: net.name, security, known: true, ..NONE };
-            n += 1;
-        }
-    }
-    f(&Air { lack: None, on: k.on, state, with, protection, error, near: &near[..n] })
-}
-
-/// Why no network can be joined, and what that is about.
-fn lack(what: &mut Buf<64>) -> &'static str {
-    if all().any(|x| x.wifi.is_some()) {
-        return match unsafe { *addr_of_mut!(TROUBLE) } {
-            Trouble::None => key!("the Wi-Fi adapter is starting"),
-            Trouble::NoProgram => {
-                let _ = write!(what, " {}", PROGRAM);
-                key!("a file for the adapter is missing:")
-            }
-            Trouble::Broken(why) => {
-                let _ = write!(what, " {}", why);
-                key!("the Wi-Fi adapter stopped working:")
-            }
-        };
-    }
-    let card = || {
-        pci::devices().find_map(|d| {
-            let (class, sub, _) = d.class();
-            Some((unknown::pci(class, sub, d.vendor_device().0)?, d.vendor_device()))
-        })
-    };
-    let Some((maker, id)) = all().find_map(|x| x.stranger).map(|(_, id, maker)| (maker, id)).or_else(card) else {
-        return key!("no Wi-Fi card found");
-    };
-    let _ = write!(what, " {} {}", maker, Id(id));
-    key!("this Wi-Fi card is not supported yet:")
-}
-
-/// Joins `net`; it is known from then on if that works. Without a password,
-/// the one known is used. False if there is no adapter for it.
-pub fn connect(mut net: Network) -> bool {
-    if let Some(k) = known().find(&net.name).filter(|_| net.secret.get().is_empty()) {
-        net = *k;
-    }
-    if !known().on {
-        turn(true);
-    }
-    with(|s, air| s.connect(net, air)).is_some()
-}
-
-pub fn disconnect() {
-    with(|s, air| s.disconnect(air));
-}
-
-/// Whether it was known.
-pub fn forget(name: &Name) -> bool {
-    let was = known().forget(name);
-    if was {
-        save();
-    }
-    with(|s, air| s.forgotten(name, air));
-    was
-}
-
-/// Wi-Fi on or off.
-pub fn turn(on: bool) {
-    known().on = on;
-    save();
-}

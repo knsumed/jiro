@@ -2,7 +2,7 @@
 //! `virtio_net.rs` in virtual machines, `nics/` for the others) and the
 //! protocol stack (`jinxed::net`), on one card at a time: one with a cable. A
 //! phone or an adapter on USB (`xhci::net`) takes its place while it is
-//! plugged in. Wi-Fi (`xhci::wifi`) is used when no other has a cable.
+//! plugged in. Wi-Fi (`air`) is used when no other has a cable.
 //!
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
@@ -33,7 +33,8 @@ use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip:
 use crate::pci;
 use crate::r8169::{self, R8169};
 use crate::virtio_net::VirtioNet;
-use crate::xhci::{net as usb, wifi};
+use crate::air as wifi;
+use crate::xhci::net as usb;
 use crate::{arch::irq, sched};
 
 /// Connections arcane programs may hold at once: who owns each, and its
@@ -117,7 +118,7 @@ impl Card {
             Card::Dec(_) => "tulip",
             Card::Ne2k(_) => "ne2000",
             Card::Usb(_, _, name) => name,
-            Card::Air(..) => "ath9k_htc (wi-fi)",
+            Card::Air(..) => wifi::driver(),
         }
     }
 

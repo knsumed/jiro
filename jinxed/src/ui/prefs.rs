@@ -25,7 +25,7 @@ use lang::key;
 use jinxed::settings::{self, Driver, Effect, Facts, Name, Open, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
 
 use super::{act, Ui};
-use crate::xhci::wifi;
+use crate::air as wifi;
 use crate::{arch, disk, hajime, process, rtc, sched, sound};
 
 /// The largest picture file read (bytes).
@@ -457,7 +457,7 @@ fn find_pictures(ui: &mut Ui) {
 
 /// The drivers page's rows.
 fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
-    let network = crate::netdev::driver();
+    let (network, air) = (crate::netdev::driver(), wifi::driver());
     [
         (key!("display"), crate::fb::driver(), true),
         (key!("keyboard"), if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
@@ -467,7 +467,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
         (key!("nvidia gpu"), "", false),
-        (key!("wi-fi"), "ath9k_htc", wifi::card().is_some()),
+        (key!("wi-fi"), air.strip_suffix(" (wi-fi)").unwrap_or("ath9k_htc"), !air.is_empty()),
         (key!("bluetooth"), "USB (HCI)", crate::bluetooth::there()),
     ]
 }

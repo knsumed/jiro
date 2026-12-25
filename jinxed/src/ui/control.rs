@@ -46,7 +46,7 @@ fn now(ui: &Ui) -> Now {
     Now {
         volume: sound::volume(),
         network,
-        wifi: crate::xhci::wifi::brief(),
+        wifi: crate::air::brief(),
         bluetooth: crate::bluetooth::is_on(),
         quiet: ui.desktop.bar.quiet,
         battery: jinxed::battery::shown(),
@@ -178,7 +178,7 @@ fn press(ui: &mut Ui, id: Id) {
             ui.desktop.bar.quiet = !ui.desktop.bar.quiet;
             act(ui, Action::TaskbarChanged);
         }
-        Id::Wifi => crate::xhci::wifi::turn(!view().open.is_some_and(|n| n.wifi.is_some_and(|w| w.0))),
+        Id::Wifi => crate::air::turn(!view().open.is_some_and(|n| n.wifi.is_some_and(|w| w.0))),
         Id::Bluetooth => {
             let on = view().open.is_some_and(|n| n.bluetooth == Some(true));
             let _ = crate::bluetooth::order(jinxed::bt::host::Order::On(!on));

@@ -3,6 +3,7 @@
 #![no_std]
 #![no_main]
 
+mod air;
 mod arch;
 mod console;
 mod cputime;
