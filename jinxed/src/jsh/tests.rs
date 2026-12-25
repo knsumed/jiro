@@ -705,7 +705,7 @@ fn copies_are_whole_and_private_files_stay() {
         "rm -r /arcane/system",
         "mv /arcane/system/account.txt x",
     ]);
-    assert_eq!(out, "cp: this file is private\n".repeat(3) + "rm: the account file is private\nmv: the account file is private\n");
+    assert_eq!(out, "cp: this file is private\n".repeat(3) + "rm: this file is private\nmv: this file is private\n");
 }
 
 #[test]

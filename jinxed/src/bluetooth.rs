@@ -172,6 +172,10 @@ pub fn poll() {
         // SAFETY: no `Host` is there now, so nothing else has the room.
         let m = unsafe { &mut *m };
         let n = disk::files().read(bonds::PATH, 0, &mut m.text).unwrap_or(0);
+        // It may have been taken out during a slow read.
+        if s.adapter.is_none() {
+            return;
+        }
         let text = core::str::from_utf8(&m.text[..n]).unwrap_or("");
         let h = m.host.write(Host::new(&mut m.room, text, vendor));
         jinxed::crypto::wipe(&mut m.text);

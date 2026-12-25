@@ -139,8 +139,8 @@ impl Xhci {
     pub(super) fn radio_tick(&mut self, now: u64) {
         let db = self.db;
         let Some(r) = self.radio.as_mut().filter(|r| !r.dead) else {
-            // Said once: nothing more is asked of it.
-            if self.radio.as_mut().is_some_and(|r| r.ep0.take().is_some()) {
+            // Also when the user turns it on again.
+            if self.radio.is_some() {
                 bluetooth::broken();
             }
             return;

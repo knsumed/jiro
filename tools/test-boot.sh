@@ -3209,6 +3209,21 @@ serial_lacks bluetooth-again "1  keyboard, paired"
 radio_has bluetooth-again "Thief: ended by the PC: 5"
 kill "$usb_pid"
 
+# From the settings: search, and pair the mouse, the one device near. It is
+# taken out with its adapter, and comes back with it.
+usb_devices dongle
+echo dongle=show,mouse >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_VGA=std BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+  boot build/arcane.img bluetooth-settings until:bluetooth:on $(mouse 302,782 click pause1 290,281 click pause1 1014,645 click pause2 shot:bluetooth-found 918,339 click) \
+  until:mouse:connected pause1 shot:bluetooth-paired usb:dongle=gone pause1 shot:bluetooth-gone usb:dongle=back pause4
+kill "$usb_pid"
+for line in "settings: open" "bluetooth: paired with 0C:11:22:33:44:01" "bluetooth: an input is gone" "usb: port 5 unplugged" "usb: port 5: 0 keyboards, 0 mice, 0 hubs, 1 bluetooth" \
+  "bluetooth: on, classic and LE, 1 paired"; do
+  serial_has bluetooth-settings "$line"
+done
+count bluetooth-settings -eq "$(grep -ac "bluetooth: mouse connected" build/bluetooth-settings.serial)" 2 "times the mouse connected"
+
 # bluetooth-hostile: on a UHCI controller, those that must not be paired
 # with: they use the debug key, send ours back, have short keys (over LE and
 # by the radio), show no code (the user says no) or want an old PIN. One

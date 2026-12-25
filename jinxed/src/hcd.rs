@@ -96,6 +96,7 @@ struct Radio {
     out: (Pipe, bool),
     /// Its page for what is sent.
     page: u64,
+    dead: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -446,40 +447,38 @@ impl Old {
         for (i, e, k) in [(events, f.events, 0), (data, f.data_in, 1)] {
             self.ears[i] = Some(Ear { whose: For::Radio(k == 1), slot, pipe: pipe(e, true), buf: buf + k * PART, len: e.1, toggle: false, on: false, errors: 0, dead: false });
         }
-        self.radio = Some(Radio { slot, root: at.root, ep0, out: (pipe(f.data_out, false), false), page });
+        self.radio = Some(Radio { slot, root: at.root, ep0, out: (pipe(f.data_out, false), false), page, dead: false });
         Some(())
     }
 
     /// From the timer: what the Bluetooth adapter is to be told, a command
     /// and a packet at most.
     fn radio_tick(&mut self, now: u64) {
-        if self.radio.is_none() {
-            return;
+        match &self.radio {
+            None => return,
+            // Also when the user turns it on again.
+            Some(r) if r.dead => return bluetooth::broken(),
+            Some(_) => {}
         }
         bluetooth::tick(now);
         // Taken out: a wait may hear of the ears meanwhile.
         let Some(mut r) = self.radio.take() else { return };
         self.state.hot = true;
-        let mut ok = true;
         if let Some(c) = bluetooth::next_command() {
             // SAFETY: the device's page.
             unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.page as *mut u8, c.len()) };
-            ok = self.control(&mut r.ep0, r.slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((r.page, c.len() as u16)));
+            r.dead = !self.control(&mut r.ep0, r.slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((r.page, c.len() as u16)));
         }
         // SAFETY: as above; nothing is being sent from it.
         if let Some(n) = bluetooth::next_data(unsafe { &mut *(r.page as *mut [u8; ACL_MAX]) }) {
             let t = Transfer { pipe: r.out.0, setup: None, bufs: &[r.page], len: n as u32, toggle: r.out.1 };
             match self.transfer(&t, self.state.patience(), Some(r.root)) {
                 End::Done(_, toggle) => r.out.1 = toggle,
-                _ => ok = false,
+                _ => r.dead = true,
             }
         }
         self.state.hot = false;
-        if ok {
-            self.radio = Some(r);
-        } else {
-            bluetooth::broken();
-        }
+        self.radio = Some(r);
     }
 
     /// Asks a disk that was starting whether it is ready, one a tick.
