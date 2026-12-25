@@ -435,7 +435,7 @@ pub fn power_changed(ui: &mut Ui) {
 }
 
 pub fn bluetooth_changed(ui: &mut Ui) {
-    if ui.prefs.s.section == Section::Bluetooth {
+    if matches!(ui.prefs.s.section, Section::Bluetooth | Section::Sound) {
         redraw(ui);
     }
 }

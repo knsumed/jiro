@@ -8,13 +8,15 @@
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
+use jinxed::bt::avrcp::Said;
 use jinxed::bt::hci::{Command, Joiner};
-use jinxed::bt::host::{Host, Order, Room, View, World, ACL_MAX};
+use jinxed::bt::host::{Heard, Host, Order, Room, View, World, ACL_MAX};
 use jinxed::bt::{bonds, Class};
 use jinxed::memory::PAGE;
 use lang::key;
 
-use crate::{disk, input, process, rng, sched, serial};
+use crate::arch::{clock, irq};
+use crate::{disk, input, process, rng, sched, serial, sound};
 
 /// What an adapter needs, in frames of its own.
 struct Memory {
@@ -33,12 +35,14 @@ struct State {
     on: bool,
     memory: Option<&'static mut Memory>,
     outside: Outside,
+    /// The sound went to headphones, when the user was last told.
+    played: bool,
 }
 
 /// The inputs attached, a bit each.
 struct Outside(u32);
 
-static mut STATE: State = State { adapter: None, on: false, memory: None, outside: Outside(0) };
+static mut STATE: State = State { adapter: None, on: false, memory: None, outside: Outside(0), played: false };
 
 fn state() -> &'static mut State {
     // SAFETY: one CPU, kernel code is never preempted, and nothing called
@@ -68,6 +72,17 @@ impl World for Outside {
         input::detach(input, sched::now_ms());
         sched::wake_key();
         serial::write_str("bluetooth: an input is gone\n");
+    }
+
+    fn pressed(&mut self, what: Said) {
+        match what {
+            // Down and up, as a media keyboard's.
+            Said::Key(k) => {
+                [0xE0, k, 0xE0, k | 0x80].into_iter().for_each(irq::push_scancode);
+                sched::wake_key();
+            }
+            Said::Volume(v) => sound::their_volume(v),
+        }
     }
 
     fn log(&mut self, line: core::fmt::Arguments) {
@@ -139,6 +154,12 @@ pub fn tick(now: u64) {
     }
 }
 
+/// Every timer tick: keeps headphones playing what `mix` gives, as
+/// `Host::play`. None if there are none.
+pub fn play(volume: Option<u8>, mix: &mut dyn FnMut(&mut [i16], u8)) -> Option<Heard> {
+    host()?.0.play(clock::us_since(0), volume, mix)
+}
+
 pub fn next_command() -> Option<Command> {
     host()?.0.next_command()
 }
@@ -151,6 +172,15 @@ pub fn next_data(b: &mut [u8; ACL_MAX]) -> Option<usize> {
 /// devices when they changed, and shows what did.
 pub fn poll() {
     let s = state();
+    if let Some(on) = sound::news() {
+        // Said when headphones come, and when they go.
+        let name = host().and_then(|(h, _)| h.plays()).filter(|_| on);
+        if on || core::mem::take(&mut s.played) {
+            crate::ui::notes::own(key!("sound output"), name.as_ref().map(|n| n.as_str()).or(sound::name()).unwrap_or(""), "");
+        }
+        s.played = on;
+        crate::ui::bluetooth_changed();
+    }
     if let Some(vendor) = s.adapter.filter(|_| !s.on) {
         if s.memory.is_none() {
             let frames = process::frames();

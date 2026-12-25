@@ -23,7 +23,7 @@ const AHEAD_MS: u64 = 40;
 const LOST_MS: u64 = 200;
 /// Packets that wait for the radio: with so many the sound gets fewer bits,
 /// and with so many it is lost, rather than late from then on.
-const SLOW: usize = 4;
+const SLOW: usize = 5;
 const LATE: usize = 8;
 /// How long (ms) between two steps down, and before a step up.
 const DOWN_MS: u64 = 200;
@@ -37,7 +37,7 @@ type Mix<'a> = &'a mut dyn FnMut(&mut [i16]);
 
 pub struct Player {
     pub config: Config,
-    mtu: usize,
+    pub mtu: usize,
     encoder: Encoder,
     resample: Resample,
     fifo: [[i16; 2]; FIFO],
@@ -126,7 +126,7 @@ impl Player {
     pub fn rest(&mut self, now: u64, mix: Mix) -> bool {
         for _ in 0..self.due(now, 0) / self.config.format.frames() {
             self.fill(mix);
-            if self.quiet < BLOCK as u64 {
+            if self.quiet < self.n as u64 {
                 return true;
             }
             self.pass();

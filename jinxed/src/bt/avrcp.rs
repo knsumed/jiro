@@ -209,6 +209,10 @@ impl Remote {
                 if kind == CHANGED {
                     self.listen(send);
                 }
+                // It may be from before the one just sent.
+                if self.setting.is_some() {
+                    return None;
+                }
                 self.volume = Some(near(v));
                 self.volume.map(Said::Volume)
             }

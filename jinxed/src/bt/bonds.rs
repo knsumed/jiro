@@ -30,7 +30,7 @@ pub const FILE_MAX: usize = 64 + MAX * (2 * DESC_MAX + 400);
 const FIRST: &str = "arcane bluetooth 1";
 
 const KINDS: [(Kind, &str); 3] = [(Kind::Classic, "classic"), (Kind::Public, "public"), (Kind::Random, "random")];
-const CLASSES: [(Class, &str); 3] = [(Class::Keyboard, "keyboard"), (Class::Mouse, "mouse"), (Class::Input, "input")];
+const CLASSES: [(Class, &str); 4] = [(Class::Keyboard, "keyboard"), (Class::Mouse, "mouse"), (Class::Input, "input"), (Class::Audio, "audio")];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Bond {
@@ -51,7 +51,8 @@ pub struct Bond {
     /// What it types is taken.
     pub keys: bool,
     pub irk: Key,
-    /// The length of its report descriptor, kept apart.
+    /// The length of its report descriptor, kept apart: for headphones, the
+    /// 2 bytes of their version of AVDTP.
     pub desc: usize,
 }
 

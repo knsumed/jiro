@@ -470,9 +470,9 @@ fn every_page_fits_in_every_language() {
     let who = Name::new("A keyboard of quite a long name, really");
     let states = [Status::Found, Status::Pairing, Status::Paired, Status::Connecting, Status::Connected];
     let mut w = World::new();
-    let b = w.bluetooth.insert(host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None });
+    let b = w.bluetooth.insert(host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None, plays: None });
     for (i, (d, status)) in b.devices.iter_mut().zip(states.iter().cycle()).enumerate() {
-        let class = [Class::Keyboard, Class::Mouse, Class::Input][i % 3];
+        let class = [Class::Keyboard, Class::Mouse, Class::Input, Class::Audio][i % 4];
         *d = Some(host::Device { id: i as u16, name: who, class, status: *status, percent: (*status == Status::Connected).then_some(100) });
     }
     for q in [Question::Type(999_999), Question::Compare(999_999), Question::NoCode] {
@@ -488,7 +488,7 @@ fn every_page_fits_in_every_language() {
         page(&w, &s, &|v| v.note = Some(row[0]));
     }
     for (state, searching) in [(host::State::Off, false), (host::State::Starting, false), (host::State::Dead, false), (host::State::On, true)] {
-        w.bluetooth = Some(host::View { state, searching, devices: [None; host::DEVICES], question: None, note: None });
+        w.bluetooth = Some(host::View { state, searching, devices: [None; host::DEVICES], question: None, note: None, plays: None });
         page(&w, &s, &|_| {});
     }
     // The password page's three questions and its notes.
@@ -554,7 +554,7 @@ fn bluetooth_clicks() {
     let mut s = Settings::new();
     s.open(Section::Bluetooth);
     let d = |id, status| Some(host::Device { id, name: Name::new("K"), class: Class::Keyboard, status, percent: None });
-    let mut b = host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None };
+    let mut b = host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None, plays: None };
     (b.devices[0], b.devices[1], b.devices[2]) = (d(7, Status::Connected), d(8, Status::Paired), d(9, Status::Found));
     let mut at = |b: &host::View, r: Rect| {
         let mut v = w.view();

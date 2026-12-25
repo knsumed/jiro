@@ -11,12 +11,13 @@ use crate::bluetooth;
 /// tick, whatever the adapter does.
 const RX: usize = 16;
 const PAGES: usize = 2 * RX * PACKET_MAX as usize / PAGE as usize;
-/// Packets on their way out, each with its part of a page.
-const TX: usize = 2;
-const PART: u64 = PAGE / 4;
+/// Packets on their way out, each with its half of a page.
+/// Four: with an adapter that takes small pieces, sound is several a tick.
+const TX: usize = 4;
+const PART: u64 = PAGE / 2;
 /// How long (ms) the adapter may take none of them.
 const STUCK_MS: u64 = 5_000;
-const _: () = assert!(ACL_MAX as u64 <= 2 * PART);
+const _: () = assert!(ACL_MAX as u64 <= PART);
 
 /// An endpoint in, and its transfers: where each is in the ring, and for
 /// those that came, how long. They come in the order they were asked for.
@@ -38,8 +39,8 @@ pub struct Radio {
     /// Where each packet out is in its ring (0: none).
     tx: [u64; TX],
     pages: [u64; PAGES],
-    /// For the packets out; and in the page after, a command.
-    out: u64,
+    /// For the packets out, and a command.
+    out: [u64; TX / 2],
     command: u64,
     /// The last part of the command the adapter has not taken yet.
     sent: Option<u64>,
@@ -103,7 +104,7 @@ impl Xhci {
         for p in pages.iter_mut() {
             *p = self.state.page_for(frames, slot)?;
         }
-        let out = self.state.page_for(frames, slot)?;
+        let out = [self.state.page_for(frames, slot)?, self.state.page_for(frames, slot)?];
         let into = |n: u8, mps, ring| In { dci: n as u32 * 2 + 1, mps, ring, rx: [(0, None); RX], head: 0 };
         let (events, data) = (into(f.events.0, f.events.1, ring_event), into(f.data_in.0, f.data_in.1, ring_in));
         let dci_out = f.data_out.0 as u32 * 2;
@@ -170,7 +171,7 @@ impl Xhci {
             if r.tx[i] != 0 {
                 continue;
             }
-            let at = r.out + i as u64 * 2 * PART;
+            let at = r.out[i / 2] + (i % 2) as u64 * PART;
             // SAFETY: its own part of the page, which the adapter is not
             // reading.
             let Some(n) = bluetooth::next_data(unsafe { &mut *(at as *mut [u8; ACL_MAX]) }) else { break };

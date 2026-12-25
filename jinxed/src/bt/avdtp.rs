@@ -12,6 +12,8 @@ const OURS: u8 = 1;
 /// Theirs that are looked at.
 const SINKS: usize = 8;
 const ANSWER_MS: u64 = 5_000;
+/// An agreed stream may take so long to get its channel.
+const CHANNEL_MS: u64 = 10_000;
 /// Headphones that called may take so long to begin.
 const THEIR_TURN_MS: u64 = 2_000;
 const TRIES: u8 = 4;
@@ -182,6 +184,8 @@ pub struct Session {
     theirs: u8,
     /// When arcane begins, if they do not.
     begin: u64,
+    /// Since when it waits for its channel.
+    alone: Option<u64>,
     tries: u8,
 }
 
@@ -230,7 +234,14 @@ impl Session {
         if let Some((_, since)) = self.asked {
             return (now.saturating_sub(since) > ANSWER_MS).then_some(Did::Failed);
         }
-        if self.state != State::Idle || now < self.begin {
+        if self.state != State::Idle {
+            let alone = *self.alone.get_or_insert(now);
+            if self.media {
+                self.alone = None;
+            }
+            return (!self.media && now.saturating_sub(alone) > CHANNEL_MS).then_some(Did::Failed);
+        }
+        if now < self.begin {
             return None;
         }
         self.tries += 1;
@@ -521,6 +532,10 @@ mod tests {
         tick(&mut s, 0);
         tell(&mut s, 0, &[0x12, 1, 4, 8]);
         assert_eq!(tell(&mut s, 0, &[0x22, 12, 7, 6, 0, 0, 0xC0, 0xFF, 2, 53]).1, Some(Did::Failed));
+        // It agrees, and opens nothing.
+        let mut s = Session::new(0, true);
+        tell(&mut s, 1, &[&[0x30, 3, 4, 12][..], &CONFIG].concat());
+        assert_eq!((tick(&mut s, 1).1, tick(&mut s, 10_001).1, tick(&mut s, 10_002).1), (None, None, Some(Did::Failed)));
         // It says no each time: not for ever.
         let mut s = Session::new(0, false);
         let mut now = 0;

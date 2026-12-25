@@ -172,7 +172,11 @@ class Dongle(Device):
         """Events, no faster than a slow controller takes them: QEMU throws
         away what waits too long, which no wire does."""
         while True:
-            self.put(103, self.events.get())
+            b = self.events.get()
+            if callable(b):
+                b = b()
+                b = struct.pack("<BBH", 0x81, 0, len(b)) + b
+            self.put(103, b)
             time.sleep(0.012)
 
     def time(self):
@@ -204,6 +208,8 @@ class Dongle(Device):
 
     def event(self, b):
         # In packets of the endpoint, as an adapter does.
+        # One that is a function is made when its turn comes.
+        if callable(b): return self.events.put(b)
         for i in range(0, len(b), 16): self.events.put(struct.pack("<BBH", 0x81, 0, len(b[i:i + 16])) + b[i:i + 16])
 
     def data(self, b):
