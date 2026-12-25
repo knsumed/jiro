@@ -162,10 +162,10 @@ fn one(s: &mut State, input: Input) -> One {
         let (regs, family) = registers(&input)?;
         let free = s.lines.iter().position(|l| l.is_none())?;
         let mut l = Line { place: c.place, node: c.node, regs, family, bus: Bus::new(family, c.timing), busy: None };
-        // What is wrong with it, the first transfer says too.
-        let _ = l.bus.start(&mut Hand { regs, task: true });
+        let on = l.bus.start(&mut Hand { regs, task: true });
         s.lines[free] = Some(l);
-        Some(free)
+        o.line = free;
+        on.map_err(|f| o.state = Err(Failed::Bus(f))).is_ok().then_some(free)
     }) else {
         return o;
     };

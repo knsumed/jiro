@@ -409,8 +409,8 @@ mod tests {
             }
             c.receive(&[NOTIFICATION, 22, 0, 200], &mut room, &mut send);
             assert_eq!(c.percent, Some(100));
-            c.write(1, &[2], &mut send);
-            c.write(3, &[2], &mut send);
+            c.write(false, 1, &[2], &mut send);
+            c.write(false, 3, &[2], &mut send);
             c.receive(&[READ, 1, 0], &mut room, &mut send);
             assert_eq!(out, [vec![WRITE_COMMAND, 12, 0, 2], vec![1, READ, 0, 0, 6]]);
         }

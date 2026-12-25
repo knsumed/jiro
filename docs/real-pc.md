@@ -47,11 +47,12 @@ Written from the specifications, with nothing to try them on:
 - Firmware that leaves the CPU's MTRRs in a strange state: drawing may be slow. jinxed asks for write combining on the screen, which such a state can overrule.
 - The kept messages: some firmware clears or tests the memory at each reset, and then there are none.
 - Suspend to RAM: see the README.
+- **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
 
 ## What cannot work today
 
 - **Secure Boot**: arcane is not signed.
-- **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015 and some keyboards: no driver. The report counts them.
+- **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
 - **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), SoundWire and DSP sound of laptops since about 2019.
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
