@@ -157,4 +157,5 @@ fn draw_cells() {
         }
     }
     crate::fb::present(Rect::new(0, 0, w(), h()));
+    crate::gpu::finish();
 }

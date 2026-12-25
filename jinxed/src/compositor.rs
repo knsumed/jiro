@@ -365,6 +365,16 @@ pub fn poll(now: u64) {
     }
 }
 
+/// The screen has another size: the clients' outputs are told.
+pub fn screen_changed() {
+    for (c, k) in state().conns.iter().enumerate().filter(|(_, c)| c.used) {
+        let cl = client(k);
+        cl.first_size = ui::wl_first_size();
+        cl.new_screen(&Jinxed { task: k.task });
+        flush(c as u8);
+    }
+}
+
 /// When `poll` has frame callbacks to answer or pixels to copy.
 pub fn next_due() -> Option<u64> {
     let st = state();

@@ -155,6 +155,12 @@ pub(super) fn panes(d: &Desktop) -> [Rect; SHOWN] {
     out
 }
 
+/// The toasts and the list are elsewhere on a screen of another size.
+pub(super) fn screen_changed() {
+    let v = view();
+    (v.top, v.hover, v.drawn, v.changed) = (0, None, Rect::EMPTY, true);
+}
+
 fn damage(ui: &mut Ui) {
     let v = view();
     let bell = ui.desktop.layout().bell;

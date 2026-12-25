@@ -52,6 +52,7 @@ pub mod tls;
 pub mod tasks;
 pub mod uart;
 pub mod usb;
+pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod volume;
 pub mod wl;

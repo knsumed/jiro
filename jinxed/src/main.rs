@@ -18,6 +18,7 @@ mod scsi;
 mod sdhci;
 mod virtio_disk;
 mod fb;
+mod gpu;
 mod panic_screen;
 mod process;
 mod sched;
@@ -342,7 +343,6 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     };
     ui::set_hardware(ui::Hardware {
         uefi: extra.flags & jinxed::bootinfo::UEFI != 0,
-        gop: in_cells,
         ps2_mouse: graphics.1 != "none",
         usb: usb.iter().any(|u| u.is_some()),
         usb_mice,

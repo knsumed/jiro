@@ -907,3 +907,30 @@ fn what_is_installed_fits_every_screen_and_edge() {
     }
     set_size(W, H);
 }
+
+#[test]
+fn another_screen_size() {
+    let mut d = Desktop::new();
+    let a = d.add(Owner::Jyu, Kind::Jyu, "a", 700, 500).unwrap();
+    let b = d.add(Owner::Jyu, Kind::Jyu, "b", 300, 200).unwrap();
+    d.set_sizable(a);
+    let Action::Size { w: fw, h: fh, .. } = d.toggle_full(a) else { panic!() };
+    d.resize(a, fw, fh);
+    d.pointer = (1279, 799);
+    set_size(800, 600);
+    let asks = d.screen_changed();
+    let screen = Rect::new(0, 0, 800, 600);
+    assert_eq!(d.pointer, (799, 599));
+    for id in [a, b] {
+        let f = d.get(id).unwrap().frame;
+        assert!(f.x >= 0 && f.y >= 0 && f.intersect(screen).w >= f.w.min(800) - 1, "{f:?}");
+    }
+    let mut asks = asks.into_iter().flatten();
+    let Some(Action::Size { id, w, h, full: true }) = asks.next() else { panic!() };
+    assert!(id == a && w < 800 && h < 600 && asks.next().is_none(), "the small one keeps its size");
+    // It fills the new screen, and its place before is one there.
+    d.resize(a, w, h);
+    let Action::Size { w, h, .. } = d.toggle_full(a) else { panic!() };
+    assert!(w <= 800 && h < 600);
+    set_size(1280, 800);
+}

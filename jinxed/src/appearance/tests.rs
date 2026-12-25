@@ -51,6 +51,22 @@ fn the_login_picture() {
 }
 
 #[test]
+fn the_screen_size() {
+    assert_eq!(Look::parse(b"").screen, None);
+    assert_eq!(Look::parse(b"screen 1024x768\n").screen, Some((1024, 768)));
+    for bad in ["screen 1024\n", "screen x\n", "screen 70000x768\n", "screen -1x5\n"] {
+        assert_eq!(Look::parse(bad.as_bytes()).screen, None, "{bad}");
+    }
+    // The longest file there can be is read whole.
+    let mut l = Look::new();
+    assert!(l.set_picture(&format!("/{}", "a".repeat(PICTURE_MAX - 1))));
+    (l.login, l.glass, l.screen) = (Front::Wall, false, Some((3840, 2400)));
+    let mut out = [0u8; FILE_MAX];
+    let n = l.write(&mut out);
+    assert_eq!(Look::parse(&out[..n]), l);
+}
+
+#[test]
 fn the_look_goes_back_to_the_file() {
     let mut l = Look::new();
     l.accent = 0x2aa6ad;

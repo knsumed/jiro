@@ -859,16 +859,7 @@ impl Client {
                 }
             }
             wl_output::ID => {
-                let (w, h) = host.screen();
-                // About 96 dots per inch.
-                let (mw, mh) = (w * 254 / 960, h * 254 / 960);
-                self.send(id, wl_output::EV_GEOMETRY, &[
-                    Arg::Int(0), Arg::Int(0), Arg::Int(mw), Arg::Int(mh),
-                    Arg::Int(wl_output::SUBPIXEL_UNKNOWN as i32), Arg::Str(Some(b"arcane")), Arg::Str(Some(b"screen")),
-                    Arg::Int(wl_output::TRANSFORM_NORMAL as i32),
-                ]);
-                let flags = wl_output::MODE_CURRENT | wl_output::MODE_PREFERRED;
-                self.send(id, wl_output::EV_MODE, &[Arg::Uint(flags), Arg::Int(w), Arg::Int(h), Arg::Int(60_000)]);
+                self.output_size(id, host.screen());
                 if version >= 2 {
                     self.send(id, wl_output::EV_SCALE, &[Arg::Int(1)]);
                 }
@@ -881,6 +872,35 @@ impl Client {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Tells output `id` how large the screen is.
+    fn output_size(&mut self, id: u32, (w, h): (i32, i32)) {
+        // About 96 dots per inch.
+        let (mw, mh) = (w * 254 / 960, h * 254 / 960);
+        self.send(id, wl_output::EV_GEOMETRY, &[
+            Arg::Int(0), Arg::Int(0), Arg::Int(mw), Arg::Int(mh),
+            Arg::Int(wl_output::SUBPIXEL_UNKNOWN as i32), Arg::Str(Some(b"arcane")), Arg::Str(Some(b"screen")),
+            Arg::Int(wl_output::TRANSFORM_NORMAL as i32),
+        ]);
+        let flags = wl_output::MODE_CURRENT | wl_output::MODE_PREFERRED;
+        self.send(id, wl_output::EV_MODE, &[Arg::Uint(flags), Arg::Int(w), Arg::Int(h), Arg::Int(60_000)]);
+    }
+
+    /// The screen has another size: every output the client has is told.
+    pub fn new_screen(&mut self, host: &impl Host) {
+        // Not a client that reads nothing: it would be cut off for that.
+        let mut from = if self.outlen < self.out.len() / 2 { 0 } else { u32::MAX };
+        // One at a time: sending needs the client whole.
+        loop {
+            let next = self.objects.iter().find(|(id, o)| *id >= from && o.iface == wl_output::ID).map(|(id, o)| (id, o.version));
+            let Some((id, version)) = next else { return };
+            self.output_size(id, host.screen());
+            if version >= 2 {
+                self.send(id, wl_output::EV_DONE, &[]);
+            }
+            from = id + 1;
         }
     }
 

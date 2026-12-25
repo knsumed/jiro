@@ -8,7 +8,10 @@ const DRIVERS: [Driver; 3] = [("display", "GOP framebuffer", true), ("sound", "A
 fn facts() -> Facts<'static> {
     Facts {
         screen: (1280, 800),
-        display: "uefi gop framebuffer",
+        display: "GOP framebuffer",
+        modes: &[],
+        monitor: "",
+        hz: 0,
         uefi: true,
         drivers: &DRIVERS,
         sound: Some("AC'97 · intel 82801AA"),
@@ -140,6 +143,29 @@ fn the_taskbar_page() {
     assert!(!b.is_pinned(crate::desktop::Item::Paint));
     assert_eq!(click(&mut s, &w, foot_button(RESET_W)), Effect::None, "already the default");
     assert!(pin_table(6).bottom() <= FOOT_Y, "six pinned apps fit");
+}
+
+#[test]
+fn the_display_page() {
+    let mut w = World::new();
+    let mut s = Settings::new();
+    s.open(Section::Display);
+    assert_eq!(click(&mut s, &w, mode_button()), Effect::None, "only the firmware could");
+    w.facts.modes = &[(800, 600), (1024, 768), (1280, 800)];
+    let arrow = |right: bool| {
+        let r = mode_selector();
+        Rect::new(if right { r.right() - ARROW_W } else { r.x }, r.y, ARROW_W, r.h)
+    };
+    assert_eq!(click(&mut s, &w, mode_button()), Effect::None, "it has that one");
+    assert_eq!(click(&mut s, &w, arrow(false)), Effect::Redraw);
+    assert_eq!(s.mode(&w.facts), (1024, 768));
+    assert_eq!(click(&mut s, &w, mode_button()), Effect::Screen(1024, 768));
+    assert_eq!(s.mode(&w.facts), (1280, 800), "until jinxed did it");
+    click(&mut s, &w, arrow(true));
+    assert_eq!(s.mode(&w.facts), (800, 600), "round again");
+    // One that is not offered any more.
+    w.facts.modes = &[(1280, 800)];
+    assert_eq!(s.mode(&w.facts), (1280, 800));
 }
 
 #[test]
@@ -320,6 +346,12 @@ fn every_page_fits_in_every_language() {
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});
+    s.open(Section::Display);
+    (w.facts.modes, w.facts.hz, w.facts.monitor) = (&[(1280, 800)], 75, "QEMU Monitor");
+    page(&w, &s, &|_| {});
+    for why in ["not enough memory for that size", "the screen does not take that size"] {
+        page(&w, &s, &|v| v.note = Some(why));
+    }
     s.open(Section::DateTime);
     for said in ["no answer yet", "no network card", "the answer was too far back: not used", ""] {
         page(&w, &s, &|v| v.clock = (true, said));

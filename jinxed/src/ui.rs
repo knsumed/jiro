@@ -44,6 +44,7 @@ pub mod idle;
 pub mod notes;
 mod prefs;
 pub mod shot;
+mod size;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
@@ -407,7 +408,8 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
-    for t in [compositor::next_due(), notes::next_due(ui)].into_iter().flatten() {
+    let behind = crate::gpu::behind().then(|| sched::now_ms() + 10);
+    for t in [compositor::next_due(), notes::next_due(ui), behind].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))
@@ -474,6 +476,7 @@ pub fn poll() {
             compositor::pointer(id, Pointer::Wheel(p.dh as i32, true), 0, 0);
         }
     }
+    size::poll(ui, now);
     look_front(ui);
     if now >= ui.next_clock {
         ui.next_clock = now + CLOCK_MS;
@@ -548,8 +551,8 @@ pub fn poll() {
             fb::present(ui.pointer_drawn);
         }
         fb::present(copy);
-        if ui.has_mouse && !ui.text {
-            draw::pointer(&mut fb::front(), px, py);
+        let at = (ui.has_mouse && !ui.text).then_some((px, py));
+        if !fb::pointer(at) && at.is_some() {
             ui.pointer_drawn = pointer;
         }
     }
@@ -1460,6 +1463,8 @@ fn power_answer(ui: &mut Ui, answer: Answer) {
     match answer {
         Answer::Wait => return,
         Answer::Close => {}
+        Answer::Keep => size::keep(ui),
+        Answer::Back => size::back(ui),
         Answer::Restart => restart(),
         Answer::ShutDown => {
             shut_down();
@@ -1467,12 +1472,14 @@ fn power_answer(ui: &mut Ui, answer: Answer) {
         }
     }
     // Closed, or still on.
-    ui.power = None;
     ui.desktop.damage(powerbox::area());
+    ui.power = None;
     compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
 }
 
 fn power_open(ui: &mut Ui, b: PowerBox) {
+    // Another box asks now: nobody said the new size can be seen.
+    size::back(ui);
     // What the mouse holds is let go: its release will be the box's.
     let (x, y) = ui.desktop.pointer;
     if ui.gate.is_none() {
