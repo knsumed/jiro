@@ -80,6 +80,26 @@ pub fn delay_us(us: u32) {
     crate::block::WAITED.fetch_add(us as u64, Relaxed);
 }
 
+macro_rules! by_trait {
+    ($($r:ident $w:ident $t:ty),*) => {$(
+        fn $r(&self, at: u64) -> $t {
+            Regs::$r(self, at)
+        }
+
+        fn $w(&self, at: u64, v: $t) {
+            Regs::$w(self, at, v)
+        }
+    )*};
+}
+
+impl jinxed::device::Regs for Regs {
+    by_trait!(r8 w8 u8, r16 w16 u16, r32 w32 u32);
+
+    fn delay(&self, us: u32) {
+        delay_us(us);
+    }
+}
+
 /// Asks `f` every microsecond, for `us` of them at most; its answer, or None.
 pub fn wait<T>(us: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let start = crate::rng::tsc();

@@ -62,7 +62,8 @@ pub fn nvme(b: &[u8; 512]) -> Health {
     let word = |at: usize| u64::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]]);
     let kelvin = b[1] as i16 | (b[2] as i16 & 0x7F) << 8;
     Health {
-        good: b[0] == 0,
+        // Bit 1, too hot (or too cold), is not for ever.
+        good: b[0] & !(1 << 1) == 0,
         celsius: (kelvin > 0).then_some(kelvin.saturating_sub(273)),
         hours: Some(word(128).min(u32::MAX as u64) as u32),
         left: Some(100u8.saturating_sub(b[5])),

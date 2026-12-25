@@ -141,7 +141,7 @@ impl<const N: usize> Text<N> {
 }
 
 /// Disks the disk step offers at most: all that jinxed keeps.
-pub const MAX_TARGETS: usize = 24;
+pub const MAX_TARGETS: usize = 27;
 /// Disks it shows at a time.
 const DISK_ROWS: usize = 4;
 

@@ -1,4 +1,4 @@
-//! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
+//! The disks: the NVMe disks, the SATA disks behind AHCI, the IDE (ATA)
 //! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC,
 //! the USB disks, in that order. Looked for once, at boot (the USB ones by
 //! `xhci::init`, which runs first).
@@ -56,8 +56,11 @@ macro_rules! on {
 const DISCARD_MOST: u32 = 1 << 21;
 
 /// The names of the disks, as the settings show the one arcane is on.
-const PARTS: [&str; 24] = [
+const PARTS: [&str; 27] = [
     "nvme0, partition 2",
+    "nvme1, partition 2",
+    "nvme2, partition 2",
+    "nvme3, partition 2",
     "sata0, partition 2",
     "sata1, partition 2",
     "sata2, partition 2",
@@ -134,7 +137,7 @@ impl Blk {
         match self {
             Blk::Ata(_) => "ata0",
             Blk::Sata(d) => d.name(),
-            Blk::Nvme(_) => "nvme0",
+            Blk::Nvme(d) => d.name(),
             Blk::Virtio(d) => d.name(),
             Blk::Scsi(d) => d.name(),
             Blk::Sd(d) => d.name(),
@@ -235,7 +238,7 @@ impl Blk {
     }
 }
 
-/// Disks jinxed keeps: one NVMe and one ATA, and the most of each other kind.
+/// Disks jinxed keeps: one ATA, and the most of each other kind.
 pub const MAX: usize = PARTS.len();
 // The installer offers them all.
 const _: () = assert!(MAX == jinxed::installer::MAX_TARGETS);
@@ -297,7 +300,9 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
                 f.n += 1;
             }
         };
-        if let Some(d) = Nvme::detect(frames, ram) {
+        let mut nvme = [None; crate::nvme::MAX_DISKS];
+        Nvme::detect(frames, ram, &mut nvme);
+        for d in nvme.into_iter().flatten() {
             add(Blk::Nvme(d));
         }
         let mut sata = [None; crate::ahci::MAX_DISKS];

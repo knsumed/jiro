@@ -12,6 +12,7 @@ pub mod clock;
 pub mod control;
 pub mod crypto;
 pub mod desktop;
+pub mod device;
 pub mod esp;
 pub mod ext4;
 pub mod fat;
