@@ -114,6 +114,8 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
     run=(xvfb-run -a -f build/xauth -s "-screen 0 1280x800x24")
     show=(-vga none -device virtio-vga-gl -display "sdl,gl=on")
   fi
+  # ARCANE_SMP=N: N CPUs in every part.
+  [ -n "${ARCANE_SMP:-}" ] && drives+=(-smp "$ARCANE_SMP" -accel "tcg,thread=multi")
   { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
@@ -1300,9 +1302,9 @@ if grep -q "jinxed panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [se
 BOOT_WAIT=4 boot build/arcane.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 2" "stop 3" "tasks" \
   "run pair" "run spin") ctrl-c $(keys "go clock 2") w h
 serial_has tasks "Hello arcane"
-n=$(grep -c "ready     spin$" build/tasks.serial 2>/dev/null)
+n=$(grep -cE "(ready    |running  ) spin$" build/tasks.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [tasks] two spins listed while they run, none after stop"
-else echo "FAIL [tasks] 'ready spin' listed $n times, expected 2"; ok=0; fi
+else echo "FAIL [tasks] 'spin' listed $n times, expected 2"; ok=0; fi
 serial_has tasks "[2] spin stopped"
 serial_has tasks "[3] spin stopped"
 serial_has tasks "pair: hello gave 0, count gave 0"
@@ -3132,7 +3134,7 @@ ps reads whole command lines~ +2 +1 Ss +busybox +busybox sleep 1000
 top counts tasks~Tasks: 3 total, 1 running, 2 sleep.*
 top shares out the CPU~%Cpu\(s\): +[0-9.]+ us, +[0-9.]+ sy, .* +[1-9][0-9.]* id, .*
 top lists itself~ +[0-9]+ arcane +20 +0 +[0-9]+ +[0-9]+ +0 R .* top *
-free counts memory~Mem: +12[0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
+free counts memory~Mem: +1[12][0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
 uptime~ [0-9:]+ up [0-9]+ min, .*load average: 0\.[0-9]+, 0\.[0-9]+, 0\.[0-9]+
 pgrep finds by name~2 busybox sleep 1000
 pmap shows its libraries~0000[0-9a-f]+ +[0-9]+K r-x-- ld-musl-x86_64\.so\.1

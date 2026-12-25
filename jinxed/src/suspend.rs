@@ -173,12 +173,19 @@ pub fn now() -> Result<u64, Why> {
         return Err(Why::NoState);
     }
     // The state is for one CPU: the others have to be stopped, and lose theirs.
+    let t0 = crate::rng::tsc();
     let Some(cpus) = cpus::alone() else {
         serial::write_str("suspend: a CPU did not stop: not asleep\n");
         return Err(Why::Refused);
     };
+    let t1 = crate::rng::tsc();
+    let k0 = sched::now_ms();
     let slept = sleep();
+    let t2 = crate::rng::tsc();
     cpus::again(cpus);
+    let t3 = crate::rng::tsc();
+    let k = crate::arch::clock::khz();
+    let _ = writeln!(serial::Serial, "DBG alone {} ms again {} ms sleep(tsc) {} ticks-in-sleep {}", (t1 - t0) / k, (t3 - t2) / k, t2.wrapping_sub(t1) / k, sched::now_ms() - k0);
     slept
 }
 
@@ -230,6 +237,7 @@ fn sleep() -> Result<u64, Why> {
     lx::misc::clock_moved();
     lx::slept(seconds * 1000);
 
+    let w0 = crate::rng::tsc();
     fb::restore();
     if let Some(t) = text {
         t.restore(frames);
@@ -249,6 +257,7 @@ fn sleep() -> Result<u64, Why> {
     media::forget_all();
     ui::woken();
     BUSY.store(false, Relaxed);
+    let _ = writeln!(serial::Serial, "DBG devices {} ms", (crate::rng::tsc() - w0) / crate::arch::clock::khz());
     if !disk::woken(mark) {
         serial::write_str("suspend: the disk of the files is not there, or not as it was: it is not written to\n");
         ui::disk_gone();
