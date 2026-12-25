@@ -434,6 +434,7 @@ fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
     }
     let at = s.heap_next;
     s.heap_next = end;
+    arch::open_user();
     // SAFETY: just mapped, inside the program's heap, in the loaded space.
     unsafe { *(at as *mut u64) = n };
     Some(at)

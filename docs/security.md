@@ -102,7 +102,9 @@ Do not run a program you do not trust beside secrets on such a PC.
 ## Other limits
 
 - With SMAP, a call opens the program's memory at the first checked access and
-  it stays open until the call ends, not just for the copy.
+  it stays open until the call ends, not just for the copy. It is done by the
+  flags (`pushfq`, `popfq`), which every CPU has, and not by `stac`: some 40
+  cycles each time, measured on a server's CPU.
 - A Linux program's pages are also in jinxed's map of all memory, where jinxed
   reads and writes many of them after its checks: SMAP does not watch that way.
 - Linux programs all run as the same user: what keeps their files apart is where

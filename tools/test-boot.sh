@@ -1474,7 +1474,7 @@ for cpu in max:yes:yes:yes Haswell:yes:yes:no EPYC:yes:yes:no qemu64:yes:no:no q
   BOOT_TIMEOUT=150 BOOT_CPU=$model BOOT_DISK=build/protect-disk.img boot build/arcane.img "$name" $(keys "run ./protect") until:umip pause1 \
     $(keys "run ./protect data") pause1 $(keys "run try1" "run try2" "run try3" "run try4" "run try5") pause1 $(keys "run ./x32") pause3 $(keys "where")
   serial_has "$name" "protect: ok (nx $nx, avx $avx, umip $umip)"
-  [ ! -e "$pp/x32" ] || serial_has "$name" "x32: ok"
+  [ ! -e "$pp/x32" ] || serial_has "$name" "i386: ok"
   for n in 1 2 3 4 5; do serial_has "$name" "protect: tries $n"; done
   # What is written and run at once, on a CPU that can't tell: 1, 2 and 4.
   through=$(grep -c "^protect: went through" "build/$name.serial")
