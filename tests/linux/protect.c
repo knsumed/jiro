@@ -272,6 +272,14 @@ static void registers(void) {
     }
 }
 
+// `iretq` in a program, as Wine does: SMAP is not for it.
+static void returns(void) {
+    long ok = 0;
+    __asm__ volatile("mov %%rsp, %%rcx\n sub $256, %%rsp\n mov %%ss, %%edx\n push %%rdx\n push %%rcx\n pushfq\n mov %%cs, %%edx\n push %%rdx\n"
+                     "lea 1f(%%rip), %%rdx\n push %%rdx\n iretq\n 1: mov $1, %0" : "=r"(ok) : : "rcx", "rdx", "memory", "cc");
+    check(ok, "iretq");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "places")) {
         uint64_t p[4];
@@ -289,6 +297,7 @@ int main(int argc, char **argv) {
     no_exec();
     random_places("/proc/self/exe");
     hidden();
+    returns();
     uint64_t can = 0;
     check(syscall(SYS_arch_prctl, 0x1022, &can) == 0 && can == xcr0, "ARCH_GET_XCOMP_PERM");
     check(syscall(SYS_arch_prctl, 0x1023, 18L) == -1, "AMX given");

@@ -80,7 +80,7 @@ pub unsafe fn load_cr3(root: u64) {
 
 /// RFLAGS.AC: with SMAP, jinxed may use programs' pages while it is on. (Its
 /// other use, faults on unaligned accesses, is off: CR0.AM.)
-const AC: u64 = 0x4_0000;
+pub const AC: u64 = 0x4_0000;
 
 /// Programs' memory may be used from here on, till the end of the call: every
 /// way into jinxed starts with it closed, and each task has its own flag.
