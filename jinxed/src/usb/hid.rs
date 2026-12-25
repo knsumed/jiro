@@ -7,6 +7,7 @@
 
 use super::pad::{self, Id, Pad};
 use super::report::{Field, Layout, MAX_IDS};
+use crate::mouse::gestures::{Contact, Touch, MAX as FINGERS};
 use crate::mouse::Packet;
 
 /// The report descriptors of the boot protocol (HID 1.11, appendix B), for
@@ -239,11 +240,32 @@ pub fn interfaces(desc: &[u8]) -> [Option<Interface>; MAX_INTERFACES] {
 const REPEAT_AFTER: u64 = 500;
 const REPEAT_EVERY: u64 = 33;
 
+/// The fingers of one moment, which a device may tell of in several
+/// reports, one after another.
+struct Frame {
+    fingers: [Contact; FINGERS],
+    n: usize,
+    /// Fingers it said there are, and those that came, lifted ones too.
+    said: u32,
+    came: u32,
+    /// The device's own clock, and jinxed's, at the last whole one.
+    clock: u32,
+    now: u64,
+}
+
 /// One interface jinxed listens to. All zeros when new.
 pub struct Input {
     layout: Layout,
     pub keys: bool,
     pub pointer: bool,
+    /// It is a touchpad that says where its fingers are.
+    pub touchpad: bool,
+    /// The part of it that tells of several fingers: `PAD`, `TOUCH` or 0.
+    fingers: u32,
+    /// Its fingers say themselves if they are none.
+    sure: bool,
+    frame: Frame,
+    touch: Touch,
     xbox: bool,
     /// The keys down, and the pointer's buttons, of each report id: a
     /// device may split them over several.
@@ -261,6 +283,23 @@ fn is_pointer(app: u32) -> bool {
 }
 
 const TOUCH: u32 = 0xD_0004;
+const PAD: u32 = 0xD_0005;
+const CONFIDENCE: u32 = 0xD_0047;
+const WIDTH: u32 = 0xD_0048;
+const HEIGHT: u32 = 0xD_0049;
+const CONTACT: u32 = 0xD_0051;
+const MODE: u32 = 0xD_0052;
+const COUNT: u32 = 0xD_0054;
+const MOST: u32 = 0xD_0055;
+const CLOCK: u32 = 0xD_0056;
+const SURFACE_ON: u32 = 0xD_0057;
+const BUTTONS_ON: u32 = 0xD_0058;
+/// Wider than this, in hundredths of a mm, is no finger.
+const PALM: i32 = 2500;
+/// What a pad or a screen that does not say its size is taken for.
+const PAD_SIZE: (i32, i32) = (10000, 6000);
+const SCREEN_SIZE: (i32, i32) = (30000, 17000);
+
 const X: u32 = 0x1_0030;
 const Y: u32 = 0x1_0031;
 const WHEEL: u32 = 0x1_0038;
@@ -282,6 +321,11 @@ impl Input {
             layout: Layout::new(),
             keys: false,
             pointer: false,
+            touchpad: false,
+            fingers: 0,
+            sure: false,
+            frame: Frame { fingers: [Contact { id: 0, x: 0, y: 0, palm: false }; FINGERS], n: 0, said: 0, came: 0, clock: 0, now: 0 },
+            touch: Touch::new(),
             xbox: false,
             down: [[0; 4]; MAX_IDS],
             buttons: [0; MAX_IDS],
@@ -295,6 +339,8 @@ impl Input {
     pub fn start(&mut self, kind: Kind, desc: &[u8], pad: Option<&mut Pad>, id: Id) -> bool {
         (self.down, self.buttons, self.held) = ([[0; 4]; MAX_IDS], [0; MAX_IDS], None);
         (self.keys, self.pointer, self.xbox) = (false, false, kind == Kind::Xbox);
+        (self.touchpad, self.fingers, self.sure, self.touch) = (false, 0, false, Touch::new());
+        (self.frame.n, self.frame.said, self.frame.came) = (0, 0, 0);
         if self.xbox {
             return pad.map(|p| p.xbox_360(id)).is_some();
         }
@@ -306,6 +352,16 @@ impl Input {
             });
         }
         let l = &self.layout;
+        for f in l.fields() {
+            // A screen that knows one finger only is as a tablet is.
+            let several = f.part > 1 && f.input || l.index(f, MOST).is_some();
+            if f.app == PAD && l.index(f, X).is_some() || f.app == TOUCH && several && self.fingers == 0 {
+                self.fingers = f.app;
+            }
+        }
+        self.touchpad = self.fingers == PAD;
+        self.pointer = self.fingers != 0;
+        self.sure = l.fields().iter().any(|f| f.app == self.fingers && l.index(f, CONFIDENCE).is_some());
         for f in l.fields().iter().filter(|f| f.input) {
             self.pointer |= is_pointer(f.app) && l.index(f, X).is_some();
             self.keys |= !pad::is_pad(f.app) && l.usage(f, 0).is_some_and(|u| u >> 16 == 7 || u >> 16 == 0xC && (f.array || f.bits == 1));
@@ -330,6 +386,9 @@ impl Input {
             if let Some(keys) = self.keys_down(id, data) {
                 self.change(place, keys, now, out);
             }
+        }
+        if self.fingers != 0 {
+            self.touched(id, data, now, out);
         }
         if self.pointer {
             if let Some(p) = self.packet(place, id, data) {
@@ -397,8 +456,12 @@ impl Input {
         }
     }
 
-    /// The key held down, again if it is time: true if it was sent.
+    /// The key held down, again if it is time, and what a finger comes to
+    /// that does nothing: true if any was sent.
     pub fn repeat(&mut self, now: u64, out: &mut impl FnMut(Out)) -> bool {
+        if self.fingers != 0 && self.touch.tick(now, &mut |p| out(Out::Pointer(p))) {
+            return true;
+        }
         match self.held {
             Some((c, at)) if now >= at => {
                 push_code(c, true, out);
@@ -415,9 +478,110 @@ impl Input {
             self.change(place, [0; 4], now, out);
         }
         self.held = None;
+        if self.fingers != 0 {
+            self.touch.release(&mut |p| out(Out::Pointer(p)));
+            (self.frame.n, self.frame.said, self.frame.came) = (0, 0, 0);
+        }
         if core::mem::replace(&mut self.buttons, [0; MAX_IDS]) != [0; MAX_IDS] {
             out(Out::Pointer(Packet::default()));
         }
+    }
+
+    /// What report `id` says of the fingers, if it does.
+    fn touched(&mut self, id: u8, data: &[u8], now: u64, out: &mut impl FnMut(Out)) {
+        let app = self.fingers;
+        let l = &self.layout;
+        let mine = || self.layout.fields().iter().filter(move |f| f.input && f.id == id && f.app == app);
+        let find = |u: u32| mine().find_map(|f| l.index(f, u).and_then(|i| f.value(data, i)));
+        let Some((fx, fy)) = mine().find(|f| l.index(f, X).is_some()).zip(mine().find(|f| l.index(f, Y).is_some())) else { return };
+        let or = |size: u16, other: i32| if size == 0 { other } else { size as i32 };
+        let usual = if app == PAD { PAD_SIZE } else { SCREEN_SIZE };
+        let size = (or(fx.size, usual.0), or(fy.size, usual.1));
+
+        let clock = find(CLOCK).map(|v| v as u32);
+        let count = find(COUNT).map(|v| v.max(0) as u32);
+        let frame = &mut self.frame;
+        // Only the first report of a moment says how many there are; one
+        // cut short is over when the clock goes on.
+        let more = count == Some(0) && frame.came < frame.said && clock.is_none_or(|c| c == frame.clock);
+        let dt = match clock.map(|c| c.wrapping_sub(frame.clock) & 0xFFFF) {
+            Some(dt) if dt != 0 => dt,
+            _ => (now.saturating_sub(frame.now) * 10).min(1000) as u32,
+        };
+        if !more {
+            (frame.n, frame.came, frame.said) = (0, 0, count.unwrap_or(0));
+        }
+        // The fields of one finger are one after another.
+        let mut part = None;
+        for f in mine().filter(|f| f.part != 0 || count.is_none()) {
+            if part == Some(f.part) || count.is_some() && frame.came >= frame.said {
+                continue;
+            }
+            part = Some(f.part);
+            let of = |u: u32| mine().filter(|g| g.part == f.part).find_map(|g| l.index(g, u).and_then(|i| g.value(data, i)).map(|v| (g, v)));
+            let (Some((fx, x)), Some((fy, y))) = (of(X), of(Y)) else { continue };
+            frame.came += 1;
+            // It says so when a finger is lifted, too.
+            if of(TIP).is_some_and(|(_, v)| v == 0) || frame.n == FINGERS {
+                continue;
+            }
+            let wide = [WIDTH, HEIGHT].into_iter().filter_map(&of).map(|(f, v)| f.scaled(v) as i32 * f.size as i32 / 0xFFFF).max();
+            frame.fingers[frame.n] = Contact {
+                id: of(CONTACT).map_or(f.part as u32, |(_, v)| v as u32),
+                x: (fx.scaled(x) as i64 * size.0 as i64 / 0xFFFF) as i32,
+                y: (fy.scaled(y) as i64 * size.1 as i64 / 0xFFFF) as i32,
+                palm: if self.sure { of(CONFIDENCE).is_some_and(|(_, v)| v == 0) } else { wide.is_some_and(|w| w > PALM) },
+            };
+            frame.n += 1;
+        }
+        // A finger too many for one report is in the next.
+        let whole = frame.came >= frame.said || part.is_none();
+        frame.clock = clock.unwrap_or(0);
+        if !whole {
+            return;
+        }
+        frame.now = now;
+        let fingers = &frame.fingers[..frame.n];
+        let out = &mut |p| out(Out::Pointer(p));
+        if app == PAD {
+            let buttons = (0..3).fold(0, |b, n| b | (find(0x9_0001 + n).is_some_and(|v| v != 0) as u8) << n);
+            self.touch.pad(fingers, buttons, size, now, dt, out);
+        } else {
+            self.touch.screen(fingers, size, now, out);
+        }
+    }
+
+    /// The `n`-th report (from 0) that makes a touchpad tell of its fingers,
+    /// not be a mouse, and a screen tell of all of them: as `lights`.
+    pub fn modes(&self, n: usize) -> Option<(u8, [u8; 8], usize)> {
+        let l = &self.layout;
+        // Input mode 3 is a touchpad's, 2 a screen's.
+        let modes = [(MODE, if self.touchpad { 3 } else { 2 }), (SURFACE_ON, 1), (BUTTONS_ON, 1)];
+        let set = |f: &Field| modes.iter().any(|&(u, _)| l.index(f, u).is_some());
+        let features = || l.fields().iter().filter(|f| f.feature);
+        let first = |f: &&Field| set(f) && features().find(|g| g.id == f.id && set(g)).is_some_and(|g| core::ptr::eq(g, *f));
+        let id = features().filter(first).nth(n).filter(|_| self.fingers != 0)?;
+        self.to_device(id, |u| modes.iter().find(|m| m.0 == u).map(|m| m.1))
+    }
+
+    /// The report field `f` is in, for the device: each usage in it that
+    /// `value` gives one has it, the rest 0.
+    fn to_device(&self, f: &Field, value: impl Fn(u32) -> Option<u32>) -> Option<(u8, [u8; 8], usize)> {
+        let l = &self.layout;
+        let mut b = [0u8; 8];
+        let (len, start) = (l.len_of(f), l.has_ids() as usize);
+        if len > b.len() {
+            return None;
+        }
+        b[0] = f.id;
+        for g in l.fields().iter().filter(|g| !g.input && g.feature == f.feature && g.id == f.id) {
+            for i in 0..g.count.min(64) as u32 {
+                if let Some(v) = l.usage(g, i).and_then(&value) {
+                    g.put(&mut b[start..], i, v);
+                }
+            }
+        }
+        Some((f.id, b, len))
     }
 
     /// What report `id` says of the pointer, if it does.
@@ -426,7 +590,7 @@ impl Input {
         // The first field with usage `u`: of a touch screen's fingers, the
         // first.
         let find = |u: u32| {
-            self.mine(id).filter(|f| is_pointer(f.app)).find_map(|f| l.index(f, u).and_then(|i| f.value(data, i)).map(|v| (f, v)))
+            self.mine(id).filter(|f| is_pointer(f.app) && f.app != self.fingers).find_map(|f| l.index(f, u).and_then(|i| f.value(data, i)).map(|v| (f, v)))
         };
         let on = |u: u32| find(u).map(|(_, v)| v != 0);
         // A pen that only says how hard it is pressed touches from a fifth on.
@@ -471,29 +635,15 @@ impl Input {
 
     /// The report that puts the lights of a keyboard to `on`
     /// (`CAPS_LOCK`...): its id, the bytes (the id first if it has one),
-    /// and how many. None if it has none.
+    /// and how many. None if it has none, or one of more than 8 bytes.
     pub fn lights(&self, on: u8) -> Option<(u8, [u8; 8], usize)> {
         const LIGHTS: [(u32, u8); 3] = [(0x8_0001, NUM_LOCK), (0x8_0002, CAPS_LOCK), (0x8_0003, SCROLL_LOCK)];
         let l = &self.layout;
-        let lights = || l.fields().iter().filter(|f| !f.input);
-        let id = lights().find(|f| LIGHTS.iter().any(|&(u, _)| l.index(f, u).is_some())).filter(|_| self.keys)?.id;
-        let mut b = [0u8; 8];
-        let len = l.len_of(id, false);
-        let first = l.has_ids() as usize;
-        if len > b.len() {
-            return None;
-        }
-        b[0] = id;
-        for f in lights().filter(|f| f.id == id) {
-            for (u, light) in LIGHTS {
-                if let Some(i) = l.index(f, u) {
-                    f.put(&mut b[first..], i, on & light != 0);
-                }
-            }
-        }
-        Some((id, b, len))
+        let lights = l.fields().iter().filter(|f| !f.input && !f.feature);
+        let f = lights.filter(|_| self.keys).find(|f| LIGHTS.iter().any(|&(u, _)| l.index(f, u).is_some()))?;
+        self.to_device(f, |u| LIGHTS.iter().find(|l| l.0 == u).map(|l| (on & l.1 != 0) as u32))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -1,15 +1,15 @@
 //! HID report descriptors (USB HID 1.11, 6.2.2): what each bit of an input
-//! device's reports is. The descriptor is a small program the device gives:
+//! device's reports is, whatever bus it is on. The descriptor is a small program the device gives:
 //! `Layout::read` runs it once and keeps a table of fields; reports are
 //! then read with the table. All of it comes from the device, so nothing
 //! of it is believed: a field past the end of a report has no value.
 
 /// Fields kept of one interface; those past it are left out.
-pub const MAX_FIELDS: usize = 64;
+pub const MAX_FIELDS: usize = 96;
 /// Usage ranges the fields share.
 const MAX_RANGES: usize = 192;
 /// Report ids of one interface.
-pub const MAX_IDS: usize = 8;
+pub const MAX_IDS: usize = 16;
 /// Collections (and `Push`es) inside one another.
 const DEEP: usize = 8;
 /// Bits a report may have (as many as one 1024-byte transfer holds).
@@ -19,8 +19,9 @@ const MAX_BITS: u32 = 8 * 1024;
 /// usages that are on now, by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
-    /// Sent by the device, else (LEDs) to it.
+    /// Sent by the device, else to it: LEDs, or (`feature`) its settings.
     pub input: bool,
+    pub feature: bool,
     pub array: bool,
     pub relative: bool,
     pub id: u8,
@@ -31,22 +32,34 @@ pub struct Field {
     pub at: u16,
     /// What the interface's part it is in is for (keyboard, mouse...).
     pub app: u32,
+    /// Which finger of a digitizer it is of, from 1; 0 for none.
+    pub part: u8,
     pub min: i32,
     pub max: i32,
+    /// How long `min` to `max` is, in hundredths of a mm; 0 if not told.
+    pub size: u16,
     first: u8,
     ranges: u8,
 }
 
 const NO_FIELD: Field = Field {
-    input: false, array: false, relative: false, id: 0, bits: 0, count: 0, at: 0, app: 0, min: 0, max: 0, first: 0, ranges: 0,
+    input: false, feature: false, array: false, relative: false, id: 0, bits: 0, count: 0, at: 0, app: 0, part: 0, min: 0, max: 0, size: 0, first: 0, ranges: 0,
 };
 
-/// The bits of one report id so far, input then output.
+/// A digitizer's finger: a collection for each.
+const FINGER: u32 = 0xD_0022;
+
+/// Which way a report goes: the places in `Size::bits`.
+const INPUT: usize = 0;
+const OUTPUT: usize = 1;
+const FEATURE: usize = 2;
+
+/// The bits of one report id so far, each way.
 #[derive(Clone, Copy)]
 struct Size {
     id: u8,
     used: bool,
-    bits: [u32; 2],
+    bits: [u32; 3],
 }
 
 /// All zeros when new, so that tables of them cost nothing in jinxed's image.
@@ -68,6 +81,10 @@ struct Global {
     min: i32,
     max: i32,
     max_raw: u32,
+    /// The same range in `unit`s, times ten to the `exponent`.
+    physical: (i32, i32),
+    unit: u32,
+    exponent: u8,
     size: u32,
     count: u32,
     id: u8,
@@ -79,6 +96,21 @@ impl Default for Layout {
     }
 }
 
+/// The physical range `g` tells of, in hundredths of a mm; 0 if it is no
+/// length.
+fn length(g: &Global) -> u16 {
+    // Centimeters or inches, and nothing else.
+    let unit = match g.unit {
+        0x11 => 1000i128,
+        0x13 => 2540,
+        _ => return 0,
+    };
+    // Four bits with a sign.
+    let ten = 10i128.pow((g.exponent as i32 & 0xF ^ 8).abs_diff(8).min(8));
+    let long = (g.physical.1 as i128 - g.physical.0 as i128) * unit;
+    (if g.exponent & 8 != 0 { long / ten } else { long * ten }).clamp(0, u16::MAX as i128) as u16
+}
+
 impl Layout {
     pub const fn new() -> Layout {
         Layout {
@@ -86,7 +118,7 @@ impl Layout {
             n: 0,
             ranges: [(0, 0); MAX_RANGES],
             n_ranges: 0,
-            sizes: [Size { id: 0, used: false, bits: [0; 2] }; MAX_IDS],
+            sizes: [Size { id: 0, used: false, bits: [0; 3] }; MAX_IDS],
             ids: false,
         }
     }
@@ -95,12 +127,13 @@ impl Layout {
     /// stack). False if it has no field jinxed can use.
     pub fn read(&mut self, d: &[u8]) -> bool {
         (self.n, self.n_ranges, self.ids) = (0, 0, false);
-        self.sizes = [Size { id: 0, used: false, bits: [0; 2] }; MAX_IDS];
+        self.sizes = [Size { id: 0, used: false, bits: [0; 3] }; MAX_IDS];
         let mut g = Global::default();
         let mut saved = [Global::default(); DEEP];
         let mut n_saved = 0;
-        // The application each open collection is in.
-        let mut apps = [0u32; DEEP];
+        // The application, and the finger, each open collection is in.
+        let mut apps = [(0u32, 0u8); DEEP];
+        let mut fingers = 0u8;
         let mut depth = 0usize;
         // Local items: the usages of the next field, from `first` on.
         let mut first = 0;
@@ -128,6 +161,10 @@ impl Layout {
                 0x04 => g.page = raw & 0xFFFF,
                 0x14 => g.min = signed,
                 0x24 => (g.max, g.max_raw) = (signed, raw),
+                0x34 => g.physical.0 = signed,
+                0x44 => g.physical.1 = signed,
+                0x54 => g.exponent = raw as u8,
+                0x64 => g.unit = raw,
                 0x74 => g.size = raw,
                 0x94 => g.count = raw,
                 0x84 => {
@@ -151,21 +188,30 @@ impl Layout {
                 }
                 // A collection: an application's usage is what it is for.
                 0xA0 => {
-                    let app = match (raw, self.ranges.get(first)) {
-                        (1, Some(r)) if self.n_ranges > first => r.0,
-                        _ => apps[depth.min(DEEP - 1)],
-                    };
+                    let (mut app, mut part) = apps[depth.min(DEEP - 1)];
+                    match self.ranges.get(first).filter(|_| self.n_ranges > first) {
+                        Some(r) if raw == 1 => (app, part) = (r.0, 0),
+                        Some(&(FINGER, _)) => {
+                            fingers = fingers.saturating_add(1);
+                            part = fingers;
+                        }
+                        _ => {}
+                    }
                     depth += 1;
                     if let Some(a) = apps.get_mut(depth) {
-                        *a = app;
+                        *a = (app, part);
                     }
                 }
                 0xC0 => depth = depth.saturating_sub(1),
-                0x80 | 0x90 => self.field(b & 0xFC == 0x80, raw, g, apps[depth.min(DEEP - 1)], first),
+                0x80 => self.field(INPUT, raw, g, apps[depth.min(DEEP - 1)], first),
+                0x90 => self.field(OUTPUT, raw, g, apps[depth.min(DEEP - 1)], first),
+                0xB0 => self.field(FEATURE, raw, g, apps[depth.min(DEEP - 1)], first),
                 _ => {}
             }
             // A main item ends the local ones.
             if b & 0x0C == 0 {
+                // The usages of what was not kept make room for others.
+                self.n_ranges = self.fields().last().map_or(0, |f| f.first as usize + f.ranges as usize);
                 (first, low) = (self.n_ranges, None);
             }
         }
@@ -187,12 +233,13 @@ impl Layout {
         }
     }
 
-    /// An Input or Output item, `flags`, in application `app`.
-    fn field(&mut self, input: bool, flags: u32, g: Global, app: u32, first: usize) {
+    /// An Input, Output or Feature item (`way`), `flags`, in application
+    /// `app` and finger `part`.
+    fn field(&mut self, way: usize, flags: u32, g: Global, (app, part): (u32, u8), first: usize) {
         let place = self.sizes.iter().position(|s| s.used && s.id == g.id).or_else(|| self.sizes.iter().position(|s| !s.used));
         let Some(size) = place.map(|i| &mut self.sizes[i]) else { return };
         (size.used, size.id) = (true, g.id);
-        let bits = &mut size.bits[!input as usize];
+        let bits = &mut size.bits[way];
         let at = *bits;
         let Some(end) = g.size.checked_mul(g.count).and_then(|n| n.checked_add(at)).filter(|&e| e <= MAX_BITS) else {
             // Past what a transfer holds: nothing after it has a place.
@@ -201,15 +248,17 @@ impl Layout {
         };
         *bits = end;
         let ranges = self.n_ranges - first;
-        // Constant (padding), vendor's own with no usage, or too wide.
-        if flags & 1 != 0 || ranges == 0 || g.count == 0 || !(1..=32).contains(&g.size) || self.n == MAX_FIELDS {
+        // Constant (padding), with no usage or the maker's own, or too wide.
+        let own = self.ranges[first..self.n_ranges].iter().all(|r| r.0 >> 16 >= 0xFF00);
+        if own || flags & 1 != 0 || g.count == 0 || !(1..=32).contains(&g.size) || self.n == MAX_FIELDS {
             return;
         }
         // Some give an unsigned maximum in as many bytes as it takes, which
         // reads as negative.
         let max = if g.min >= 0 && g.max < 0 { g.max_raw.min(i32::MAX as u32) as i32 } else { g.max };
         self.fields[self.n] = Field {
-            input,
+            input: way == INPUT,
+            feature: way == FEATURE,
             array: flags & 2 == 0,
             relative: flags & 4 != 0,
             id: g.id,
@@ -217,8 +266,10 @@ impl Layout {
             count: g.count as u16,
             at: at as u16,
             app,
+            part,
             min: g.min,
             max,
+            size: length(&g),
             first: first as u8,
             ranges: ranges as u8,
         };
@@ -267,13 +318,14 @@ impl Layout {
 
     /// Bytes of the longest report, its id too; `input` or output ones.
     pub fn longest(&self, input: bool) -> usize {
-        let bits = self.sizes.iter().map(|s| s.bits[!input as usize]).max().unwrap_or(0);
+        let bits = self.sizes.iter().map(|s| s.bits[if input { INPUT } else { OUTPUT }]).max().unwrap_or(0);
         bits.div_ceil(8) as usize + self.ids as usize
     }
 
-    /// Bytes of report `id`, its id too.
-    pub fn len_of(&self, id: u8, input: bool) -> usize {
-        let bits = self.sizes.iter().find(|s| s.used && s.id == id).map_or(0, |s| s.bits[!input as usize]);
+    /// Bytes of the report field `f` is in, its id too.
+    pub fn len_of(&self, f: &Field) -> usize {
+        let way = if f.input { INPUT } else { OUTPUT + f.feature as usize };
+        let bits = self.sizes.iter().find(|s| s.used && s.id == f.id).map_or(0, |s| s.bits[way]);
         bits.div_ceil(8) as usize + self.ids as usize
     }
 
@@ -305,11 +357,14 @@ impl Field {
         Some(if signed { (v | !0 << bits) as i32 } else { v as i32 })
     }
 
-    /// Puts `v` as the `i`-th value in `data`, for a report to the device.
-    pub fn put(&self, data: &mut [u8], i: u32, v: bool) {
-        let bit = self.at as usize + i as usize * self.bits as usize;
-        if let (true, Some(b)) = (i < self.count as u32, data.get_mut(bit / 8)) {
-            *b = *b & !(1 << (bit % 8)) | (v as u8) << (bit % 8);
+    /// Puts `v` as the `i`-th value in `data` (all zeros there), for a
+    /// report to the device.
+    pub fn put(&self, data: &mut [u8], i: u32, v: u32) {
+        for k in (0..self.bits as usize).filter(|&k| i < self.count as u32 && v >> k & 1 != 0) {
+            let bit = self.at as usize + i as usize * self.bits as usize + k;
+            if let Some(b) = data.get_mut(bit / 8) {
+                *b |= 1 << (bit % 8);
+            }
         }
     }
 
