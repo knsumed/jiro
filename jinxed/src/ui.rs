@@ -21,7 +21,7 @@ use jinxed::account::{self, Account};
 use jinxed::clip::Clip;
 use jinxed::jyu::select::{Selection, TEXT_MAX};
 use jinxed::jyu::vt::{Point, Shape};
-use jinxed::keyboard::Key;
+use jinxed::keyboard::{Desk, Key};
 use jinxed::install::{self, Refused, State};
 use jinxed::installer::{self, Installer};
 use jinxed::launchers;
@@ -44,6 +44,7 @@ pub mod carry;
 mod control;
 pub mod idle;
 pub mod notes;
+mod overview;
 mod prefs;
 pub mod shot;
 mod size;
@@ -482,7 +483,10 @@ pub fn poll() {
             ui.late_front.busy();
         }
         ui.button = p.left;
-        if control::pointer(ui, x, y, p.left) || notes::pointer(ui, x, y, p.left, p.dz as i32) {
+        if p.up {
+            overview::open(ui);
+        }
+        if overview::pointer(ui, x, y, p.left) || control::pointer(ui, x, y, p.left) || notes::pointer(ui, x, y, p.left, p.dz as i32) {
             continue;
         }
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
@@ -788,25 +792,12 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         }
         None => {}
     }
-    let assets = &ui.assets;
-    let focused = ui.desktop.focused();
-    let chosen = ui.chosen;
-    let apps = &ui.apps;
-    let me = &*ui;
-    draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| {
-        if Some(w.id) == me.jyu {
-            jyu_content(c, w, assets, focused == Some(w.id), chosen);
-        } else if Some(w.id) == me.prefs.win {
-            prefs::draw(me, c, w.content());
-        } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
-            let r = w.content();
-            if w.clear {
-                c.image_over(r.x, r.y, app.w, app.h, app.pixels());
-            } else {
-                c.image(r.x, r.y, app.w, app.h, app.pixels());
-            }
-        }
-    });
+    let (me, assets) = (&*ui, &ui.assets);
+    if overview::is_open() {
+        overview::draw(back);
+    } else {
+        draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| content(me, w, c));
+    }
     notes::draw(back, assets, &ui.desktop);
     control::draw(back, assets, &ui.desktop);
     carry::draw(back, assets, &ui.desktop);
@@ -860,6 +851,22 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
 }
 
 /// What is chosen in jyu's window is now `s`.
+/// What is in window `w`.
+fn content(ui: &Ui, w: &Window, c: &mut Canvas) {
+    if Some(w.id) == ui.jyu {
+        jyu_content(c, w, &ui.assets, ui.desktop.focused() == Some(w.id), ui.chosen);
+    } else if Some(w.id) == ui.prefs.win {
+        prefs::draw(ui, c, w.content());
+    } else if let Some(app) = ui.apps.iter().flatten().find(|a| a.win == Some(w.id)) {
+        let r = w.content();
+        if w.clear {
+            c.image_over(r.x, r.y, app.w, app.h, app.pixels());
+        } else {
+            c.image(r.x, r.y, app.w, app.h, app.pixels());
+        }
+    }
+}
+
 fn choose(ui: &mut Ui, s: Option<Selection>) {
     if ui.chosen != s {
         ui.chosen = s;
@@ -1035,6 +1042,7 @@ fn act(ui: &mut Ui, action: Action) {
                 launch(program, args);
             }
         }
+        Action::Overview => overview::open(ui),
         Action::TaskbarChanged => save_taskbar(ui),
         Action::Lock => lock(ui),
         Action::Suspend => crate::suspend::ask(),
@@ -1425,7 +1433,7 @@ pub fn secret() -> bool {
 /// The keys that no program gets, whichever window has the focus: the
 /// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
-/// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
+/// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the control centre's, and the pages of jyu's past. True if `k`
 /// was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
@@ -1459,14 +1467,24 @@ pub fn shortcut(k: Key) -> bool {
     match (k, &mut ui) {
         (Key::Escape, Some(ui)) if ui.desktop.carries() => carry::end(ui),
         (Key::PrintScreen, Some(_)) => drop(shot::take()),
-        (Key::AltTab(n), Some(ui)) if !ui.text => {
+        (Key::AltTab(n), Some(ui)) if !ui.text && !overview::is_open() => {
             ui.desktop.next_window(n as usize);
             // Now, not at the next `poll`: keys already waiting are for it.
             compositor::focus(ui.desktop.focused());
         }
         (Key::Lock, Some(ui)) => lock(ui),
+        (Key::Desk(Desk::Overview), Some(ui)) => overview::open(ui),
+        (_, Some(ui)) if overview::is_open() => overview::key(ui, k),
         (Key::Control, Some(ui)) if !ui.text => control::toggle(ui, true),
-        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control, _) => {}
+        (Key::Desk(what), Some(ui)) if !ui.text => {
+            match what {
+                Desk::Show(n) => ui.desktop.show_desk(n),
+                Desk::Send(n) => ui.desktop.send_to_desk(n),
+                Desk::Overview => {}
+            }
+            compositor::focus(ui.desktop.focused());
+        }
+        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Desk(_), _) => {}
         (_, Some(ui)) if control::is_open() => control::key(ui, k),
         (_, Some(ui)) if !ui.text => {
             return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
@@ -1506,6 +1524,7 @@ fn lock(ui: &mut Ui) {
         login.toggle_session();
     }
     carry::end(ui);
+    overview::close(ui);
     ui.gate = Some(Gate::Login(login, Some(account)));
     // Not known yet after a start in text mode.
     ui.desktop.can_lock = true;

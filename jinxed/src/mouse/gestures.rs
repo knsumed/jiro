@@ -108,6 +108,9 @@ const STRIP: i32 = 18;
 /// come, and then they scroll.
 const PENDING_MS: u64 = 60;
 
+/// Three fingers that went this far up, in 1/100 mm, show all windows.
+const SWIPE: i32 = 1000;
+
 #[derive(Clone, Copy)]
 struct Finger {
     on: bool,
@@ -126,6 +129,8 @@ enum Doing {
     /// Two fingers; `Scrolling` once they move, and which way.
     Two,
     Scrolling { across: bool },
+    /// Three fingers, and how far up they went (their sum).
+    Three(i32),
 }
 
 /// One pad or screen. All zeros when new, but for `Doing::Nothing`, which
@@ -304,6 +309,9 @@ impl Touch {
             if self.n == 2 && self.pressed == 0 && !self.tapped {
                 self.doing = Doing::Two;
             }
+            if self.n == 3 && self.pressed == 0 && !self.tapped {
+                self.doing = Doing::Three(0);
+            }
         }
         self.beside = buttons >> 1 & (LEFT | RIGHT);
         if buttons & 1 == 0 {
@@ -324,6 +332,16 @@ impl Touch {
                 let sum = far.iter().fold((0, 0), |s, d| (s.0 + d.0, s.1 + d.1));
                 let p = self.scroll((sum.0 / 2, sum.1 / 2), taste.natural);
                 return if p.is_some() { self.tell(p, out) };
+            }
+            Doing::Three(up) => {
+                let up = up - far.iter().map(|d| d.1).sum::<i32>();
+                self.doing = Doing::Three(up);
+                if up > 3 * SWIPE {
+                    // Once.
+                    (self.doing, self.moved) = (Doing::Nothing, true);
+                    self.tell(Some(Packet { up: true, ..Packet::default() }), out);
+                }
+                return;
             }
             // While a button is down another finger may do the moving.
             _ if self.n == 1 || self.pressed != 0 || self.tapped => far.into_iter().max_by_key(|d| d.0.abs() + d.1.abs()).unwrap_or((0, 0)),

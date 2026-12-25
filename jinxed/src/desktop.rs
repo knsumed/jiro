@@ -83,6 +83,8 @@ pub fn fit_in(w: u32, h: u32, stride: u32, front: u64, back: u64) -> Option<(i32
 /// The taskbar's height when nothing else is chosen.
 pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
 pub const MAX_WINDOWS: usize = 8;
+/// How many desktops the windows are on.
+pub const DESKS: u8 = 4;
 pub const TITLE_MAX: usize = 24;
 /// Title bar height, inside the 1-pixel border, and its bottom line.
 pub const TITLE_H: i32 = 24;
@@ -252,6 +254,9 @@ pub struct Window {
     /// Border included.
     pub frame: Rect,
     pub minimized: bool,
+    /// Which desktop it is on (from 0), and whether that is not the one shown.
+    pub desk: u8,
+    away: bool,
     /// All of it is glass: its owner draws only what is on the glass.
     pub clear: bool,
     /// Its owner can draw it at another size: it may fill the screen.
@@ -272,6 +277,11 @@ fn inside(frame: Rect) -> (i32, i32) {
 }
 
 impl Window {
+    /// Is it on the screen (perhaps under others)?
+    pub fn shows(&self) -> bool {
+        !self.minimized && !self.away
+    }
+
     /// Where the owner draws.
     pub fn content(&self) -> Rect {
         let f = self.frame;
@@ -620,6 +630,8 @@ pub enum Action {
     ShutDown,
     /// The taskbar's settings changed: save them.
     TaskbarChanged,
+    /// The bar's sign of the desktops: all windows are shown.
+    Overview,
     /// "more settings…": the settings window, at a section.
     Settings(crate::settings::Section),
 }
@@ -645,6 +657,8 @@ pub struct Desktop {
     /// Something is dragged from a window (`carry`): windows from this id on
     /// came after it began, and get nothing of it.
     carried: Option<u32>,
+    /// The desktop shown, from 0.
+    pub desk: u8,
     /// The last click on a title bar: which one, and when.
     title_click: (u32, u64),
     left: bool,
@@ -692,6 +706,7 @@ impl Desktop {
             drag: None,
             held: None,
             carried: None,
+            desk: 0,
             title_click: (0, 0),
             left: false,
             right: false,
@@ -717,7 +732,7 @@ impl Desktop {
         let focused = self.focused();
         if focused != self.lit {
             for id in [core::mem::replace(&mut self.lit, focused), focused].into_iter().flatten() {
-                if let Some(area) = self.get(id).filter(|w| !w.minimized).map(|w| w.area()) {
+                if let Some(area) = self.get(id).filter(|w| w.shows()).map(|w| w.area()) {
                     self.damage(area);
                 }
             }
@@ -736,7 +751,7 @@ impl Desktop {
     fn spread(&mut self, from: usize, mut r: Rect) {
         for &slot in &self.order[..self.count][from.min(self.count)..] {
             let Some(w) = &self.windows[slot] else { continue };
-            if !w.minimized && !w.pane().intersect(r).is_empty() {
+            if w.shows() && !w.pane().intersect(r).is_empty() {
                 r = r.union(w.pane());
                 self.stale |= 1 << slot;
             }
@@ -746,7 +761,7 @@ impl Desktop {
     /// Glass: may what was kept of window `id`'s pane at `frame` still be
     /// used? To ask of each after `take_damage`, before `fresh`.
     pub fn holds(&self, id: u32, frame: Rect) -> bool {
-        self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && !w.minimized))
+        self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && w.shows()))
     }
 
     /// Glass: whoever keeps panes knows which are no longer right.
@@ -779,7 +794,7 @@ impl Desktop {
             panes[5] = self.edit_box().0;
         }
         for (p, w) in panes[6..].iter_mut().zip(self.windows()) {
-            if !w.minimized && !kept(w) {
+            if w.shows() && !kept(w) {
                 *p = w.pane();
             }
         }
@@ -828,6 +843,12 @@ impl Desktop {
 
     pub fn damage(&mut self, r: Rect) {
         self.damage = self.damage.union(r.intersect(Rect::new(0, 0, w(), h())));
+    }
+
+    /// All is drawn again, the panes that were kept too.
+    pub fn redraw(&mut self) {
+        self.stale = !0;
+        self.damage(Rect::new(0, 0, w(), h()));
     }
 
     /// The whole taskbar, shown or not.
@@ -904,7 +925,7 @@ impl Desktop {
     /// A window covers where the taskbar goes.
     fn covered(&self) -> bool {
         let b = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar;
-        self.windows().any(|w| !w.minimized && !w.frame.intersect(b).is_empty())
+        self.windows().any(|w| w.shows() && !w.frame.intersect(b).is_empty())
     }
 
     /// The taskbar shows (rather than a line on the edge).
@@ -964,7 +985,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, asked: None });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, asked: None });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -1053,15 +1074,16 @@ impl Desktop {
 
     /// The window on top at `x, y`, if that point is in its content.
     fn content_at(&self, x: i32, y: i32) -> Option<&Window> {
-        self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().filter(|w| w.content().contains(x, y))
+        self.windows().filter(|w| w.shows() && w.frame.contains(x, y)).last().filter(|w| w.content().contains(x, y))
     }
 
     /// Like `add`, but the new window goes just below the top one, so it
     /// does not take the keys (a program the user did not just start).
     pub fn add_behind(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
+        let top = self.focused();
         let id = self.add(owner, kind, title, w, h)?;
-        if self.count > 1 {
-            self.order.swap(self.count - 1, self.count - 2);
+        if let Some(at) = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| Some(w.id) == top)) {
+            self.order[at..self.count].rotate_right(1);
         }
         Some(id)
     }
@@ -1102,12 +1124,49 @@ impl Desktop {
 
     /// The window that gets the keys: the top one that is not minimized.
     pub fn focused(&self) -> Option<u32> {
-        self.windows().filter(|w| !w.minimized).last().map(|w| w.id)
+        self.windows().filter(|w| w.shows()).last().map(|w| w.id)
     }
 
-    /// Shows `id` on top of the others.
+    /// Shows desktop `n` instead. A window that is dragged comes too.
+    pub fn show_desk(&mut self, n: u8) {
+        if n == self.desk || n >= DESKS {
+            return;
+        }
+        self.set_menu(false);
+        self.set_popup(None);
+        self.desk = n;
+        let dragged = self.drag.map(|d| d.id);
+        for w in self.windows.iter_mut().flatten() {
+            if Some(w.id) == dragged {
+                w.desk = n;
+            }
+            w.away = w.desk != n;
+        }
+        self.damage(Rect::new(0, 0, w(), h()));
+    }
+
+    /// The window with the keys goes to desktop `n`, and the user with it.
+    pub fn send_to_desk(&mut self, n: u8) {
+        if n >= DESKS {
+            return;
+        }
+        if let Some(id) = self.focused() {
+            let slot = self.slot(id).unwrap();
+            self.windows[slot].as_mut().unwrap().desk = n;
+            self.raise(id);
+        }
+        self.show_desk(n);
+    }
+
+    /// The bar's sign: which desktops have windows.
+    pub fn desks(&self) -> [bool; DESKS as usize] {
+        core::array::from_fn(|n| self.windows().any(|w| w.desk as usize == n))
+    }
+
+    /// Shows `id` on top of the others, on its desktop.
     pub fn raise(&mut self, id: u32) {
         let Some(slot) = self.slot(id) else { return };
+        self.show_desk(self.windows[slot].unwrap().desk);
         let at = self.order[..self.count].iter().position(|&s| s == slot).unwrap();
         let was_top = at + 1 == self.count;
         let w = self.windows[slot].as_mut().unwrap();
@@ -1123,12 +1182,13 @@ impl Desktop {
 
     /// Alt+Tab, `n` being the Tabs since Alt went down: the window before
     /// this one, then the one before that, and so on; the minimized last.
+    /// Those of other desktops stay there.
     pub fn next_window(&mut self, n: usize) {
         let mut ids = [0; MAX_WINDOWS];
         let mut len = 0;
         for minimized in [false, true] {
             for w in self.order[..self.count].iter().rev().map(|&s| self.windows[s].as_ref().unwrap()) {
-                if w.minimized == minimized {
+                if w.minimized == minimized && !w.away {
                     ids[len] = w.id;
                     len += 1;
                 }
@@ -1151,7 +1211,7 @@ impl Desktop {
     }
 
     fn minimize_all(&mut self) {
-        let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].map(|w| w.id));
+        let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].filter(|w| w.shows()).map(|w| w.id));
         for id in ids.into_iter().flatten() {
             self.minimize(id);
         }
@@ -1160,7 +1220,7 @@ impl Desktop {
     /// Something in `id`'s content changed.
     pub fn content_changed(&mut self, id: u32, r: Rect) {
         if let Some(w) = self.get(id) {
-            if !w.minimized {
+            if w.shows() {
                 let c = w.content();
                 let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
                 if glass() {
@@ -1430,7 +1490,7 @@ impl Desktop {
             }
         }
         if !pressed {
-            if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| !w.minimized) {
+            if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| w.shows()) {
                 let c = w.content();
                 if c.contains(x, y) {
                     return Action::DragTo { id: w.id, x: x - c.x, y: y - c.y };
@@ -1478,7 +1538,7 @@ impl Desktop {
         if l.takes(x, y) {
             return self.press_taskbar(&l, x, y);
         }
-        let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
+        let hit = self.windows().filter(|w| w.shows() && w.frame.contains(x, y)).last().copied();
         if let Some(w) = hit {
             self.raise(w.id);
             let [min, max, close] = w.buttons();
@@ -1514,6 +1574,9 @@ impl Desktop {
             self.set_menu(true);
             return Action::None;
         }
+        if l.desks.contains(x, y) {
+            return Action::Overview;
+        }
         if l.show_desktop.is_some_and(|r| r.contains(x, y)) {
             self.minimize_all();
             return Action::None;
@@ -1527,7 +1590,8 @@ impl Desktop {
     /// A launcher's left click: open the app, or show or hide its window.
     fn launch(&mut self, s: Slot) -> Action {
         let focused = self.focused();
-        let top = self.slot_windows(s).last().map(|w| w.id);
+        // One that is here, before one of another desktop.
+        let top = self.slot_windows(s).filter(|w| !w.away).last().or_else(|| self.slot_windows(s).last()).map(|w| w.id);
         let has_focus = focused.is_some() && self.slot_windows(s).any(|w| Some(w.id) == focused);
         match (top, s) {
             (None, Slot::App(item)) => Action::Open(item),

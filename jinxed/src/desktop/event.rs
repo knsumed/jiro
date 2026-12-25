@@ -65,7 +65,7 @@ pub fn key_code(k: Key) -> u64 {
         Key::PageDown => 0x107,
         // Programs in windows have no use for these yet; then the desktop's own.
         Key::F(_) | Key::Insert => 0,
-        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::VolumeUp | Key::VolumeDown | Key::Mute => 0,
+        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Desk(_) | Key::VolumeUp | Key::VolumeDown | Key::Mute => 0,
         // Those of players go to the one that plays (`media`).
         Key::Play | Key::Next | Key::Previous | Key::Stop => 0,
     }

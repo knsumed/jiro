@@ -34,6 +34,8 @@ pub enum Key {
     Lock,
     /// Super + A: the control centre.
     Control,
+    /// Super and a key for the desktop's windows.
+    Desk(Desk),
     /// Ctrl and any other letter (`a` to `z`), or one of `[ \ ] _ /` and space.
     Ctrl(char),
     /// F1 to F12.
@@ -54,6 +56,16 @@ pub enum Key {
     Stop,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Desk {
+    /// Super+1 to 4: that desktop (from 0).
+    Show(u8),
+    /// With Shift too: the window with the keys goes there.
+    Send(u8),
+    /// Super+Tab: all windows.
+    Overview,
+}
+
 const EXTENDED: u8 = 0xE0;
 const RELEASE: u8 = 0x80;
 const LSHIFT: u8 = 0x2A;
@@ -67,6 +79,9 @@ const ALT: u8 = 0x38;
 const LSUPER: u8 = 0x5B;
 const RSUPER: u8 = 0x5C;
 const TAB: u8 = 0x0F;
+/// The keys that have 1 and 4, whatever the layout writes with them.
+const ONE: u8 = 0x02;
+const FOUR: u8 = 0x05;
 const PRINT: u8 = 0x37;
 /// After the E0 prefix too.
 const MUTE: u8 = 0x20;
@@ -127,7 +142,7 @@ pub struct Decoder {
     tabs: u8,
     logo: bool,
     /// Print Screen, or the key that turns the sound off, or one of a
-    /// player, is down.
+    /// player, or Tab, is down.
     print: bool,
     /// An accent typed before its letter.
     accent: Option<char>,
@@ -171,7 +186,7 @@ impl Decoder {
             (true, ALT) => self.altgr = !released,
             (false, ALT) => (self.alt, self.tabs) = (!released, 0),
             (true, LSUPER | RSUPER) => self.logo = !released,
-            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) => self.print = !released,
+            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) | (false, TAB) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             (false, NUM) if !released => self.num = !self.num,
             _ => {}
@@ -190,6 +205,12 @@ impl Decoder {
         let modifier = if extended { matches!(code, CTRL | ALT) } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS | ALT | NUM) };
         if modifier {
             return None;
+        }
+        let shift = self.shift_left || self.shift_right;
+        match (extended, code) {
+            (false, ONE..=FOUR) if self.logo => return Some(Key::Desk(if shift { Desk::Send(code - ONE) } else { Desk::Show(code - ONE) })),
+            (false, TAB) if self.logo => return (!repeat).then_some(Key::Desk(Desk::Overview)),
+            _ => {}
         }
         // An accent goes on the letter after it; a space gives the accent.
         let plainly = PLAIN.load(Ordering::Relaxed);
@@ -419,6 +440,10 @@ mod tests {
         // Super + L, then l alone; the keypad's * is no Print Screen.
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x1E, 0xE0, 0xDB, 0x1E]), vec![Key::Control, Key::Char('a')]);
+        // Super + 2, with Shift, Tab held down; then 2 and Tab alone.
+        let desk = [Desk::Show(1), Desk::Send(1), Desk::Overview].map(Key::Desk);
+        assert_eq!(press(&mut d, &[0x8F, 0xE0, 0x5B, 0x03, 0x83, 0x2A, 0x03, 0x83, 0xAA, 0x0F, 0x0F, 0x8F, 0xE0, 0xDB]), desk);
+        assert_eq!(press(&mut d, &[0x03, 0x0F, 0x0F, 0x8F]), vec![Key::Char('2'), Key::Tab, Key::Tab]);
     }
 
     #[test]

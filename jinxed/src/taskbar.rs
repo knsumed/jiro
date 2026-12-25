@@ -50,6 +50,8 @@ pub const SHOW_DESKTOP: i32 = 10;
 pub const BELL: i32 = 34;
 /// The control centre's button beside it.
 pub const CONTROL: i32 = 34;
+/// The desktops' sign beside that.
+pub const DESKS: i32 = 28;
 /// What is left of a hidden taskbar: a line on the screen's edge.
 pub const HIDDEN: i32 = 2;
 pub const EDIT_W: i32 = 600;
@@ -339,6 +341,8 @@ pub struct Layout {
     pub show_desktop: Option<Rect>,
     pub bell: Rect,
     pub control: Rect,
+    /// The sign of which desktop is shown.
+    pub desks: Rect,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
     /// the dock then). Empty in the classic look.
     pub top: Rect,
@@ -387,6 +391,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let volume = take(c.volume, VOLUME_W);
     let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
     let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+    let desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
     let work = match c.edge {
@@ -408,6 +413,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         show_desktop,
         bell,
         control,
+        desks,
         top: Rect::new(0, 0, w, TOP_H),
         work,
         first,
@@ -440,6 +446,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         top: Rect::EMPTY,
         bell: Rect::EMPTY,
         control: Rect::EMPTY,
+        desks: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
@@ -464,6 +471,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
         if c.centred {
@@ -484,6 +492,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_W);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;
         if c.centred {

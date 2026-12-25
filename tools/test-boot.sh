@@ -629,6 +629,26 @@ for look in "" classic; do
   if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
 done
 
+# desktops: files goes to the second desktop with the user, who comes back to
+# the first; all windows at once, where a window of the other one is chosen;
+# nothing of it on the locked screen.
+for look in "" classic; do
+  n=desktops${look:+-$look}
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go calc") pause3 alt-tab pause1 "shot:$n-one" \
+    $(keys "go files") pause4 meta_l-shift-2 pause1 "shot:$n-two" meta_l-1 pause1 $(keys "echo back") "shot:$n-back" \
+    meta_l-tab pause2 "shot:$n-all" $(keys "echo lost") pause1 \
+    meta_l-3 pause1 "shot:$n-empty" meta_l-tab pause2 $(mouse 660,410 60,410 click pause1 "shot:$n-out") meta_l-1 pause1 $(keys "echo last")
+  serial_has "$n" "jsh> echo last"
+  serial_lacks "$n" "echo lost"
+  same_box "$n-one" "$n-two" 320 100 600 300 not
+  same_box "$n-empty" "$n-out" 0 450 1000 350
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # edit-view: the text editor from the taskbar: lines typed, one chosen with
 # Shift, cut and pasted twice, one undone, saved under a name; what is not
 # saved comes back after a restart. Then a picture opened from files, the

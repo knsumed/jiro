@@ -958,6 +958,44 @@ fn another_screen_size() {
 }
 
 #[test]
+fn several_desktops() {
+    let mut d = d0();
+    let a = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
+    let b = d.add(Owner::Task(2), Kind::Edit, "edit", 300, 200).unwrap();
+    d.take_damage();
+    d.show_desk(1);
+    assert_eq!((d.focused(), d.desks()), (None, [true, false, false, false]));
+    assert_eq!(d.take_damage(), Rect::new(0, 0, W, H));
+    let c = d.get(b).unwrap().content();
+    assert_eq!(d.pointer(c.x + 5, c.y + 5, true, false, 0), Action::None, "it is not here");
+    d.pointer(c.x + 5, c.y + 5, false, false, 0);
+    d.next_window(1);
+    assert_eq!(d.focused(), None, "Alt+Tab stays here");
+    // One that opens is here; one behind it does not get the keys, though
+    // others are over it in the order.
+    let e = d.add(Owner::Task(3), Kind::App, "x", 300, 200).unwrap();
+    d.show_desk(0);
+    assert_eq!(d.focused(), Some(b));
+    let behind = d.add_behind(Owner::Task(4), Kind::App, "y", 300, 200).unwrap();
+    assert_eq!((d.focused(), d.get(behind).unwrap().desk), (Some(b), 0));
+    // The window goes there and the user too; what is raised is gone to.
+    d.send_to_desk(1);
+    assert_eq!((d.desk, d.focused(), d.desks()), (1, Some(b), [true, true, false, false]));
+    d.raise(a);
+    assert_eq!((d.desk, d.focused()), (0, Some(a)));
+    // The dock takes the one that is here first.
+    d.show_desk(1);
+    d.remove(b);
+    assert_eq!(d.focused(), Some(e));
+    let t = d.get(e).unwrap().title_bar();
+    d.pointer(t.x + 60, t.y + 5, true, false, 9);
+    d.show_desk(2);
+    assert_eq!(d.focused(), Some(e), "held by its title, it comes too");
+    d.show_desk(DESKS);
+    assert_eq!(d.desk, 2);
+}
+
+#[test]
 fn something_dragged_goes_where_it_is_let_go_of() {
     let mut d = d0();
     let from = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
