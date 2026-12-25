@@ -137,6 +137,7 @@ pub enum Link {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
+    Auxv,
     Cgroup,
     Cmdline,
     Comm,
@@ -213,6 +214,7 @@ const PROC: &[Entry] = &[
 
 /// `task` last: a thread's folder has the rest.
 const PROCESS: &[Entry] = &[
+    ("auxv", What::File(File::Auxv)),
     ("cgroup", What::File(File::Cgroup)),
     ("cmdline", What::File(File::Cmdline)),
     ("comm", What::File(File::Comm)),

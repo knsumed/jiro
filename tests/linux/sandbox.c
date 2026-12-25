@@ -149,6 +149,24 @@ static int threads(void) {
     return got != 33;
 }
 
+// A thread's own filter, not its program's, is that of the child it forks.
+static void *forks(void *p) {
+    struct sock_filter f[] = {L, IF(SYS_getppid, SECCOMP_RET_ERRNO | 33), ALLOW};
+    if (SET(f, 0)) return 0;
+    pid_t c = fork();
+    if (!c) _exit(syscall(SYS_getppid) == -1 && errno == 33 && prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 ? 7 : 1);
+    waitpid(c, p, 0);
+    return 0;
+}
+static int inherits(void) {
+    pthread_t t;
+    int st = 0;
+    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+    pthread_create(&t, 0, forks, &st);
+    pthread_join(t, 0);
+    return !WIFEXITED(st) || WEXITSTATUS(st) != 7;
+}
+
 // Many long filters: their number and length have an end, not jinxed.
 static int many(void) {
     static struct sock_filter f[4096];
@@ -172,6 +190,7 @@ int main(void) {
     st = child(strict);
     say("strict", WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
     say("threads", child(threads) == 0);
+    say("inherits", child(inherits) == 0);
     st = child(many);
     say("many", st == 0);
     // Freed when their programs ended: again and again.

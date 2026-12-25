@@ -152,7 +152,7 @@ static int files(void) {
     // Whole pipes at once, and no more than they hold.
     int p[2];
     static char big[200000];
-    CHECK(!pipe2(p, O_NONBLOCK) && vmsplice(p[1], &(struct iovec){big, sizeof big}, 1, 0) == 65536 && FAILS(vmsplice(p[1], &(struct iovec){big, 1}, 1, 0), EAGAIN));
+    CHECK(!pipe2(p, O_NONBLOCK) && vmsplice(p[1], &(struct iovec){big, sizeof big}, 1, 0) == 65536 && FAILS(vmsplice(p[1], &(struct iovec){big, 1}, 1, SPLICE_F_NONBLOCK), EAGAIN));
     CHECK(read(p[0], big, sizeof big) == 65536 && FAILS(vmsplice(p[1], &(struct iovec){BAD, 9}, 1, 0), EFAULT) && FAILS(vmsplice(p[1], BAD, 1, 0), EFAULT) && FAILS(syscall(SYS_vmsplice, p[1], BAD, ~0UL, 0), EINVAL));
     close(p[0]), close(p[1]), close(m), close(again);
     return ok;

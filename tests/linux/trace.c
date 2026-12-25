@@ -257,6 +257,9 @@ static int attach(int seize) {
 
 static int quiet(void) { pause(); return 0; }
 
+static int out[2];
+static int writes(void) { return write(out[1], "x", 1) != 1; }
+
 static int hostile(void) {
     int st, ok = fails(ptrace(PTRACE_ATTACH, 0, 0, 0), ESRCH) & fails(ptrace(PTRACE_ATTACH, -5, 0, 0), ESRCH);
     // (Never as root on a real Linux: that would stop its init.)
@@ -290,6 +293,21 @@ static int hostile(void) {
     ptrace(PTRACE_CONT, p, 0, 0);
     CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && !ptrace(PTRACE_DETACH, p, 0, SIGUSR1));
     CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR1);
+    // Killed at a call: that is not made.
+    if (pipe(out)) return 1;
+    p = started(writes);
+    struct user_regs_struct u = {0};
+    do {
+        ptrace(PTRACE_SYSCALL, p, 0, 0);
+        if (waitpid(p, &st, 0) != p || !WIFSTOPPED(st)) return 3;
+        ptrace(PTRACE_GETREGS, p, 0, &u);
+    } while (u.orig_rax != SYS_write);
+    kill(p, SIGKILL);
+    CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st));
+    close(out[1]);
+    char c;
+    CHECK(read(out[0], &c, 1) == 0);
+    close(out[0]);
     // Its tracer ends: it goes on.
     int fd[2];
     if (pipe(fd)) return 1;

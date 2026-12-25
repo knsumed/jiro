@@ -407,6 +407,11 @@ pub fn read(path: &str, from: u64, out: &mut [u8]) -> Result<usize, i64> {
 fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row, f: &Found) {
     let its = linux(slot);
     match what {
+        File::Auxv => {
+            if let Some(l) = its {
+                memory_of(w, slot, l.aux);
+            }
+        }
         File::Cgroup => w.raw(b"0::/\n"),
         File::Cmdline => cmdline(w, slot, its),
         File::Comm => {

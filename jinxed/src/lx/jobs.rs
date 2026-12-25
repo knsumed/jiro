@@ -45,7 +45,10 @@ pub fn of(lx: &Lx) -> &'static mut Job {
 
 /// The task in `slot` started as a copy of the one in `parent`.
 pub fn started(slot: usize, parent: usize) {
-    let new = at(parent).child(sched::id_of(slot));
+    let mut new = at(parent).child(sched::id_of(slot));
+    // Its filters are those of the thread that makes it, not its program's.
+    let me = at(sched::current_slot());
+    (new.seccomp, new.no_new_privs) = (me.seccomp, me.no_new_privs);
     *at(slot) = new;
 }
 

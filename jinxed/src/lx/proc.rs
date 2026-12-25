@@ -31,6 +31,8 @@ const CLONE_FS: u64 = 0x200;
 const CLONE_SIGHAND: u64 = 0x800;
 const CLONE_PIDFD: u64 = 0x1000;
 const CLONE_VFORK: u64 = 0x4000;
+/// What `vfork` is as a `clone`, with SIGCHLD at the end.
+pub const VFORK: u64 = CLONE_VM | CLONE_VFORK | 17;
 const CLONE_PARENT: u64 = 0x8000;
 const CLONE_NEWNS: u64 = 0x2_0000;
 const CLONE_THREAD: u64 = 0x1_0000;
@@ -671,7 +673,7 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
         if p == 0 {
             return Ok(i);
         }
-        let s = cstr(lx, root, p, (buf.len() - *used) as u64).map_err(|_| -E2BIG)?;
+        let s = cstr(lx, root, p, (buf.len() - *used) as u64).map_err(|e| if e == -EFAULT { e } else { -E2BIG })?;
         if *used + s.len() > buf.len() {
             return Err(-E2BIG);
         }

@@ -123,6 +123,9 @@ pub struct Lx {
     /// another, each ended by a 0.
     args: (u64, u64),
     env: (u64, u64),
+    /// Where its auxiliary vector is (`/proc/PID/auxv`: gdb places a program
+    /// by it).
+    aux: (u64, u64),
     /// Kept for who reads it back: jinxed ends the program that asks for the
     /// memory that is not there.
     oom_score_adj: i16,
@@ -548,6 +551,10 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
         let len = |list: &[&[u8]]| list.iter().map(|s| s.len() as u64 + 1).sum::<u64>();
         lx.args = (first, first + len(args));
         lx.env = (lx.args.1, lx.args.1 + len(env));
+        // Behind the count and the two lists, each ended by a 0; with the
+        // three pairs `build_sized` adds.
+        let at = rsp + word * (args.len() + env.len() + 3) as u64;
+        lx.aux = (at, at + word * 2 * (aux.len() as u64 + 3));
     }
     Ok((entry, rsp))
 }
@@ -643,7 +650,8 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
     match n {
         nr::CLONE => result(proc::clone(s, lx, r, a, a[2])),
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
-        nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None, 0)),
+        nr::FORK => result(proc::fork(s, lx, r, 0, 0, None, 0)),
+        nr::VFORK => result(proc::clone(s, lx, r, [proc::VFORK, 0, 0, 0, 0, 0], 0)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, abi::AT_FDCWD, [a[0], a[1], a[2], 0, 0, 0])),
         nr::EXECVEAT => result(proc::execve(s, lx, r, a[0] as i32 as i64, [a[1], a[2], a[3], a[4], 0, 0])),

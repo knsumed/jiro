@@ -172,7 +172,8 @@ pub fn enter(r: &mut Regs, n: u64) -> Option<u64> {
     }
     r.rax = -ENOSYS as u64;
     at_call(r, 1);
-    Some(me().call).filter(|n| *n as i32 != -1)
+    // Killed while it was stopped: the call its tracer held back is not made.
+    Some(me().call).filter(|n| *n as i32 != -1 && !signal::killed(sched::current_slot()))
 }
 
 /// A seccomp filter asks the tracer (`SECCOMP_RET_TRACE`): `Err`, the call
@@ -190,7 +191,7 @@ pub fn seccomp_stop(r: &mut Regs, value: u64) -> Result<(), i64> {
     if sig != 0 {
         signal::raise(sig);
     }
-    if me().call == n { Ok(()) } else { Err(r.rax as i64) }
+    if me().call == n && !signal::killed(sched::current_slot()) { Ok(()) } else { Err(r.rax as i64) }
 }
 
 /// The call of the running thread is made (its answer in `r`): what it told
@@ -499,7 +500,9 @@ pub fn call(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         }
         POKEUSER => {
             if addr % 8 != 0 || addr as usize >= REGS {
-                // No breakpoints in the CPU: a debugger puts them in the code.
+                // shortcut: no breakpoints in the CPU, so gdb's `watch` needs
+                // `set can-use-hw-watchpoints 0` first, else it waits for
+                // good; keep the debug registers by task to have them.
                 return Err(-EIO);
             }
             let mut b = regs(&ctx, t.call, sched::bases(slot), compat);

@@ -177,7 +177,7 @@ fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Mi
     }
 }
 
-/// A page of a mapped file, read now (zeros past the file's end), and a
+/// A page of a mapped file, read now (zeros past the file's end in its last one), and a
 /// few after it while memory is plenty: programs mostly read on.
 fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u64) -> Result<(), Missing> {
     let path = super::mapped::path(file).filter(|p| !jinxed::fs::is_private(p.as_str()));
@@ -200,7 +200,11 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
     let bytes = &room[..read.unwrap_or(0)];
     for k in 0..pages {
         let part = bytes.get((k * PAGE) as usize..).unwrap_or(&[]);
-        if k > 0 && part.is_empty() {
+        if part.is_empty() {
+            // Past the file's end: nothing is there (SIGBUS).
+            if k == 0 {
+                return Err(Missing::Page);
+            }
             break;
         }
         match map_unfilled(lx, root, page + k * PAGE, flags(v.prot)) {
