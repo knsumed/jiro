@@ -3850,12 +3850,115 @@ for s in languages languages2 languages-live; do
 done
 
 # suspend: suspend to RAM and back, for real: QEMU powers all but the memory
-# off (its monitor wakes it). A pc: IDE, e1000, PS/2, the text screen.
-asleep() { echo "until:suspend:$1 pause2 mon:info:status mon:system_wakeup until:$2"; }
+# off, and its monitor wakes it. A pc: IDE, e1000, PS/2, the text screen, a
+# Linux program that runs through it.
+# wake: the monitor wakes it, some times over, for a busy machine.
+wake() { echo "until:asleep pause4 mon:system_wakeup pause2 mon:system_wakeup pause4 mon:system_wakeup"; }
+rm -rf build/suspend-root && cp -r build/root build/suspend-root
+musl-gcc -static-pie -O2 -Wall -o build/suspend-root/arcane/home/sleeper tests/linux/sleeper.c
+rm -f build/suspend-disk.img
+jfs/target/release/mkjfs build/suspend-disk.img build/suspend-root >/dev/null
+cp build/suspend-disk.img build/suspend-pc.img
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-netdev user,id=n -device e1000,netdev=n" boot build/arcane.img suspend-pc \
-  $(keys "write /arcane/home/before.txt kept" "run ping 10.0.2.2" "suspend") pause4 mon:system_wakeup until:awake:after pause4 \
-  $(keys "cat /arcane/home/before.txt" "write /arcane/home/after.txt new" "cat /arcane/home/after.txt" "run ping 10.0.2.2") pause3
+BOOT_TIMEOUT=150 BOOT_DISK=build/suspend-pc.img boot build/arcane.img suspend-pc \
+  $(keys "write before.txt kept" "run ping 10.0.2.2" "go sleeper") until:sleeper:started $(keys "suspend") vga:suspend-pc-before $(wake) until:ok,:for pause2 \
+  $(keys "clear" "cat before.txt" "write after.txt new" "cat after.txt" "run ping 10.0.2.2") pause8
+serial_has suspend-pc "suspend: awake after"
+serial_has suspend-pc "sleeper: ok, for"
+screen_has suspend-pc "kept"
+screen_has suspend-pc "new"
+screen_has suspend-pc "4 of 4 answered"
+# q35, the desktop, an account: AHCI (the files), HD Audio, virtio-net, a USB
+# keyboard and stick (which has another name then); the menu's suspend, and
+# the login over the desktop once awake.
+rm -rf build/suspend-root2 && cp -r build/root build/suspend-root2
+python3 -c '
+import hashlib, sys
+salt = bytes(range(16))
+h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
+open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+  build/suspend-root2/arcane/system/account.txt
+rm -f build/suspend-q35.img
+jfs/target/release/mkjfs build/suspend-q35.img build/suspend-root2 >/dev/null
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/suspend-stick.img
+rm -f build/suspend-*.ppm
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_VGA=std BOOT_SOUND=build/suspend.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/suspend-q35.img \
+  BOOT_EXTRA="-machine q35 -nic user,model=virtio-net-pci -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 -drive if=none,id=stick,format=raw,file=build/suspend-stick.img -device usb-storage,bus=xhci.0,port=1,drive=stick,id=s1" \
+  boot build/arcane.img suspend-q35 $(keys "arcane-test") pause4 \
+  $(keys "run beep 440 500" "cat /arcane/usb/usb0/hello.txt" "write /arcane/usb/usb0/one.txt before" "write one.txt before" "run ping 10.0.2.2") until:4:of:4:answered pause2 \
+  $(mouse 40,780 click shot:suspend-q35-menu 100,738 click) $(wake) pause4 shot:suspend-q35-login $(keys "arcane-test") pause4 \
+  $(keys "run beep 660 500" "cat /arcane/usb/usb1/one.txt" "write two.txt after" "cat one.txt two.txt" "run ping 10.0.2.2") pause8 shot:suspend-q35-after
+serial_has suspend-q35 "suspend: awake after"
+serial_has suspend-q35 "login: locked"
+serial_has suspend-q35 "usb: usb0 is FAT32, in /arcane/usb/usb1"
+pixel suspend-q35-login 830 230 261c38
+if python3 tools/check-sound.py build/suspend.wav 440:400-600 660:400-600 > build/suspend.check; then cat build/suspend.check
+else cat build/suspend.check; ok=0; fi
+
+# NVMe, virtio's keyboard, e1000e: two sleeps, and in the second the power is
+# cut. The next start finds the files, all readable. The disk of a virtual
+# machine (virtio-blk) that is written to while arcane sleeps, as another PC
+# could: arcane does not write over that.
+cp build/suspend-disk.img build/suspend-nvme.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_DISK=none BOOT_EXTRA="-machine q35,i8042=off -device virtio-keyboard-pci -nic user,model=e1000e $(nvme_disk build/suspend-nvme.img)" \
+  boot build/arcane.img suspend-nvme $(keys "write one.txt before" "suspend") $(wake) $(keys "write two.txt after" "run ping 10.0.2.2") pause5 $(keys "write three.txt last" "suspend") pause6
+# shellcheck disable=SC2046
+BOOT_MENU="down down down ret" BOOT_DISK=none BOOT_EXTRA="-machine q35 $(nvme_disk build/suspend-nvme.img)" boot build/arcane.img suspend-cut $(keys "clear" "cat one.txt two.txt three.txt")
+serial_has suspend-nvme "awake again after"
+serial_has suspend-nvme "4 of 4 answered"
+if [ "$(grep -c "suspend: asleep" build/suspend-nvme.serial)" = 2 ] && [ "$(grep -c "suspend: awake" build/suspend-nvme.serial)" = 1 ]; then echo "PASS [suspend-nvme] the power was cut while it slept"
+else echo "FAIL [suspend-nvme] it was not asleep when the power was cut"; ok=0; fi
+serial_has suspend-cut "all readable"
+for t in before after last; do screen_has suspend-cut "$t"; done
+cp build/suspend-disk.img build/suspend-changed.img
+{ for _ in $(seq 900); do grep -q "suspend: asleep" build/suspend-changed.serial 2>/dev/null && break; sleep 0.1; done
+  sleep 3; printf x | dd of=build/suspend-changed.img bs=1 seek=$((512 * 300 + 500)) conv=notrunc 2>/dev/null; cp build/suspend-changed.img build/suspend-changed2.img; } &
+# shellcheck disable=SC2046
+BOOT_DISK=none BOOT_EXTRA="-drive if=none,id=vd,format=raw,file=build/suspend-changed.img -device virtio-blk-pci,drive=vd" \
+  boot build/arcane.img suspend-changed $(keys "suspend") until:asleep pause5 $(wake) pause2 $(keys "write lost.txt x" "ls /arcane/home")
+wait
+serial_has suspend-changed "suspend: the disk of the files is not there, or not as it was"
+serial_has suspend-changed "disk error"
+if cmp -s build/suspend-changed.img build/suspend-changed2.img; then echo "PASS [suspend-changed] nothing written over it"
+else echo "FAIL [suspend-changed] arcane wrote to a disk that was changed"; ok=0; fi
+# UEFI's firmware (OVMF) wakes the machine and the screen it gave is there.
+# shellcheck disable=SC2046
+BOOT_EFI=fat BOOT_VGA=std BOOT_TIMEOUT=150 boot build/arcane.img suspend-uefi $(mouse 1008,163 click) pause2 $(keys "suspend") shot:suspend-uefi-on $(wake) pause3 $(keys "clear" "where") pause2 shot:suspend-uefi-after
+serial_has suspend-uefi "suspend: awake after"
+pixel suspend-uefi-after 40 782 1a1224
+# A machine without suspend to RAM: its screen goes off, until a key. One
+# whose chipset does nothing when told to sleep (tests/acpi/refuses.asl): it
+# says so, and all works.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_EXTRA="-global PIIX4_PM.disable_s3=1" boot build/arcane.img suspend-none $(keys "suspend") pause2 shot:suspend-none-off a pause2 shot:suspend-none-on
+serial_has suspend-none "no S3: only the screen goes off"
+pixel suspend-none-off 312 70 000000
+pixel suspend-none-on 312 70 48b4dc
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=120 BOOT_EXTRA="-global PIIX4_PM.disable_s3=1 -acpitable file=jinxed/src/acpi/fixtures/refuses.aml" \
+  boot build/arcane.img suspend-refused $(keys "suspend") pause9 $(keys "clear" "write a.txt still-here" "cat a.txt" "run ping 10.0.2.2") pause5
+serial_has suspend-refused "suspend: the machine did not go to sleep"
+screen_has suspend-refused "still-here"
+screen_has suspend-refused "4 of 4 answered"
+# The lid (tests/acpi/qemu.asl), then nobody at the keys for a minute on
+# battery, then the power button, each as its line in power.txt says.
+rm -rf build/suspend-root2 && cp -r build/root build/suspend-root2
+printf 'lid suspend\nbutton suspend\nbattery 1\nmains never\n' > build/suspend-root2/arcane/system/power.txt
+rm -f build/suspend-own.img
+jfs/target/release/mkjfs build/suspend-own.img build/suspend-root2 >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=300 BOOT_DISK=build/suspend-own.img BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/qemu.aml" \
+  boot build/arcane.img suspend-own mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:1 $(wake) mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:0 pause4 \
+  mon:o:/1b:0xb3:0x2a pause85 mon:system_wakeup pause5 mon:system_powerdown pause6 mon:system_wakeup pause5 $(keys "where")
+serial_has suspend-own "power: lid closed"
+serial_has suspend-own "power: the button"
+serial_has suspend-own "jsh> where"
+n=$(grep -c "^suspend: awake after" build/suspend-own.serial)
+if [ "$n" = 3 ]; then echo "PASS [suspend-own] slept three times"; else echo "FAIL [suspend-own] slept $n times, expected 3"; ok=0; fi
+if grep -q "jinxed panic" build/suspend*.serial; then echo "FAIL [suspend] unexpected panic"; ok=0; fi
+rm -f build/suspend*.img
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

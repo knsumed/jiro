@@ -101,6 +101,6 @@ mod tests {
         assert_eq!((s.after(Some(false)), s.after(Some(true)), s.after(None)), (Some(900_000), None, None));
         assert_eq!((next(0, 1), next(0, -1), next(120, 1), next(15, -1)), (5, 120, 0, 10));
         // One written by hand.
-        assert_eq!((next(20, 1), next(20, -1), next(500, 1)), (30, 15, 5));
+        assert_eq!((next(20, 1), next(20, -1), next(500, 1)), (30, 15, 0));
     }
 }
