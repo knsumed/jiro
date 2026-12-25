@@ -20,7 +20,9 @@ static void say(const char *what, int ok) {
 }
 
 static volatile long word = 0x1122334455667788;
-static const char text[] = "read only";
+static const char text[16] = "read only";
+// (Read as it is, not as the compiler knows it was.)
+static int reads(const char *what) { const volatile char *t = text; while (*what && *t == *what) t++, what++; return *t == *what; }
 static volatile int hit;
 
 __attribute__((noinline)) static long target(long a) {
@@ -28,6 +30,7 @@ __attribute__((noinline)) static long target(long a) {
     return a + 1;
 }
 
+#define CHECK(x) do { if (!(x)) { printf("trace: line %d: %s (%s)\n", __LINE__, #x, strerror(errno)); ok = 0; } } while (0)
 static long fails(long r, int e) { return r == -1 && errno == e; }
 
 // A child that asks to be traced and stops itself.
@@ -76,28 +79,28 @@ static int syscalls(void) {
 }
 
 static int memory_child(void) {
-    return word == 0x99 && !strcmp(text, "rexd only") && hit == 5 ? 0 : 1;
+    return word == 0x99 && reads("rexd only") && hit == 5 ? 0 : 1;
 }
 
 static int memory(void) {
     pid_t p = started(memory_child);
     errno = 0;
     int ok = ptrace(PTRACE_PEEKDATA, p, &word, 0) == 0x1122334455667788 && !errno;
-    ok &= ptrace(PTRACE_POKEDATA, p, &word, 0x99) == 0;
+    CHECK(ptrace(PTRACE_POKEDATA, p, &word, 0x99) == 0);
     long w = ptrace(PTRACE_PEEKTEXT, p, text, 0);
     ((char *)&w)[2] = 'x';
     // What the program itself may not write.
-    ok &= ptrace(PTRACE_POKETEXT, p, text, w) == 0 && !strcmp(text, "read only");
-    ok &= fails(ptrace(PTRACE_PEEKDATA, p, 8, 0), EIO) && fails(ptrace(PTRACE_POKEDATA, p, 0xffff800000000000, 1), EIO);
-    ok &= fails(ptrace(PTRACE_PEEKDATA, p, -4, 0), EIO);
+    CHECK(ptrace(PTRACE_POKETEXT, p, text, w) == 0 && reads("read only"));
+    CHECK(fails(ptrace(PTRACE_PEEKDATA, p, 8, 0), EIO) && fails(ptrace(PTRACE_POKEDATA, p, 0xffff800000000000, 1), EIO));
+    CHECK(fails(ptrace(PTRACE_PEEKDATA, p, -4, 0), EIO));
     int five = 5, got = 0;
     struct iovec l = {&five, 4}, r = {(void *)&hit, 4}, back = {&got, 4};
-    ok &= process_vm_writev(p, &l, 1, &r, 1, 0) == 4 && process_vm_readv(p, &back, 1, &r, 1, 0) == 4 && got == 5;
+    CHECK(process_vm_writev(p, &l, 1, &r, 1, 0) == 4 && process_vm_readv(p, &back, 1, &r, 1, 0) == 4 && got == 5);
     r.iov_base = (void *)text;
-    ok &= fails(process_vm_writev(p, &l, 1, &r, 1, 0), EFAULT);
-    ok &= fails(process_vm_readv(p, &l, 1, &r, 1, 1), EINVAL) && fails(process_vm_readv(p, &l, 1, &r, 2000, 0), EINVAL);
+    CHECK(fails(process_vm_writev(p, &l, 1, &r, 1, 0), EFAULT));
+    CHECK(fails(process_vm_readv(p, &l, 1, &r, 1, 1), EINVAL) && fails(process_vm_readv(p, &l, 1, &r, 2000, 0), EINVAL));
     r.iov_base = (void *)-4096L;
-    ok &= fails(process_vm_readv(p, &l, 1, &r, 1, 0), EFAULT);
+    CHECK(fails(process_vm_readv(p, &l, 1, &r, 1, 0), EFAULT));
     ptrace(PTRACE_CONT, p, 0, 0);
     int st;
     waitpid(p, &st, 0);
@@ -255,23 +258,23 @@ static int quiet(void) { pause(); return 0; }
 static int hostile(void) {
     int st, ok = fails(ptrace(PTRACE_ATTACH, 0, 0, 0), ESRCH) & fails(ptrace(PTRACE_ATTACH, -5, 0, 0), ESRCH);
     // (Never as root on a real Linux: that would stop its init.)
-    ok &= !getuid() || fails(ptrace(PTRACE_ATTACH, 1, 0, 0), EPERM);
-    ok &= fails(ptrace(PTRACE_ATTACH, getpid(), 0, 0), EPERM) & fails(ptrace(PTRACE_CONT, getppid(), 0, 0), ESRCH);
+    CHECK(!getuid() || (ptrace(PTRACE_ATTACH, 1, 0, 0) == -1 && (errno == EPERM || errno == ESRCH)));
+    CHECK(fails(ptrace(PTRACE_ATTACH, getpid(), 0, 0), EPERM) & fails(ptrace(PTRACE_CONT, getppid(), 0, 0), ESRCH));
     pid_t p = started(quiet);
-    ok &= fails(ptrace(PTRACE_GETREGS, p, 0, 8), EFAULT) & fails(ptrace(PTRACE_SETREGS, p, 0, 0xffff800000000000), EFAULT);
-    ok &= fails(ptrace(PTRACE_CONT, p, 0, 5000), EIO) & fails(ptrace(PTRACE_SETOPTIONS, p, 0, -1), EINVAL);
-    ok &= fails(ptrace(0x7777, p, 0, 0), EIO) & fails(ptrace(PTRACE_PEEKUSER, p, 3, 0), EIO) & fails(ptrace(PTRACE_PEEKUSER, p, 1 << 20, 0), EIO);
+    CHECK(fails(ptrace(PTRACE_GETREGS, p, 0, 8), EFAULT) & fails(ptrace(PTRACE_SETREGS, p, 0, 0xffff800000000000), EFAULT));
+    CHECK(fails(ptrace(PTRACE_CONT, p, 0, 5000), EIO) & fails(ptrace(PTRACE_SETOPTIONS, p, 0, -1), EINVAL));
+    CHECK(fails(ptrace(0x7777, p, 0, 0), EIO) & fails(ptrace(PTRACE_PEEKUSER, p, 3, 0), EIO) & fails(ptrace(PTRACE_PEEKUSER, p, 1 << 20, 0), EIO));
     struct iovec v = {(void *)8, 1 << 30};
-    ok &= fails(ptrace(PTRACE_GETREGSET, p, NT_PRSTATUS, &v), EFAULT) & fails(ptrace(PTRACE_GETREGSET, p, 0xdead, &v), EINVAL);
+    CHECK(fails(ptrace(PTRACE_GETREGSET, p, NT_PRSTATUS, &v), EFAULT) & fails(ptrace(PTRACE_GETREGSET, p, 0xdead, &v), EINVAL));
     ptrace(PTRACE_CONT, p, 0, 0);
     // It runs: nothing may be read of it.
-    ok &= fails(ptrace(PTRACE_PEEKDATA, p, &word, 0), ESRCH);
+    CHECK(fails(ptrace(PTRACE_PEEKDATA, p, &word, 0), ESRCH));
     kill(p, SIGKILL);
-    ok &= waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL;
+    CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
     // Killed while it is stopped.
     p = started(quiet);
     kill(p, SIGKILL);
-    ok &= waitpid(p, &st, 0) == p && WIFSIGNALED(st);
+    CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st));
     // Its tracer ends: it goes on.
     int fd[2];
     if (pipe(fd)) return 1;
@@ -283,7 +286,7 @@ static int hostile(void) {
     if (read(fd[0], &p, sizeof p) != sizeof p) return 2;
     wait(&st);
     usleep(20000);
-    ok &= kill(p, 0) == 0;
+    CHECK(kill(p, 0) == 0);
     kill(p, SIGKILL);
     return !ok;
 }

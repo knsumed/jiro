@@ -197,6 +197,9 @@ pub fn release(at: u64) -> bool {
 /// The Linux thread in `slot` ends, `last`: with its process; its memory (page
 /// tables `root`) is still there.
 pub fn ending(slot: usize, root: u64, last: bool, outcome: jinxed::tasks::Outcome) {
+    if last {
+        proc::give_back(slot, root);
+    }
     ptrace::ending(slot, outcome);
     proc::leave_locks(slot, root);
     if last {
@@ -297,8 +300,8 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
         }
         &*at
     };
-    let mut args: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
-    let mut env: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
+    let mut args: [&[u8]; 256] = [b""; 256];
+    let mut env: [&[u8]; 256] = [b""; 256];
     let (mut argc, mut envc) = (1, 0);
     for (what, value) in text.lines().filter_map(|l| l.split_once('\t')) {
         let (list, n) = match what {
@@ -506,14 +509,14 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     let oom = |_| LoadError::OutOfMemory;
     let bottom = stack_top - STACK_SIZE;
     lx.vmas.add(bottom, STACK_SIZE, PROT_READ | PROT_WRITE, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
-    const START: u64 = 16 * PAGE;
-    let mut page = stack_top - START;
+    let start = page_up(jinxed::linux::stack::size(args, env)).filter(|s| *s <= STACK_SIZE / 4).ok_or(LoadError::OutOfMemory)?.max(16 * PAGE);
+    let mut page = stack_top - start;
     while page < stack_top {
         mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
         page += PAGE;
     }
     // SAFETY: just mapped, writable, in the loaded space.
-    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - START) as *mut u8, START as usize) };
+    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - start) as *mut u8, start as usize) };
     let hwcap = core::arch::x86_64::__cpuid(1).edx as u64;
     let uid = abi::UID as u64;
     let aux = [
@@ -538,7 +541,7 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     // The first word is how many arguments there are, the next where the
     // first one is.
     if !args.is_empty() {
-        let at = (rsp + word - (stack_top - START)) as usize;
+        let at = (rsp + word - (stack_top - start)) as usize;
         let mut first = [0u8; 8];
         first[..word as usize].copy_from_slice(&out[at..at + word as usize]);
         let first = u64::from_le_bytes(first);
@@ -886,6 +889,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
         nr::DUP2 => result(files::dup2(lx, a[0] as i64, a[1] as i64, 0, true)),
+        nr::DUP3 if a[0] as i32 == a[1] as i32 || a[2] & !0o2000000 != 0 => -abi::EINVAL,
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),
         nr::FCNTL => result(files::fcntl(lx, root, a[0] as i64, a[1], a[2])),
         // musl gives the number as an int: its top is not Linux's to read.

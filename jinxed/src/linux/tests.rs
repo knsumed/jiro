@@ -560,6 +560,10 @@ fn start_stack_layout() {
     assert_eq!(o32[(w32(esp + 36) - b32) as usize..][..16], random);
     let many: Vec<&[u8]> = (0..=stack::MAX_STRINGS).map(|_| b"x" as &[u8]).collect();
     assert_eq!(stack::build(STACK_TOP, &many, &[], &[], &random, &mut out), None);
+    // `size` is enough for as many as there may be.
+    let aux = [(AT_PAGESZ, 4096); 28];
+    let mut full = vec![0u8; stack::size(&many[1..], &many[1..]) as usize];
+    assert!(stack::build(STACK_TOP, &many[1..], &many[1..], &aux, &random, &mut full).is_some());
 }
 
 const RW: u8 = PROT_READ | PROT_WRITE;

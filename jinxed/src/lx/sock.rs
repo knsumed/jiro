@@ -458,7 +458,9 @@ pub fn bind(lx: &mut Lx, root: u64, cwd: &jinxed::fs::Path, fd: i64, addr: u64, 
         if process::files().info(p).is_ok() {
             return Err(-EADDRINUSE);
         }
-        process::files().info(jfs::parent(p)).map_err(super::files::errno)?;
+        if process::files().info(jfs::parent(p)).map_err(super::files::errno)?.kind != jfs::Kind::Folder {
+            return Err(-ENOTDIR);
+        }
     }
     // A name on disk is put where the program may write.
     if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(|p| super::files::may_change(lx.view, p)) {

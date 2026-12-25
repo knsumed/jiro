@@ -1450,6 +1450,8 @@ pub fn only_path(lx: &mut Lx, n: u64, a: [u64; 6]) -> bool {
         nr::FCNTL if matches!(a[1], 4..=7 | 12..=14 | 36..=38) => &a[..1],
         nr::UTIMENSAT if a[1] == 0 => &a[..1],
         nr::SENDFILE => &a[..2],
+        nr::BIND | nr::LISTEN | nr::CONNECT | nr::ACCEPT | nr::ACCEPT4 | nr::SENDTO | nr::RECVFROM | nr::SENDMSG | nr::RECVMSG | nr::SHUTDOWN => &a[..1],
+        nr::GETSOCKNAME | nr::GETPEERNAME | nr::GETSOCKOPT | nr::SETSOCKOPT => &a[..1],
         nr::COPY_FILE_RANGE | nr::SPLICE => &[a[0], a[2]][..],
         nr::EPOLL_CTL => &a[2..3],
         nr::MMAP if a[3] & 0x20 == 0 => &a[4..5],

@@ -870,6 +870,25 @@ pub fn mapped_writable(id: u8, gen: u16) -> bool {
     })
 }
 
+/// The program `from` had a copy of the memory of `to`: the pages of its own
+/// that it wrote are copied back, where that one still has them.
+pub fn written(from: &Lx, from_root: u64, to: &mut Lx, to_root: u64) {
+    let (f, t) = (PageTables::from_root(from_root), PageTables::from_root(to_root));
+    for v in from.vmas.all() {
+        let mut at = v.start;
+        while let Some(page) = f.next_mapped(&mut Identity, at, v.end) {
+            at = page + PAGE;
+            let frame = f.translate(&mut Identity, page);
+            if v.prot & PROT_WRITE == 0 || v.kind.shared_page(page).is_some() || frame == t.translate(&mut Identity, page) {
+                continue;
+            }
+            if let Some(frame) = frame {
+                other(to, to_root, page, frame_bytes(page_down(frame)), true, false);
+            }
+        }
+    }
+}
+
 /// Puts the page at `page` of one space in another (`fork`): a page of the
 /// program's own is shared until one of them writes it, and only read by
 /// both till then (the caller flushes the TLB).

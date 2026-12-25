@@ -3,7 +3,7 @@
 //! itself and the machine), with their strings above.
 
 /// Most arguments, and most environment lines.
-pub const MAX_STRINGS: usize = 256;
+pub const MAX_STRINGS: usize = 2048;
 
 pub const AT_NULL: u64 = 0;
 pub const AT_PHDR: u64 = 3;
@@ -22,6 +22,12 @@ pub const AT_CLKTCK: u64 = 17;
 pub const AT_SECURE: u64 = 23;
 pub const AT_RANDOM: u64 = 25;
 pub const AT_EXECFN: u64 = 31;
+
+/// Bytes that hold the start stack of a program with these, surely (its
+/// auxiliary vector has fewer than 32 pairs).
+pub fn size(args: &[&[u8]], env: &[&[u8]]) -> u64 {
+    args.iter().chain(env).map(|s| s.len() as u64 + 1 + 8).sum::<u64>() + 1024
+}
 
 /// Writes the start stack into `out`, which stands for the memory
 /// `[top - out.len(), top)`. `aux` gets `AT_RANDOM` (pointing at
@@ -52,9 +58,7 @@ pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], 
     // A word of nothing on top, then the random bytes and the strings.
     at -= 16;
     let random_at = put(&mut at, random, false)?;
-    let mut arg_at = [0u64; MAX_STRINGS];
-    let mut env_at = [0u64; MAX_STRINGS];
-    if args.len() > arg_at.len() || env.len() > env_at.len() {
+    if args.len() > MAX_STRINGS || env.len() > MAX_STRINGS {
         return None;
     }
     // The strings one after another, as Linux lays them out: the
@@ -63,18 +67,14 @@ pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], 
     let total = args.iter().chain(env).try_fold(0u64, |t, s| t.checked_add(s.len() as u64 + 1))?;
     let mut next = at.checked_sub(total).filter(|a| *a >= bottom)?;
     at = next;
-    for (i, s) in args.iter().chain(env).enumerate() {
+    let first = next;
+    for s in args.iter().chain(env) {
         let i_out = (next - bottom) as usize;
         out[i_out..i_out + s.len()].copy_from_slice(s);
         out[i_out + s.len()] = 0;
-        if i < args.len() {
-            arg_at[i] = next;
-        } else {
-            env_at[i - args.len()] = next;
-        }
         next += s.len() as u64 + 1;
     }
-    let execfn = if args.is_empty() { 0 } else { arg_at[0] };
+    let execfn = if args.is_empty() { 0 } else { first };
 
     let words = 1 + args.len() + 1 + env.len() + 1 + 2 * (aux.len() + 3);
     let size = word;
@@ -89,14 +89,14 @@ pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], 
         w += size;
     };
     word(args.len() as u64);
-    for a in &arg_at[..args.len()] {
-        word(*a);
+    next = first;
+    for list in [args, env] {
+        for s in list {
+            word(next);
+            next += s.len() as u64 + 1;
+        }
+        word(0);
     }
-    word(0);
-    for e in &env_at[..env.len()] {
-        word(*e);
-    }
-    word(0);
     for (k, v) in aux {
         word(*k);
         word(*v);

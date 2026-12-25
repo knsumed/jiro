@@ -146,6 +146,9 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0x1001 => -EPERM,
             0x1004 => put(lx, root, a[1], &sched::gs_base().to_le_bytes()),
+            // ARCH_GET_CPUID, ARCH_SET_CPUID: `cpuid` always answers.
+            0x1011 => 1,
+            0x1012 => -abi::ENODEV,
             _ => -EINVAL,
         },
         nr::SYSINFO => {
@@ -263,6 +266,17 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 b[..4].copy_from_slice(&VERSIONS[2].to_le_bytes());
                 return if n == nr::CAPGET && a[1] == 0 { 0 } else { -EINVAL };
             }
+            let pid = i32::from_le_bytes(b[4..].try_into().unwrap());
+            if n == nr::CAPGET {
+                if pid < 0 {
+                    return -EINVAL;
+                }
+                if let Err(e) = super::jobs::process(lx, pid as u64) {
+                    return e;
+                }
+            } else if pid != 0 && pid as u32 != sched::current_id() {
+                return -EPERM;
+            }
             if a[1] == 0 {
                 return if n == nr::CAPGET { 0 } else { -EFAULT };
             }
@@ -296,8 +310,42 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::SYNC => super::files::sync(lx, None).map_or(0, |_| 0),
         // Only an account that may: nobody.
         nr::CLOCK_SETTIME => -EPERM,
+        nr::ADJTIMEX => timex(lx, root, a[0]),
+        nr::CLOCK_ADJTIME if a[0] != 0 => -abi::EOPNOTSUPP,
+        nr::CLOCK_ADJTIME => timex(lx, root, a[1]),
         _ => return None,
     })
+}
+
+/// `adjtimex`: how the clock is kept in step, only to read.
+fn timex(lx: &mut Lx, root: u64, at: u64) -> i64 {
+    const SINGLESHOT: u32 = 0x8000;
+    const READONLY: u32 = 0x2000;
+    const UNSYNC: u32 = 0x40;
+    const TIME_ERROR: i64 = 5;
+    let Some(b) = user(lx, root, at, 208, true) else { return -EFAULT };
+    let modes = u32::from_le_bytes(b[..4].try_into().unwrap());
+    if modes & SINGLESHOT != 0 {
+        // ADJ_OFFSET_SS_READ alone asks for nothing to change.
+        if modes & 1 == 0 {
+            return -EINVAL;
+        }
+        if modes & READONLY == 0 {
+            return -EPERM;
+        }
+    } else if modes != 0 {
+        return -EPERM;
+    }
+    b.fill(0);
+    let ns = real_ns();
+    // maxerror and esterror (as Linux when nothing keeps its clock in step),
+    // constant, precision, tolerance, the time, tick.
+    for (k, v) in [(24, 16_000_000), (32, 16_000_000), (48, 2), (56, 1), (64, 32_768_000), (72, ns / 1_000_000_000), (80, ns % 1_000_000_000 / 1000), (88, 10_000)] {
+        b[k..k + 8].copy_from_slice(&u64::to_le_bytes(v));
+    }
+    b[..4].copy_from_slice(&modes.to_le_bytes());
+    b[40..44].copy_from_slice(&UNSYNC.to_le_bytes());
+    TIME_ERROR
 }
 
 /// Random bytes at `buf`, in pieces: they take long to make, and the others

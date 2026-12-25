@@ -241,6 +241,8 @@ pub mod nr {
     pub const SENDMMSG: u64 = 307;
     pub const RECVMMSG: u64 = 299;
     pub const EXECVEAT: u64 = 322;
+    pub const ADJTIMEX: u64 = 159;
+    pub const CLOCK_ADJTIME: u64 = 305;
     pub const FCHMODAT2: u64 = 452;
     pub const TIMER_CREATE: u64 = 222;
     pub const TIMER_SETTIME: u64 = 223;

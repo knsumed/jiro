@@ -304,6 +304,7 @@ const SYSCTL: &[Entry] = &[
             ("shmall", What::Number(ipc::SHM_BYTES / PAGE * ipc::MAX as u64)),
             ("shmmax", What::Number(ipc::SHM_BYTES)),
             ("shmmni", What::Number(ipc::MAX as u64)),
+            ("tainted", What::Number(0)),
             ("threads-max", What::Number(MAX_TASKS as u64)),
             ("version", What::Text(abi::VERSION_NAME_LINE)),
         ]),

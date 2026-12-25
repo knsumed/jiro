@@ -27,7 +27,12 @@ use crate::sched::{self, SpawnError};
 /// the others.
 const APART_TASKS: usize = 160;
 const CLONE_VM: u64 = 0x100;
+const CLONE_FS: u64 = 0x200;
+const CLONE_SIGHAND: u64 = 0x800;
 const CLONE_PIDFD: u64 = 0x1000;
+const CLONE_VFORK: u64 = 0x4000;
+const CLONE_PARENT: u64 = 0x8000;
+const CLONE_NEWNS: u64 = 0x2_0000;
 const CLONE_THREAD: u64 = 0x1_0000;
 const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
@@ -381,6 +386,9 @@ fn crowded(lx: &Lx) -> bool {
 /// `clone`; with CLONE_PIDFD, a file for the new process goes to `pidfd`.
 pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> Result<i64, i64> {
     let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
+    if flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0 || flags & CLONE_THREAD != 0 && flags & CLONE_SIGHAND == 0 || flags & (CLONE_FS | CLONE_NEWNS) == CLONE_FS | CLONE_NEWNS {
+        return Err(-EINVAL);
+    }
     if flags & CLONE_NEW != 0 {
         return Err(-EPERM);
     }
@@ -413,6 +421,9 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
         if flags & CLONE_PIDFD != 0 {
             let n = lx.fds.open(Fd::Pid { id: id as u32, nonblock: false }, true).ok_or(-EMFILE)?;
             put_u32(lx, s.root, pidfd, n as u32)?;
+        }
+        if flags & CLONE_VFORK != 0 {
+            lend(id as u32, flags & CLONE_VM != 0 && lx.users == 1);
         }
         return Ok(id);
     }
@@ -457,6 +468,45 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
     Ok(id as i64)
 }
 
+/// By slot: who waits (`vfork`) till the program there becomes another one or
+/// ends, and whether it then gets back the memory it lent.
+static mut LENT: [(u32, bool); MAX_TASKS] = [(0, false); MAX_TASKS];
+
+fn lent() -> &'static mut [(u32, bool); MAX_TASKS] {
+    // SAFETY: jinxed runs one task at a time.
+    unsafe { &mut *addr_of_mut!(LENT) }
+}
+
+/// The running thread waits for its new child as `vfork` does. The child has
+/// a copy of its memory: what it writes there comes back (`give_back`), as
+/// `posix_spawn` counts on to say why a program did not start.
+/// shortcut: not to a program with more threads, which wrote meanwhile;
+/// share the page tables if one must see it.
+fn lend(child: u32, shared: bool) {
+    let me = sched::current_slot();
+    // Its tracer hears of the child only once this call ends.
+    if super::ptrace::traced(me) {
+        return;
+    }
+    let Some(slot) = sched::slot_of(child) else { return };
+    let id = sched::current_id();
+    lent()[slot] = (id, shared);
+    while lent()[slot].0 == id && !super::signal::killed(me) {
+        sched::block(None);
+    }
+}
+
+/// The program in `slot` (memory still there, at `root`) ends or becomes
+/// another one: who waits for that goes on, with what it wrote.
+pub fn give_back(slot: usize, root: u64) {
+    let (parent, shared) = core::mem::take(&mut lent()[slot]);
+    let Some(to) = sched::slot_of(parent).filter(|_| parent != 0) else { return };
+    if let Some(space) = sched::space_of(to).filter(|_| shared) {
+        mem::written(super::signal::lx_at(sched::linux_of(slot)), root, super::signal::lx_at(space.linux), space.root);
+    }
+    sched::wake_slot(to);
+}
+
 /// `clone3(args, size)`, as glibc starts threads: `clone` with the
 /// arguments in a `struct clone_args` (the stack given by its base and
 /// size). Nothing past `tls` is taken (no set_tid or cgroup).
@@ -485,7 +535,14 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     if crowded(lx) {
         return Err(-EAGAIN);
     }
-    let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
+    let mut leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
+    if flags & CLONE_PARENT != 0 {
+        // Its brother then. (Only among Linux programs: others wait for none.)
+        leader = sched::parent_slot(leader);
+        if sched::linux_of(leader) == 0 {
+            return Err(-EINVAL);
+        }
+    }
     let at = super::new_lx(&lx.exe, &lx.cwd).ok_or(-EAGAIN)?;
     // SAFETY: a fresh `Lx` of the pool; `lx` is another one.
     let child = unsafe { &mut *(at as *mut Lx) };
@@ -516,7 +573,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
             child.leader = id;
             clear_tid()[slot] = ctid;
             super::signal::started(slot, sched::current_slot(), false);
-            super::jobs::started(slot, leader);
+            super::jobs::started(slot, sched::slot_of(lx.leader).unwrap_or(leader));
             super::ptrace::born(slot, false, flags);
             Ok(id as i64)
         }
@@ -552,18 +609,42 @@ fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Resul
     done
 }
 
-/// Most bytes of arguments and environment `execve` takes.
-const ARGS_MAX: usize = 32 << 10;
 const ARGC_MAX: usize = jinxed::linux::stack::MAX_STRINGS;
 
-/// Arguments of `execve` while the old program goes. jinxed runs one call
-/// at a time and none of this waits, so one buffer is enough.
-static mut ARGS: [u8; ARGS_MAX] = [0; ARGS_MAX];
+/// What a program kept apart starts with (`keep`). jinxed runs one call at a
+/// time and none of this waits, so one buffer is enough.
+static mut ARGS: [u8; 32 << 10] = [0; 32 << 10];
+
+/// Arguments of `execve` while the old program goes, in frames of their own.
+struct Room<'a> {
+    argv: [(usize, usize); ARGC_MAX],
+    envp: [(usize, usize); ARGC_MAX],
+    args: [&'a [u8]; ARGC_MAX],
+    env: [&'a [u8]; ARGC_MAX],
+    /// The arguments and the environment.
+    text: [u8; 256 << 10],
+}
+
+struct Taken(u64);
+
+impl Taken {
+    const FRAMES: u64 = (size_of::<Room<'static>>() as u64).div_ceil(PAGE);
+
+    fn new() -> Option<Taken> {
+        process::frames().alloc_big(Self::FRAMES).map(Taken)
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        process::frames().free_contiguous(self.0, Self::FRAMES);
+    }
+}
 static mut HEAD: [u8; 1024] = [0; 1024];
 
 /// Copies the strings of the list at `list` (ends with a null pointer)
 /// into `buf` from `used`; returns where each is.
-fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, out: &mut [(usize, usize); ARGC_MAX]) -> Result<usize, i64> {
+fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, out: &mut [(usize, usize)]) -> Result<usize, i64> {
     if list == 0 {
         return Ok(0);
     }
@@ -577,7 +658,7 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
         if p == 0 {
             return Ok(i);
         }
-        let s = cstr(lx, root, p, (ARGS_MAX - *used) as u64).map_err(|_| -E2BIG)?;
+        let s = cstr(lx, root, p, (buf.len() - *used) as u64).map_err(|_| -E2BIG)?;
         if *used + s.len() > buf.len() {
             return Err(-E2BIG);
         }
@@ -589,7 +670,7 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
 }
 
 /// `text`, kept where a new program can be filled from it: the next call
-/// of this or of `execve` writes over it.
+/// of this writes over it.
 pub fn keep(text: &str) -> Option<&'static str> {
     // SAFETY: see ARGS.
     let buf = unsafe { (*addr_of_mut!(ARGS)).get_mut(..text.len()) }?;
@@ -704,23 +785,35 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6])
     let mut script = Script::NONE;
     let (path, img) = program(lx.view, &from, p, &mut script)?;
     let ps = path.as_str();
-    // SAFETY: see ARGS.
-    let buf = unsafe { &mut *addr_of_mut!(ARGS) };
+    let taken = Taken::new().ok_or(-ENOMEM)?;
+    // SAFETY: frames of its own till `taken` goes, at the end of this; every
+    // value of its fields but the slices is one, and those are written here
+    // before they are used.
+    let room = unsafe {
+        let room = process::frame_ptr(taken.0) as *mut Room;
+        addr_of_mut!((*room).argv).write_bytes(0, 1);
+        addr_of_mut!((*room).envp).write_bytes(0, 1);
+        addr_of_mut!((*room).text).write_bytes(0, 1);
+        for i in 0..ARGC_MAX {
+            addr_of_mut!((*room).args[i]).write(b"");
+            addr_of_mut!((*room).env[i]).write(b"");
+        }
+        &mut *room
+    };
     let mut used = 0;
-    let mut argv = [(0, 0); ARGC_MAX];
-    let mut envp = [(0, 0); ARGC_MAX];
-    let argc = strings(lx, root, a[1], buf, &mut used, &mut argv)?;
-    let envc = strings(lx, root, a[2], buf, &mut used, &mut envp)?;
-    let buf: &[u8] = buf;
-    let mut args: [&[u8]; ARGC_MAX] = [b""; ARGC_MAX];
-    let mut env: [&[u8]; ARGC_MAX] = [b""; ARGC_MAX];
-    for i in 0..argc {
-        args[i] = &buf[argv[i].0..argv[i].0 + argv[i].1];
+    let mut argc = strings(lx, root, a[1], &mut room.text, &mut used, &mut room.argv)?;
+    let envc = strings(lx, root, a[2], &mut room.text, &mut used, &mut room.envp)?;
+    if argc == 0 {
+        // As Linux: an empty name, for the many that count on one.
+        argc = 1;
     }
-    for i in 0..envc {
-        env[i] = &buf[envp[i].0..envp[i].0 + envp[i].1];
+    let (args, env, buf) = (&mut room.args, &mut room.env, &room.text);
+    for (list, spans) in [(&mut args[..argc], &room.argv), (&mut env[..envc], &room.envp)] {
+        for (s, &(at, len)) in list.iter_mut().zip(spans) {
+            *s = &buf[at..at + len];
+        }
     }
-    let argc = script.args(p, &mut args, argc)?;
+    let argc = script.args(p, args, argc)?;
     let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc], lx.view).map_err(|e| match e {
         LoadError::OutOfMemory => -ENOMEM,
         LoadError::ReadError => -ENOEXEC,
@@ -731,6 +824,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6])
     // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
     unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
     super::locks::exec(lx);
+    give_back(sched::current_slot(), root);
     nlx.fds.close_on_exec();
     super::signal::exec(lx, nlx);
     super::io::collect();

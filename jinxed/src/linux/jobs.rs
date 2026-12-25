@@ -58,7 +58,7 @@ impl Job {
     pub const fn new(id: u32, group: u32) -> Job {
         let mut limits = [[INFINITY; 2]; LIMITS];
         limits[RLIMIT_DATA] = [MAX_PAGES * PAGE; 2];
-        limits[3] = [STACK_SIZE; 2];
+        limits[3] = [STACK_SIZE, INFINITY];
         limits[4] = [0; 2]; // no core files
         limits[RLIMIT_NOFILE] = [MAX_FDS as u64; 2];
         limits[RLIMIT_AS] = [MAX_PAGES * PAGE; 2];

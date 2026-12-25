@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,6 +56,11 @@ int main(int argc, char **argv) {
     setenv("LTP_COLORIZE_OUTPUT", "0", 1);
     /* What tests leave behind comes here, to be ended. */
     prctl(PR_SET_CHILD_SUBREAPER, 1);
+    signal(SIGUSR1, SIG_IGN); /* their sign of life, for a parent that ended */
+    chdir("/ltp/bin");        /* where tests look for the programs they start */
+    struct utsname u;
+    uname(&u);
+    int arcane = strstr(u.release, "arcane") != NULL;
     while (fgets(line, sizeof line, list)) {
         if (++n < from || n > to)
             continue;
@@ -76,6 +82,7 @@ int main(int argc, char **argv) {
             for (int i = 3; i < 100; i++)
                 close(i);
             setpgid(0, 0);
+            signal(SIGUSR1, SIG_DFL);
             execvp(args[1], args + 1);
             _exit(2);
         }
@@ -83,11 +90,14 @@ int main(int argc, char **argv) {
         while (!(done = waitpid(p, &st, WNOHANG) == p) && now() - start < limit)
             usleep(20000);
         kill(-p, SIGKILL);
+        /* All but this one: on arcane no program but those it started. */
+        if (arcane)
+            kill(-1, SIGKILL);
         if (!done) {
             kill(p, SIGKILL);
             waitpid(p, &st, 0);
         }
-        while (waitpid(-1, NULL, WNOHANG) > 0)
+        while (waitpid(-1, NULL, arcane ? 0 : WNOHANG) > 0)
             ;
         int e = WEXITSTATUS(st);
         int r = !done ? 4 : WIFSIGNALED(st) ? 5 : e & 2 ? 3 : e & 5 ? 2 : e & 32 ? 1 : e ? 2 : 0;

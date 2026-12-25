@@ -734,6 +734,9 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
     let until = deadline(get(id, gen)?.rcv_ms);
     loop {
         let s = get(id, gen)?;
+        if !s.tcp {
+            return Err(-EOPNOTSUPP);
+        }
         let State::Listening(door) = s.state else { return Err(-EINVAL) };
         if s.nback > 0 {
             let (n, ng) = s.backlog[0];
@@ -1562,7 +1565,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
             if s.len > 0 || eof || s.shut_rd {
                 e |= POLLIN;
             }
-            if eof {
+            if eof || s.shut_rd {
                 e |= POLLRDHUP;
             }
             match other(s) {
@@ -1579,7 +1582,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
             if i.unread > 0 || i.peer_done || s.shut_rd {
                 e |= POLLIN;
             }
-            if i.peer_done {
+            if i.peer_done || s.shut_rd {
                 e |= POLLRDHUP;
             }
             if i.room > 0 && !s.shut_wr {
