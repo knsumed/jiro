@@ -607,10 +607,18 @@ impl Xhci {
     }
 }
 
-/// Before a sleep: the adapter may have to start from nothing after it,
-/// however short ago it did.
-pub(super) fn slept() {
+/// Before a sleep: the adapter is to start from nothing after it, however
+/// short ago it did; one that keeps its power would still run its program.
+pub(super) fn sleeps(x: &mut Xhci) {
     unsafe { *addr_of_mut!(AGAIN) = 0 };
+    let Some(mut w) = x.wifi.take() else { return };
+    if w.stage == Stage::Run {
+        x.again(&mut w, sched::now_ms());
+        // It goes without an answer.
+        x.wait(20, None, |_| false);
+    }
+    unsafe { *addr_of_mut!(AGAIN) = 0 };
+    x.wifi = Some(w);
 }
 
 /// The adapter and its station, for what the user asks.

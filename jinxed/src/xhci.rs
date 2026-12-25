@@ -184,8 +184,8 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
 /// Before a sleep: lets go of all that is plugged in, and stops the
 /// controllers. `init` starts them again.
 pub fn stop(frames: &mut FrameAllocator) {
-    wifi::slept();
     for x in all() {
+        wifi::sleeps(x);
         for n in 1..=x.ports {
             while let Some(slot) = x.state.slots.on_root(n) {
                 x.drop_slot(frames, slot);
