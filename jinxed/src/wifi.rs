@@ -6,7 +6,7 @@
 
 use crate::sha256::hmac;
 
-//pub mod ath9k;
+pub mod ath9k;
 pub mod ccmp;
 pub mod frame;
 pub mod keys;
