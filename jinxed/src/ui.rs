@@ -40,6 +40,7 @@ use crate::compositor::{self, Pointer};
 use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
+pub mod carry;
 mod control;
 pub mod idle;
 pub mod notes;
@@ -808,6 +809,7 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
     });
     notes::draw(back, assets, &ui.desktop);
     control::draw(back, assets, &ui.desktop);
+    carry::draw(back, assets, &ui.desktop);
 }
 
 fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
@@ -933,6 +935,8 @@ fn act(ui: &mut Ui, action: Action) {
             };
             compositor::pointer(id, what, x, y);
         }
+        Action::Over(at) => carry::over(ui, at),
+        Action::Drop(at, item) => carry::drop_at(ui, at, item),
         Action::Wheel { id, dz } if is_wl(ui, id) => compositor::pointer(id, Pointer::Wheel(dz, false), 0, 0),
         Action::Close(id) if is_wl(ui, id) => compositor::close(id),
         Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } => {
@@ -1453,6 +1457,7 @@ pub fn shortcut(k: Key) -> bool {
         }
     }
     match (k, &mut ui) {
+        (Key::Escape, Some(ui)) if ui.desktop.carries() => carry::end(ui),
         (Key::PrintScreen, Some(_)) => drop(shot::take()),
         (Key::AltTab(n), Some(ui)) if !ui.text => {
             ui.desktop.next_window(n as usize);
@@ -1500,6 +1505,7 @@ fn lock(ui: &mut Ui) {
     if core::mem::replace(&mut ui.text, false) {
         login.toggle_session();
     }
+    carry::end(ui);
     ui.gate = Some(Gate::Login(login, Some(account)));
     // Not known yet after a start in text mode.
     ui.desktop.can_lock = true;

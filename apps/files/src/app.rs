@@ -1,11 +1,12 @@
 //! What the window does: the open folder, the keys, the clicks, the
 //! questions.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use lang::{t, text};
 
-use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
+use jui::{key, look, ui, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
 
 use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
@@ -32,6 +33,8 @@ pub const LARGE: i32 = 96;
 pub const CELL: (i32, i32) = (112, 118);
 pub const PREVIEW_COLS: usize = 26;
 const PREVIEW_ROWS: usize = 9;
+/// A move this far with the button down drags what it went down on.
+const DRAG_FROM: i32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -114,6 +117,11 @@ pub struct Files<O: Os> {
     /// What just happened; true if it went wrong.
     pub message: (String, bool),
     typed: (String, u64),
+    /// Where the button went down on the chosen thing: it is dragged once the
+    /// pointer goes far enough from there.
+    held: Option<(i32, i32)>,
+    /// The place under what is dragged, that takes it.
+    under: Option<Rect>,
     read_at: u64,
     /// The glass look's.
     pub icons: Icons,
@@ -166,6 +174,8 @@ impl<O: Os> Files<O> {
             cut: None,
             message: (String::new(), false),
             typed: (String::new(), 0),
+            held: None,
+            under: None,
             read_at: 0,
             icons: Icons::load(),
         };
@@ -533,6 +543,61 @@ impl<O: Os> Files<O> {
         }
     }
 
+    /// A text goes by its first bytes if its name says nothing.
+    fn kind_of(&mut self, e: &Entry, path: &str) -> Kind {
+        match e.kind() {
+            Kind::Other if self.os.read_at(path, 0, PREVIEW).is_some_and(|b| kinds::is_text(&b)) => Kind::Text,
+            k => k,
+        }
+    }
+
+    /// For `jrt::sys::drag`: the dock's names of the programs that open the
+    /// chosen thing, and what each is given.
+    fn openers(&mut self, path: &str) -> String {
+        let Some(e) = self.chosen().cloned() else { return String::new() };
+        let kind = self.kind_of(&e, path);
+        let own: &[&str] = match kind {
+            Kind::Folder => &["files", "music"],
+            Kind::Page => &["browser", "edit"],
+            Kind::Picture => &["paint"],
+            Kind::Sound => &["music"],
+            Kind::Text => &["edit"],
+            Kind::Program | Kind::Other => &[],
+        };
+        let mut all = String::new();
+        for name in own {
+            let given = if *name == "browser" { kinds::argument(kind, path) } else { String::from(path) };
+            all += &format!("{name}\t{given}\n");
+        }
+        for app in self.with() {
+            all += &format!("{0}\topen {0} {path}\n", app.entry);
+        }
+        all
+    }
+
+    /// The pointer is at `x, y` with the button down.
+    fn drag(&mut self, x: i32, y: i32) {
+        let Some((fx, fy)) = self.held.filter(|h| (x - h.0).abs().max((y - h.1).abs()) > DRAG_FROM) else { return };
+        self.held = None;
+        // Not what is chosen by a click beside it.
+        let Some((path, e)) = self.path().zip(self.chosen().cloned()).filter(|_| self.list_area().contains(fx, fy)) else { return };
+        let openers = self.openers(&path);
+        let mut px = alloc::vec![ui::CLEAR; (ICON * ICON) as usize];
+        draw::symbol(self, &mut Canvas::new(&mut px, ICON, ICON), &e, Rect::new(0, 0, ICON, ICON), look::TEXT);
+        self.os.drag(&path, &openers, &px);
+    }
+
+    /// The folder that something let go of at `x, y` goes to, and what shows it.
+    fn target(&self, x: i32, y: i32) -> Option<(Rect, String)> {
+        let area = self.list_area();
+        if area.contains(x, y) {
+            let cell = self.list.rows(self.entries.len(), area).find(|(i, r)| r.contains(x, y) && self.entries[*i].folder);
+            return Some(cell.map_or((area, self.folder.clone()), |(i, r)| (r.intersect(area), join(&self.folder, &self.entries[i].name))));
+        }
+        let mut places = (0..self.places.len()).map(|i| (self.place_row(i), self.places[i].1.clone())).filter(|p| !p.1.is_empty());
+        places.find(|(r, _)| r.contains(x, y)).or_else(|| self.crumbs().into_iter().find(|c| c.0.contains(x, y)).map(|(r, _, path)| (r, path)))
+    }
+
     fn open(&mut self, path: String) {
         let name = String::from(split(&path).1);
         let mut kind = self.entries[self.list.at].kind();
@@ -550,9 +615,7 @@ impl<O: Os> Files<O> {
         if let Some(app) = self.with().first().filter(|_| kind == Kind::Other) {
             return self.open_with(&path, app);
         }
-        if kind == Kind::Other && self.os.read_at(&path, 0, PREVIEW).is_some_and(|b| kinds::is_text(&b)) {
-            kind = Kind::Text;
-        }
+        kind = self.kind_of(&self.entries[self.list.at].clone(), &path);
         let Some(opener) = kind.opener() else {
             return self.fail(text!("arcane has nothing that opens {} yet", name));
         };
@@ -583,19 +646,24 @@ impl<O: Os> Files<O> {
         if !from.starts_with('/') || from[1..].split('/').any(|n| ["", ".", ".."].contains(&n)) {
             return self.fail(String::from(t!("no file to paste: copy one first")));
         }
-        let name = String::from(split(from).1);
         let move_it = self.cut.as_deref() == Some(from);
-        if move_it && split(from).0 == self.folder {
+        self.bring(from, &self.folder.clone(), move_it);
+    }
+
+    /// `from` is copied or moved to the folder `to`.
+    fn bring(&mut self, from: &str, to: &str, move_it: bool) {
+        let name = String::from(split(from).1);
+        if move_it && split(from).0 == to {
             return self.fail(text!("{} is already here", name));
         }
-        if move_it && same_disk(from, &self.folder) {
-            let taken: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+        if move_it && same_disk(from, to) {
+            let taken = self.os.list(to).unwrap_or_default();
             let new = free_name(&name, &taken);
-            let done = self.os.rename(from, &join(&self.folder, &new));
+            let done = self.os.rename(from, &join(to, &new));
             self.cut = None;
             return self.changed(done, &new, text!("moved {}", name));
         }
-        match Job::copy(&mut self.os, from, &self.folder, move_it) {
+        match Job::copy(&mut self.os, from, to, move_it) {
             Ok(job) => {
                 self.cut = None;
                 self.job = Some(job);
@@ -745,8 +813,10 @@ impl<O: Os> Files<O> {
             self.go(&path, true);
         } else if self.list_area().contains(x, y) {
             let now = self.os.time_ms();
-            if let Some((_, true)) = self.list.click(x, y, now, self.entries.len(), self.list_area()) {
-                self.act(Act::Open);
+            match self.list.click(x, y, now, self.entries.len(), self.list_area()) {
+                Some((_, true)) => self.act(Act::Open),
+                Some(_) => self.held = Some((x, y)),
+                None => {}
             }
         }
     }
@@ -815,8 +885,29 @@ impl<O: Os> jui::App for Files<O> {
             Event::Key(k) if self.ask.is_some() => self.ask_key(k),
             Event::Key(k) => self.key(k),
             Event::Click { x, y } => self.click(x, y),
+            Event::Drag { x, y } if self.held.is_some() => self.drag(x, y),
+            Event::Release { .. } => {
+                self.held = None;
+                return Next::Same;
+            }
+            Event::Over { x, y } => {
+                let under = self.target(x, y).map(|t| t.0);
+                if core::mem::replace(&mut self.under, under) == under {
+                    return Next::Same;
+                }
+            }
             Event::Wheel(n) => self.list.wheel(n, self.entries.len(), self.list_area()),
             _ => return Next::Same,
+        }
+        Next::Redraw
+    }
+
+    /// Moved on the same disk, copied to another, as the parts of one are.
+    fn dropped(&mut self, path: String, x: i32, y: i32) -> Next {
+        self.under = None;
+        if let Some((_, to)) = self.target(x, y).filter(|(_, to)| self.job.is_none() && *to != path && split(&path).0 != to) {
+            self.ask = None;
+            self.bring(&path, &to, same_disk(&path, &to));
         }
         Next::Redraw
     }
@@ -856,6 +947,10 @@ impl<O: Os> jui::App for Files<O> {
         self.read_sizes();
         self.read_details();
         draw::draw(self, c);
+        if let Some(r) = self.under {
+            c.frame(r, self.accent);
+            c.frame(Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), self.accent);
+        }
     }
 }
 
@@ -863,7 +958,6 @@ impl<O: Os> jui::App for Files<O> {
 mod tests {
     use super::*;
     use crate::fake::Fake;
-    use alloc::format;
     use jui::App;
 
     const W: i32 = 960;
@@ -1130,6 +1224,43 @@ mod tests {
         f.os.clip = "hello".into();
         keys(&mut f, &[key::ctrl('v')]);
         assert!(f.message.1 && f.job.is_none());
+    }
+
+    #[test]
+    fn dragged_out_and_dropped_in() {
+        let mut f = files();
+        f.resize(W, H);
+        let place = |f: &Files<Fake>, name: &str| {
+            let (area, i) = (f.list_area(), f.entries.iter().position(|e| e.name == name).unwrap());
+            let r = f.list.rows(f.entries.len(), area).nth(i).unwrap().1;
+            (r.x + 20, r.y + 5)
+        };
+        let (x, y) = place(&f, "b.txt");
+        f.event(Event::Drag { x: x + 9, y });
+        f.event(Event::Click { x, y });
+        f.event(Event::Drag { x: x + 3, y });
+        assert!(f.os.dragged.is_empty(), "not yet");
+        f.event(Event::Drag { x: x + 9, y });
+        f.event(Event::Drag { x: x + 19, y });
+        let want = (String::from("/arcane/home/b.txt"), String::from("edit\t/arcane/home/b.txt\n"));
+        assert_eq!(f.os.dragged, [want], "once");
+        // Over a folder's row, that row; else the folder that is open.
+        let (x, y) = place(&f, "Zoo");
+        f.event(Event::Over { x, y });
+        assert_eq!(f.target(x, y).unwrap().1, "/arcane/home/Zoo");
+        assert!(f.under.is_some_and(|r| r.contains(x, y) && r.h < 40));
+        f.event(Event::Over { x: -1, y: -1 });
+        assert!(f.under.is_none());
+        f.dropped("/arcane/home/b.txt".into(), x, y);
+        assert!(f.os.has("/arcane/home/Zoo/b.txt") && !f.os.has("/arcane/home/b.txt"), "moved");
+        // Back where it is, or into itself: nothing.
+        f.dropped("/arcane/home/README".into(), x, f.list_area().bottom() - 3);
+        f.dropped("/arcane/home/Zoo".into(), x, y);
+        assert!(f.os.has("/arcane/home/README") && f.os.has("/arcane/home/Zoo") && f.job.is_none());
+        // From a stick, a copy.
+        f.dropped("/arcane/usb/usb0/bad.jx".into(), x, y);
+        work(&mut f);
+        assert!(f.os.has("/arcane/home/Zoo/bad.jx") && f.os.has("/arcane/usb/usb0/bad.jx"));
     }
 
     #[test]

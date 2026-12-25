@@ -120,7 +120,7 @@ pub fn app_name(item: Item) -> Option<&'static str> {
 
 /// An app's name in the file: the menu's, but tabi is "browser", as it
 /// was before tabi came (files already written keep working).
-fn file_name(item: Item) -> &'static str {
+pub fn file_name(item: Item) -> &'static str {
     match item {
         Item::Browser => "browser",
         Item::Listed(l) => launchers::id(l).unwrap_or(""),

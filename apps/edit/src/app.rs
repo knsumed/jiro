@@ -390,9 +390,8 @@ impl<O: Os> Edit<O> {
                 self.ask = Some(ask);
                 self.show_cursor();
             }
-            Ask::Open if self.changed() => self.ask = Some(Ask::Drop(typed)),
+            Ask::Open => self.open_asking(typed),
             Ask::Drop(p) => self.open(&p),
-            Ask::Open => self.open(&typed),
             Ask::SaveAs => {
                 let path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
                 if path.ends_with('/') || self.os.is_folder(&path) {
@@ -406,6 +405,15 @@ impl<O: Os> Edit<O> {
             }
             Ask::Replace(p) => self.save_as(p),
             Ask::Kept(p) => self.take_back(p),
+        }
+    }
+
+    /// Not before a yes if something here is not saved.
+    fn open_asking(&mut self, path: String) {
+        if self.changed() {
+            self.ask = Some(Ask::Drop(path));
+        } else {
+            self.open(&path);
         }
     }
 
@@ -624,6 +632,11 @@ impl<O: Os> jui::App for Edit<O> {
             Event::Close => self.keep(),
             _ => return Next::Same,
         }
+        Next::Redraw
+    }
+
+    fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
+        self.open_asking(path);
         Next::Redraw
     }
 
@@ -980,6 +993,12 @@ mod tests {
         e.keys("\n");
         e.press(Act::Yes);
         assert_eq!((e.text.text.as_str(), e.path.as_str()), ("b", "/arcane/home/b"));
+        // Dropped on the window: the same.
+        e.dropped(NOTES.into(), 0, 0);
+        assert_eq!(e.text.text, "a");
+        e.keys("x");
+        e.dropped("/arcane/home/b".into(), 0, 0);
+        assert_eq!(e.text.text, "xa", "asks first");
     }
 
     #[test]

@@ -93,6 +93,11 @@ pub trait App {
     /// app ends, whatever it says: the moment to save.
     fn event(&mut self, e: Event) -> Next;
 
+    /// The user let go of the file or folder `path` at `x, y`.
+    fn dropped(&mut self, _path: String, _x: i32, _y: i32) -> Next {
+        Next::Same
+    }
+
     /// Called about every 10 ms, for the clock or for long work in pieces:
     /// after `Redraw` it is called again at once.
     fn tick(&mut self) -> Next {
@@ -153,7 +158,11 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
                 }
                 _ => {}
             }
-            match app.event(e) {
+            let after = match e {
+                Event::Drop { x, y } => jrt::sys::dropped().map_or(Next::Same, |path| app.dropped(path, x, y)),
+                _ => app.event(e),
+            };
+            match after {
                 Next::Same => {}
                 Next::Quit => return 0,
                 Next::Redraw => next = Next::Redraw,

@@ -54,6 +54,11 @@ pub enum Event {
     /// A key of players, for the program that played last (`sound`),
     /// whichever window has the keys.
     Media(Media),
+    /// Something the user drags is at x, y in the window: what, no one knows
+    /// yet. -1, -1: it is there no more.
+    Over { x: i32, y: i32 },
+    /// It was let go of there: `sys::dropped` tells its path.
+    Drop { x: i32, y: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +104,8 @@ pub fn decode(e: u64) -> Event {
             4 => Event::Media(Media::Stop),
             _ => Event::None,
         },
+        10 => Event::Over { x, y },
+        11 => Event::Drop { x, y },
         _ => Event::None,
     }
 }

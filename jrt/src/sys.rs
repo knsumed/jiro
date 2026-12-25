@@ -60,6 +60,8 @@ pub const DATE: u64 = 58;
 pub const PLAY: u64 = 59;
 pub const MACHINE: u64 = 60;
 pub const STOP: u64 = 61;
+pub const DRAG: u64 = 70;
+pub const DROPPED: u64 = 71;
 
 /// jinxed's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -322,6 +324,24 @@ pub fn clip_get() -> Option<alloc::string::String> {
         return None;
     }
     core::str::from_utf8(&buf.bytes_mut()[..n as usize]).ok().map(alloc::string::String::from)
+}
+
+/// The user drags the file or folder `path` out of the program's window: only
+/// while the button is down in it. `openers` has a line for each program of
+/// the dock that opens it (its name there, a tab, what it is given), and
+/// `picture` is 64 x 64 pixels as those of a clear window.
+/// Then this window gets no more of the button; `Event::Over` tells of it.
+pub fn drag(path: &str, openers: &str, picture: &[u32]) -> bool {
+    let bytes: Vec<u8> = picture.iter().flat_map(|p| p.to_le_bytes()).collect();
+    let (p, o, b) = (Value::of(path.as_bytes()), Value::of(openers.as_bytes()), Value::of(&bytes));
+    unsafe { call(DRAG, p.addr(), o.addr(), b.addr()) == 0 }
+}
+
+/// What `Event::Drop` told of: its path, once.
+pub fn dropped() -> Option<alloc::string::String> {
+    let mut v = Value::zeroed(4096);
+    let n = unsafe { call(DROPPED, v.addr(), 0, 0) };
+    (n != FAIL).then(|| core::str::from_utf8(&v.bytes_mut()[..n as usize]).ok().map(alloc::string::String::from)).flatten()
 }
 
 /// Starts the program at `path` for the user, on its own: its window comes

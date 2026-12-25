@@ -600,6 +600,11 @@ pub enum Action {
     Release { id: u32, x: i32, y: i32 },
     /// The pointer moved over `id`'s content with no button down.
     Move { id: u32, x: i32, y: i32 },
+    /// What is dragged is over this place of the window's content (`None`:
+    /// over no window that was there when the drag began).
+    Over(Option<(u32, i32, i32)>),
+    /// It was let go of there, or over this launcher.
+    Drop(Option<(u32, i32, i32)>, Option<Item>),
     /// The wheel turned over `id`'s content: clicks, positive down.
     Wheel { id: u32, dz: i32 },
     /// The close button: the owner decides (`remove` takes the window away).
@@ -637,6 +642,9 @@ pub struct Desktop {
     drag: Option<Drag>,
     /// The window whose content the left button went down in.
     held: Option<u32>,
+    /// Something is dragged from a window (`carry`): windows from this id on
+    /// came after it began, and get nothing of it.
+    carried: Option<u32>,
     /// The last click on a title bar: which one, and when.
     title_click: (u32, u64),
     left: bool,
@@ -683,6 +691,7 @@ impl Desktop {
             hover: None,
             drag: None,
             held: None,
+            carried: None,
             title_click: (0, 0),
             left: false,
             right: false,
@@ -1198,13 +1207,39 @@ impl Desktop {
         Some((w, h))
     }
 
+    /// A program wants what the button went down on in its window `id` to be
+    /// dragged. Only while the button is down there.
+    pub fn carry(&mut self, id: u32) -> bool {
+        if self.held != Some(id) || !self.left {
+            return false;
+        }
+        self.held = None;
+        self.carried = Some(self.next_id);
+        true
+    }
+
+    /// Is something dragged from a window?
+    pub fn carries(&self) -> bool {
+        self.carried.is_some()
+    }
+
+    /// The drag ends, with nothing given to anyone.
+    pub fn uncarry(&mut self) {
+        self.carried = None;
+    }
+
+    /// `r` changed over all that is on the desktop: no pane under it did.
+    pub fn damage_over(&mut self, r: Rect) {
+        self.cells = self.cells.union(r.intersect(Rect::new(0, 0, w(), h())));
+    }
+
     /// The screen has another size (`set_size`): what is open closes,
     /// windows that filled it are asked to fill the new one, those too large
     /// for it to be smaller, and all come back in sight.
     pub fn screen_changed(&mut self) -> [Option<Action>; MAX_WINDOWS] {
         self.set_editing(false);
         (self.menu_open, self.popup, self.hover, self.hover_launcher) = (false, None, None, None);
-        (self.drag, self.moving, self.sliding) = (None, None, false);
+        (self.drag, self.carried, self.moving, self.sliding) = (None, None, None, false);
         self.pointer = (self.pointer.0.clamp(0, w() - 1), self.pointer.1.clamp(0, h() - 1));
         let work = self.work();
         let inner = |f: Rect| {
@@ -1346,6 +1381,15 @@ impl Desktop {
         let right_pressed = right && !self.right;
         self.left = left;
         self.right = right;
+        if let Some(newer) = self.carried {
+            let at = self.under().filter(|u| u.0 < newer);
+            if left {
+                return Action::Over(at);
+            }
+            self.carried = None;
+            let slot = self.launcher_at(&self.layout(), x, y).map(|i| self.slots().as_slice()[i]);
+            return Action::Drop(at, slot.and_then(|s| if let Slot::App(item) = s { Some(item) } else { None }));
+        }
         if let Some(d) = self.drag {
             if !left {
                 self.drag = None;

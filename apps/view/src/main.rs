@@ -137,11 +137,13 @@ enum Act {
 
 /// Reads a file (the tests have their own).
 type Read = fn(&str) -> Option<Vec<u8>>;
+type List = fn(&str) -> Option<Vec<String>>;
 
 struct View {
     read: Read,
     /// Milliseconds since some moment.
     now: fn() -> u64,
+    list: List,
     w: i32,
     h: i32,
     accent: u32,
@@ -158,16 +160,16 @@ struct View {
 }
 
 impl View {
-    fn new(read: Read, now: fn() -> u64, path: &str, names: Vec<String>, w: i32, h: i32, accent: u32) -> View {
+    fn new(read: Read, now: fn() -> u64, list: List, path: &str, w: i32, h: i32, accent: u32) -> View {
         let (folder, name) = path.rsplit_once('/').unwrap_or((".", path));
-        let mut names: Vec<String> = names.into_iter().filter(|n| image::is_picture(n)).collect();
+        let mut names: Vec<String> = list(folder).unwrap_or_default().into_iter().filter(|n| image::is_picture(n)).collect();
         // The one asked for, whatever its name ends with.
         if !name.is_empty() && !names.iter().any(|n| n == name) {
             names.push(String::from(name));
         }
         names.sort_by_cached_key(|n| n.to_lowercase());
         let at = names.iter().position(|n| n == name).unwrap_or(0);
-        View { read, now, w, h, accent, folder: String::from(folder), names, at, shown: None, zoom: None, middle: (500, 500), held: None }
+        View { read, now, list, w, h, accent, folder: String::from(folder), names, at, shown: None, zoom: None, middle: (500, 500), held: None }
     }
 
     fn area(&self) -> Rect {
@@ -303,6 +305,11 @@ impl jui::App for View {
         Next::Redraw
     }
 
+    fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
+        *self = View::new(self.read, self.now, self.list, &path, self.w, self.h, self.accent);
+        Next::Redraw
+    }
+
     /// Reads the picture once the window says it is coming, and moves it.
     fn tick(&mut self) -> Next {
         if let Some(Ok(p)) = &mut self.shown {
@@ -363,12 +370,11 @@ fn main(args: &str) -> i64 {
         "" => format!("{PICTURES}/"),
         a => jrt::sys::full_path(a).unwrap_or_default(),
     };
-    let names = jrt::sys::list(path.rsplit_once('/').map_or("", |p| p.0)).unwrap_or_default();
     let read = |p: &str| {
         let mut b = Vec::new();
         jrt::sys::read_file(p, &mut b).then_some(b)
     };
-    jui::run("view", 1000, 680, |w, h, accent| View::new(read, jrt::sys::time_ms, &path, names, w, h, accent))
+    jui::run("view", 1000, 680, |w, h, accent| View::new(read, jrt::sys::time_ms, jrt::sys::list, &path, w, h, accent))
 }
 
 #[cfg(test)]
@@ -450,8 +456,8 @@ mod tests {
     }
 
     fn view(path: &str) -> View {
-        let names = ["small.bmp", "notes.txt", "a.PNG", "big.bmp", "docs/"].map(String::from).to_vec();
-        let mut v = View::new(read, now, path, names, 1000, 680, look::JINX);
+        let list: List = |_| Some(["small.bmp", "notes.txt", "a.PNG", "big.bmp", "docs/"].map(String::from).to_vec());
+        let mut v = View::new(read, now, list, path, 1000, 680, look::JINX);
         v.tick();
         v
     }
@@ -531,7 +537,7 @@ mod tests {
 
     #[test]
     fn nothing_to_show() {
-        let mut v = View::new(read, now, "/p/", Vec::new(), 1000, 680, 0);
+        let mut v = View::new(read, now, |_| None, "/p/", 1000, 680, 0);
         assert_eq!(v.tick(), Next::Same);
         for e in [Event::Key(key::RIGHT), Event::Key('+' as u32), Event::Wheel(1), Event::Drag { x: 1, y: 1 }] {
             v.event(e);

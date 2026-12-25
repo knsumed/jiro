@@ -12,6 +12,8 @@
 //! | 7    | move    | `x << 16 \| y`: the pointer moved, no button down |
 //! | 8    | size    | `w << 16 \| h`: `resize` the window to that       |
 //! | 9    | media   | a player's key: 1 play or hold, 2 next, 3 previous, 4 stop |
+//! | 10   | over    | `x << 16 \| y`: something dragged is there; -1, -1: it left |
+//! | 11   | drop    | `x << 16 \| y`: it was let go of there: `dropped()` tells its path |
 //! | 32   | words   | 0: the language changed (jrt reads the new one)   |
 //!
 //! x and y are in the window's content, 16 bits each; for release they
@@ -32,6 +34,8 @@ pub const RELEASE: u64 = 6;
 pub const MOVE: u64 = 7;
 pub const SIZE: u64 = 8;
 pub const MEDIA: u64 = 9;
+pub const OVER: u64 = 10;
+pub const DROP: u64 = 11;
 pub const WORDS: u64 = 32;
 
 /// The codes keys have for programs: characters as themselves, then
@@ -133,12 +137,12 @@ impl Queue {
         self.push(e);
     }
 
-    /// A pointer move: it takes the place of a move still waiting at the
+    /// A pointer move, or one of something dragged: it takes the place of a move still waiting at the
     /// end of the queue, so moves never fill it.
     pub fn push_move(&mut self, e: u64) {
         if self.len > 0 {
             let last = (self.head + self.len - 1) % WAITING;
-            if kind(self.events[last]) == MOVE {
+            if kind(self.events[last]) == kind(e) {
                 self.events[last] = e;
                 return;
             }

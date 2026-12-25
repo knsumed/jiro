@@ -2,7 +2,8 @@
 //!
 //! In the glass look a bar has the colours, the brushes, the eraser and
 //! clear. The keys do the same: 1 black, 2 red, 3 white (the eraser), c
-//! clears, q ends it; with the classic look there are only the keys.
+//! clears, q ends it; with the classic look there are only the keys. A
+//! picture given to it, or dropped on its window, goes on the sheet.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p paint --target x86_64-unknown-linux-gnu`
@@ -11,8 +12,10 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use jinxed::image;
 use jui::{button, key, ui, Button, Canvas, Event, Next, Rect};
 
 #[cfg(not(test))]
@@ -28,6 +31,8 @@ const BAR: i32 = 52;
 const EDGE: i32 = 12;
 /// How round the sheet's corners are.
 const R: i32 = 8;
+/// The most a picture may take while it is put on the sheet.
+const MEMORY_MAX: u64 = 200 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -112,6 +117,39 @@ impl Paint {
         }
     }
 
+    /// The picture of a file, in the middle of what shows of the sheet and as
+    /// large as it, or as it is if smaller.
+    /// shortcut: how a camera was held is not looked at (`view` does).
+    fn put(&mut self, file: &[u8]) -> Result<(), &'static str> {
+        let p = self.paper();
+        let i = image::info_filling(file, p.w.max(1) as u32, p.h.max(1) as u32).map_err(|e| e.message())?;
+        let (iw, ih) = (i.w as i64, i.h as i64);
+        if (iw * ih * 4) as u64 + i.scratch as u64 + file.len() as u64 > MEMORY_MAX {
+            return Err(image::Error::TooBig.message());
+        }
+        let mut px = alloc::vec![0; (iw * ih) as usize];
+        image::decode(file, &i, &mut alloc::vec![0; i.scratch], &mut px).map_err(|e| e.message())?;
+        let (pw, ph) = (p.w as i64, p.h as i64);
+        let (w, h) = if iw <= pw && ih <= ph { (iw, ih) } else if iw * ph > ih * pw { (pw, (ih * pw / iw).max(1)) } else { ((iw * ph / ih).max(1), ph) };
+        let (x0, y0) = ((pw - w) / 2, (ph - h) / 2);
+        for y in 0..h {
+            let ys = image::span(y as usize, h as usize, ih as usize, 0);
+            for x in 0..w {
+                let xs = image::span(x as usize, w as usize, iw as usize, 0);
+                self.sheet[((y0 + y) * self.sw as i64 + x0 + x) as usize] = image::average_over(&px, iw as usize, xs, ys, PAPER) & 0xFF_FFFF;
+            }
+        }
+        Ok(())
+    }
+
+    fn open(&mut self, path: &str) {
+        let mut b = Vec::new();
+        let done = if jrt::sys::read_file(path, &mut b) { self.put(&b) } else { Err(lang::key!("the file could not be read")) };
+        if let Err(why) = done {
+            jrt::sys::notify(&alloc::format!("title\t{}\ntext\t{}\npassing", path.rsplit('/').next().unwrap_or(""), lang::tr(why)));
+        }
+    }
+
     /// Dots from the last point to this one, a pixel apart.
     fn line(&mut self, (x, y): (i32, i32)) {
         let (lx, ly) = self.last.replace((x, y)).unwrap_or((x, y));
@@ -154,6 +192,11 @@ impl jui::App for Paint {
             }
             _ => return Next::Same,
         }
+        Next::Redraw
+    }
+
+    fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
+        self.open(&path);
         Next::Redraw
     }
 
@@ -214,9 +257,15 @@ impl jui::App for Paint {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-fn main(_: &str) -> i64 {
+fn main(args: &str) -> i64 {
     let (w, h) = if jui::styled() { (860, 580) } else { (320, 240) };
-    jui::run("paint", w, h, Paint::new)
+    jui::run("paint", w, h, |w, h, accent| {
+        let mut p = Paint::new(w, h, accent);
+        if let Some(path) = jrt::sys::full_path(args.trim()).filter(|_| !args.trim().is_empty()) {
+            p.open(&path);
+        }
+        p
+    })
 }
 
 #[cfg(test)]
@@ -248,6 +297,15 @@ mod tests {
         p.event(Event::Key('c' as u32));
         assert_eq!(seen(&mut p, 120, 110), PAPER);
         assert_eq!(p.event(Event::Key('q' as u32)), Next::Quit);
+
+        // A picture: 2 x 1, red and green, where the middle of the sheet is.
+        let mut bmp = b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        bmp.resize(54, 0);
+        bmp.extend([0, 0, 255, 0, 255, 0, 0, 0]);
+        let mut p = Paint::new(320, 240, 0);
+        assert_eq!(p.put(&bmp), Ok(()));
+        assert_eq!([158, 159, 160, 161].map(|x| seen(&mut p, x, 119)), [PAPER, 0xff0000, 0x00ff00, PAPER]);
+        assert!(p.put(b"no picture").is_err());
 
         ui::set_glass(true);
         for (w, h) in [(860, 580), (120, 16), (1278, 735)] {

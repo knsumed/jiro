@@ -164,18 +164,24 @@ impl<O: Os> Music<O> {
             failed: 0,
             shown: (0, 0),
         };
-        if !m.load(start) {
-            let folder = start.rsplit_once('/').map_or("/", |p| p.0);
-            // The one asked for, whatever its name ends with.
-            if m.load(folder) && !m.tracks.iter().any(|t| t.path == start) {
-                m.add(String::from(start));
-                m.sort();
-            }
-            if let Some(i) = m.tracks.iter().position(|t| t.path == start) {
-                m.start(i);
-            }
-        }
+        m.go(start);
         m
+    }
+
+    /// Opens a folder, or a file to play at once.
+    fn go(&mut self, start: &str) {
+        if self.load(start) {
+            return;
+        }
+        let folder = start.rsplit_once('/').map_or("/", |p| p.0);
+        // The one asked for, whatever its name ends with.
+        if self.load(folder) && !self.tracks.iter().any(|t| t.path == start) {
+            self.add(String::from(start));
+            self.sort();
+        }
+        if let Some(i) = self.tracks.iter().position(|t| t.path == start) {
+            self.start(i);
+        }
     }
 
     /// Takes the sounds of `folder` and of the folders in it; false if there
@@ -658,6 +664,11 @@ impl<O: Os> jui::App for Music<O> {
             }
             _ => Next::Same,
         }
+    }
+
+    fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
+        self.go(&path);
+        Next::Redraw
     }
 
     fn tick(&mut self) -> Next {

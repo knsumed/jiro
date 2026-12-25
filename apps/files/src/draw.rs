@@ -7,7 +7,7 @@ use lang::{t, text};
 use jui::ui::{self, mac, Picture};
 use jui::{button, fit, icon, look, text_width, Canvas, Rect, CELL_H};
 
-use crate::app::{Act, Ask, Files, CELL, ICON, LARGE};
+use crate::app::{Act, Ask, Entry, Files, CELL, ICON, LARGE};
 use crate::kinds::{size_text, split, Kind, ICONS};
 use crate::Os;
 
@@ -204,6 +204,15 @@ fn name_lines(name: &str, w: i32) -> (String, String) {
     (String::from(name[..cut].trim_end()), ui::fit(name[cut..].trim_start(), w))
 }
 
+/// `e`'s picture or icon in `r`, `ICON` wide and high.
+pub fn symbol<O: Os>(f: &Files<O>, c: &mut Canvas, e: &Entry, r: Rect, colour: u32) {
+    match (f.preview(e, false), f.icons.get(e.kind())) {
+        (Some(p), _) => p.draw(c, r.x + (ICON - p.w) / 2, r.y + (ICON - p.h) / 2),
+        (None, Some(p)) => p[2].draw(c, r.x, r.y),
+        _ => icon_large(c, r, picture(e.kind()), colour),
+    }
+}
+
 /// The folder as icons, its names under them: both looks.
 fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let (area, glass) = (f.list_area(), ui::glass());
@@ -221,11 +230,7 @@ fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
             c.fill(spot, look::CHOSEN);
         }
         let inside = Rect::new(spot.x + 4, spot.y + 4, ICON, ICON);
-        match (f.preview(e, false), f.icons.get(e.kind())) {
-            (Some(p), _) => p.draw(c, inside.x + (ICON - p.w) / 2, inside.y + (ICON - p.h) / 2),
-            (None, Some(p)) => p[2].draw(c, inside.x, inside.y),
-            _ => icon_large(c, inside, picture(e.kind()), if chosen { look::PANEL } else { look::TEXT }),
-        }
+        symbol(f, c, e, inside, if chosen { look::PANEL } else { look::TEXT });
         let (first, second) = name_lines(&e.name, CELL.0 - 12);
         for (k, line) in [first, second].iter().enumerate().filter(|l| !l.1.is_empty()) {
             let w = ui::width(line);

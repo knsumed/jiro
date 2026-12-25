@@ -14,6 +14,8 @@ pub struct Fake {
     /// The programs started, with what they were given.
     pub started: Vec<(String, String)>,
     pub now: u64,
+    /// What was dragged from the window, and who opens it.
+    pub dragged: Vec<(String, String)>,
 }
 
 impl Fake {
@@ -131,6 +133,11 @@ impl Os for Fake {
 
     fn launch(&mut self, program: &str, args: &str) -> bool {
         self.started.push((program.into(), args.into()));
+        true
+    }
+
+    fn drag(&mut self, path: &str, openers: &str, _: &[u32]) -> bool {
+        self.dragged.push((path.into(), openers.into()));
         true
     }
 

@@ -605,6 +605,30 @@ if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrot
 else echo "PASS [files-app] files cannot write in /arcane/system"; fi
 if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
+# desk: files dragged from files, in both looks: to a folder, to edit's window,
+# to a program that hears nothing of it before the drop, to the dock; Escape
+# leaves everything as it is.
+for look in "" classic; do
+  n=desk${look:+-$look}
+  # The rows of downloads, notes.txt and welcome.txt, and edit in the dock.
+  if [ -z "$look" ]; then down=217 notes=321 welcome=347 edit=640,757; else down=267 notes=371 welcome=397 edit=226,782; fi
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go rhello") pause3 alt-tab pause1 \
+    $(keys "go files") pause4 "shot:$n-files" \
+    $(mouse 600,$welcome down 620,300 600,$down pause1 "shot:$n-over" esc pause1 "shot:$n-escaped" up \
+      600,$notes down 620,300 600,$down up pause1 600,$notes down 400,330 210,300 pause1 "shot:$n-out" up pause1 \
+      600,$notes down 620,500 $edit pause1 "shot:$n-dock" up pause4 "shot:$n-edit" 700,66 click) $(keys "ls downloads")
+  same_box "$n-over" "$n-files" 600 $((down + 10)) 60 60 not
+  same_box "$n-escaped" "$n-files" 620 $((down + 20)) 60 60
+  serial_has "$n" "notes.txt"
+  serial_has "$n" 'Some("/arcane/home/welcome.txt") None'
+  serial_lacks "$n" "over.*Some"
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # edit-view: the text editor from the taskbar: lines typed, one chosen with
 # Shift, cut and pasted twice, one undone, saved under a name; what is not
 # saved comes back after a restart. Then a picture opened from files, the

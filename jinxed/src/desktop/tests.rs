@@ -956,3 +956,35 @@ fn another_screen_size() {
     assert!(w <= 800 && h < 600);
     set_size(1280, 800);
 }
+
+#[test]
+fn something_dragged_goes_where_it_is_let_go_of() {
+    let mut d = d0();
+    let from = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
+    let to = d.add(Owner::Task(2), Kind::Edit, "edit", 300, 200).unwrap();
+    let (a, b) = (d.get(from).unwrap().content(), d.get(to).unwrap().content());
+    assert!(!d.carry(from), "no button is down");
+    d.pointer(a.x + 5, a.y + 5, true, false, 0);
+    assert!(!d.carry(to), "not in this window");
+    assert!(d.carry(from) && d.carries());
+    assert_eq!(d.pointer(b.right() - 9, b.bottom() - 9, true, false, 1), Action::Over(Some((to, b.w - 9, b.h - 9))));
+    // One that came since then, over the other.
+    let new = d.add(Owner::Task(3), Kind::App, "trap", 500, 400).unwrap();
+    assert_eq!(d.pointer(b.right() - 10, b.bottom() - 9, true, false, 2), Action::Over(None));
+    d.remove(new);
+    assert_eq!(d.pointer(b.right() - 9, b.bottom() - 9, false, false, 3), Action::Drop(Some((to, b.w - 9, b.h - 9)), None));
+    assert!(!d.carries() && !d.carry(from));
+    // On a launcher.
+    d.pointer(a.x + 5, a.y + 5, true, false, 4);
+    d.carry(from);
+    let i = d.slots().as_slice().iter().position(|s| *s == Slot::App(Item::Edit)).unwrap();
+    let (x, y) = centre(d.layout().launcher(i));
+    d.pointer(x, y, true, false, 5);
+    assert_eq!(d.pointer(x, y, false, false, 6), Action::Drop(None, Some(Item::Edit)));
+    // Escape: the button that is still down is no click.
+    d.pointer(a.x + 5, a.y + 5, true, false, 7);
+    d.carry(from);
+    d.uncarry();
+    assert_eq!(d.pointer(a.x + 9, a.y + 5, true, false, 8), Action::None);
+    assert_eq!(d.pointer(a.x + 9, a.y + 5, false, false, 9), Action::Move { id: from, x: 9, y: 5 });
+}
