@@ -74,7 +74,7 @@ pub fn send(task: u32, text: &str) -> Option<u32> {
     if !active() || ui().is_some_and(|ui| ui.text) {
         let _ = writeln!(crate::console::ProgramOut, "{}: {}", n.who.as_str(), title);
     } else {
-        let _ = writeln!(crate::serial::Serial, "notification: {}: {}", n.who.as_str(), title);
+        let _ = writeln!(crate::serial::Echo, "notification: {}: {}", n.who.as_str(), title);
     }
     changed();
     Some(id)
@@ -92,7 +92,7 @@ pub fn from_jsh(title: &str, text: &str, urgent: bool) -> bool {
 pub fn own(title: &str, text: &str, path: &str) {
     if active() {
         notes().own(tr(title), tr(text), if path.is_empty() { "" } else { t!("open") }, path, rtc::now().time(), sched::now_ms());
-        let _ = writeln!(crate::serial::Serial, "notification: arcane: {}", title);
+        let _ = writeln!(crate::serial::Echo, "notification: arcane: {}", title);
         changed();
     }
 }
@@ -102,7 +102,7 @@ pub(super) fn waits(win: u32, title: &str) {
     let mut open = Buf::<24>::new();
     let _ = write!(open, "{WINDOW}{win}");
     notes().question(title, open.as_str(), rtc::now().time(), sched::now_ms());
-    let _ = writeln!(crate::serial::Serial, "notification: arcane: a program asks: {}", title);
+    let _ = writeln!(crate::serial::Echo, "notification: arcane: a program asks: {}", title);
     changed();
 }
 
