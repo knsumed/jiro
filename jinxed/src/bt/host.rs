@@ -1499,7 +1499,7 @@ impl Host {
             Event::Open(c) => {
                 let (psm, theirs) = (l.channels.all[c].psm, l.channels.all[c].theirs);
                 if psm == psm::SDP {
-                    l.sdp.start(&mut |p| send(theirs, p));
+                    l.sdp.start(sdp::Want::Descriptor, &mut |p| send(theirs, p));
                 } else if psm == psm::HID_CONTROL && !l.channels.all[c].by_them && l.channels.of(psm::HID_INTERRUPT).is_none() {
                     l.channels.connect(psm::HID_INTERRUPT, &mut send);
                 }
@@ -1532,7 +1532,7 @@ impl Host {
                 let (out, room, handle, theirs) = (&mut self.out, &mut *self.room, l.handle, l.channels.all[c].theirs);
                 let got = l.sdp.receive(packet, &mut room.answers[i], &mut |p| out.send(&mut room.out, handle, false, theirs, p));
                 match (got, self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id))) {
-                    (sdp::Got::More, _) => {}
+                    (sdp::Got::More | sdp::Got::Sink(_), _) => {}
                     (sdp::Got::Descriptor(r), Some(b)) => {
                         room.descriptors[b][..r.len()].copy_from_slice(&room.answers[i][r.clone()]);
                         self.bonds[b].iter_mut().for_each(|b| b.desc = r.len());

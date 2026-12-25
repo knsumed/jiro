@@ -1,6 +1,7 @@
-//! What a classic input device says it is (SDP, Core specification, volume
-//! 3, part B): the report descriptor in its HID service's record (HID
-//! profile, 5.3.4), asked for in as many pieces as it takes.
+//! What a classic device says it is (SDP, Core specification, volume 3, part
+//! B): the report descriptor in an input device's HID service (HID profile,
+//! 5.3.4), or that headphones take sound (A2DP, 5.3), asked for in as many
+//! pieces as it takes. And what arcane says it is, to headphones that ask.
 
 use super::{be16, bytes, Packet};
 
@@ -10,9 +11,21 @@ pub const ANSWER: usize = super::DESC_MAX + 128;
 const PIECES: u8 = 64;
 const HID_SERVICE: u16 = 0x1124;
 const DESCRIPTORS: u16 = 0x0206;
+const AUDIO_SINK: u16 = 0x110B;
+const PROTOCOLS: u16 = 0x0004;
+const AVDTP: u16 = 0x0019;
+
+/// What is looked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Want {
+    #[default]
+    Descriptor,
+    Sink,
+}
 
 #[derive(Default)]
 pub struct Client {
+    want: Want,
     have: usize,
     pieces: u8,
 }
@@ -24,20 +37,26 @@ pub enum Got {
     More,
     /// Where the descriptor is in the answer kept.
     Descriptor(core::ops::Range<usize>),
+    /// It takes sound, with this version of AVDTP.
+    Sink(u16),
     /// It has none, or speaks nonsense.
     Nothing,
 }
 
 impl Client {
-    /// Asks for the descriptor; `next`: what the device gave to go on with.
+    /// Asks for it; `next`: what the device gave to go on with.
     fn ask(&mut self, next: &[u8], send: &mut dyn FnMut(&[u8])) {
+        let (service, attribute) = match self.want {
+            Want::Descriptor => (HID_SERVICE, DESCRIPTORS),
+            Want::Sink => (AUDIO_SINK, PROTOCOLS),
+        };
         self.pieces += 1;
         let mut p = Packet::<48>::of(&[&[6, 0, self.pieces, 0, 16 + next.len() as u8]]);
         // The services with this one; at most so many bytes; this attribute.
         p.put(&[0x35, 3, 0x19]);
-        p.put(&HID_SERVICE.to_be_bytes());
+        p.put(&service.to_be_bytes());
         p.put(&[2, 0x80, 0x35, 3, 0x09]);
-        p.put(&DESCRIPTORS.to_be_bytes());
+        p.put(&attribute.to_be_bytes());
         p.put(&[next.len() as u8]);
         p.put(next);
         // The length of what follows it.
@@ -46,8 +65,8 @@ impl Client {
         send(&p);
     }
 
-    pub fn start(&mut self, send: &mut dyn FnMut(&[u8])) {
-        *self = Client::default();
+    pub fn start(&mut self, want: Want, send: &mut dyn FnMut(&[u8])) {
+        *self = Client { want, ..Client::default() };
         self.ask(&[], send);
     }
 
@@ -65,7 +84,11 @@ impl Client {
             let next = &pdu[7 + part.len()..];
             let next = next.get(1..1 + *next.first()? as usize).filter(|n| n.len() <= 16)?;
             if next.is_empty() {
-                return descriptor(&room[..self.have]).map(Got::Descriptor);
+                let all = &room[..self.have];
+                return match self.want {
+                    Want::Descriptor => descriptor(all).map(Got::Descriptor),
+                    Want::Sink => sink(all).map(Got::Sink),
+                };
             }
             // Pieces of nothing do not go on for ever.
             (self.pieces < PIECES).then_some(())?;
@@ -91,6 +114,7 @@ fn element(b: &[u8]) -> Option<(u8, core::ops::Range<usize>)> {
 }
 
 const NUMBER: u8 = 1;
+const UUID: u8 = 3;
 const TEXT: u8 = 4;
 const LIST: u8 = 6;
 
@@ -112,30 +136,167 @@ fn value(b: &[u8], r: core::ops::Range<usize>) -> core::ops::Range<usize> {
     element(&b[r.clone()]).map_or(0..0, |(_, v)| r.start + v.start..r.start + v.end)
 }
 
-/// The report descriptor in the records `b`: in each, attributes by turns
-/// with their values; the value is a list of (kind, text).
+/// The value of attribute `which` in each of the records `b` that has it:
+/// attributes come by turns with their values.
+fn attributes(b: &[u8], which: u16) -> impl Iterator<Item = core::ops::Range<usize>> + '_ {
+    list(b, 0..b.len()).filter_map(move |(_, record)| {
+        let mut parts = list(b, record);
+        while let (Some((kind, r)), Some((_, v))) = (parts.next(), parts.next()) {
+            if kind == NUMBER && b[value(b, r)] == which.to_be_bytes() {
+                return Some(v);
+            }
+        }
+        None
+    })
+}
+
+/// The report descriptor in the records `b`: in a list of (kind, text).
 fn descriptor(b: &[u8]) -> Option<core::ops::Range<usize>> {
     const REPORT: u8 = 0x22;
-    for (_, record) in list(b, 0..b.len()) {
-        let mut wanted = false;
-        for (kind, r) in list(b, record) {
-            if !wanted {
-                wanted = kind == NUMBER && b[value(b, r)] == DESCRIPTORS.to_be_bytes();
-                continue;
+    attributes(b, DESCRIPTORS).flat_map(|all| list(b, all)).find_map(|(_, one)| {
+        let mut parts = list(b, one);
+        let (Some((NUMBER, k)), Some((TEXT, text))) = (parts.next(), parts.next()) else { return None };
+        let text = value(b, text);
+        (b[value(b, k)] == [REPORT] && (1..=super::DESC_MAX).contains(&text.len())).then_some(text)
+    })
+}
+
+/// The version of AVDTP in the records `b`: in a list of protocols, each a
+/// list of its number and what there is to know.
+fn sink(b: &[u8]) -> Option<u16> {
+    attributes(b, PROTOCOLS).flat_map(|all| list(b, all)).find_map(|(_, one)| {
+        let mut parts = list(b, one);
+        let (Some((UUID, name)), Some((NUMBER, version))) = (parts.next(), parts.next()) else { return None };
+        (b[value(b, name)] == AVDTP.to_be_bytes()).then(|| be16(&b[value(b, version)], 0)).flatten()
+    })
+}
+
+// ---- What arcane is.
+
+/// Its records (A2DP 5.3, AVRCP 8): it gives sound, by AVDTP 1.3; it has
+/// what plays, for the keys; and it sets the volume. Attributes go up.
+const RECORDS: [&[u8]; 3] = [
+    &[
+        9, 0, 0, 0x0A, 0, 1, 0, 1, 9, 0, 1, 0x35, 3, 0x19, 0x11, 0x0A, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x19, 0x35, 6, 0x19, 0, 0x19, 9, 1, 3,
+        9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0D, 9, 1, 3, 9, 3, 0x11, 9, 0, 1,
+    ],
+    &[
+        9, 0, 0, 0x0A, 0, 1, 0, 2, 9, 0, 1, 0x35, 3, 0x19, 0x11, 0x0C, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x17, 0x35, 6, 0x19, 0, 0x17, 9, 1, 4,
+        9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0E, 9, 1, 6, 9, 3, 0x11, 9, 0, 1,
+    ],
+    &[
+        9, 0, 0, 0x0A, 0, 1, 0, 3, 9, 0, 1, 0x35, 6, 0x19, 0x11, 0x0E, 0x19, 0x11, 0x0F, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x17, 0x35, 6, 0x19, 0,
+        0x17, 9, 1, 4, 9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0E, 9, 1, 6, 9, 3, 0x11, 9, 0, 2,
+    ],
+];
+/// The first record's number; the others follow.
+const FIRST: u32 = 0x1_0001;
+/// All records together, with the lists they are in.
+const ALL: usize = 256;
+const _: () = assert!(RECORDS[0].len() + RECORDS[1].len() + RECORDS[2].len() + 9 <= ALL);
+
+/// Whether `record` names service or protocol `name` anywhere.
+fn names(record: &[u8], name: &[u8]) -> bool {
+    record.windows(3).any(|w| w[0] == 0x19 && w[1..] == *name)
+}
+
+/// Whether `record` has all the services the list at the start of `b` names.
+fn matches(record: &[u8], b: &[u8]) -> bool {
+    /// What the short numbers stand for the first bytes of.
+    const BASE: [u8; 12] = [0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
+    let mut some = false;
+    list(b, 0..b.len()).all(|(kind, r)| {
+        some = true;
+        let v = &b[value(b, r)];
+        let short = match v.len() {
+            2 => v,
+            4 if v[..2] == [0; 2] => &v[2..],
+            16 if v[..2] == [0; 2] && v[4..] == BASE => &v[2..4],
+            _ => return false,
+        };
+        kind == UUID && names(record, short)
+    }) && some
+}
+
+/// The attributes of `record` that the list at the start of `asked` has, as
+/// a list, at the end of `out`.
+fn chosen<const N: usize>(record: &[u8], asked: &[u8], out: &mut Packet<N>) {
+    let start = out.len();
+    out.put(&[0x35, 0]);
+    let mut rest = record;
+    while let Some((_, name)) = element(rest) {
+        let end = name.end + element(&rest[name.end..]).map_or(0, |v| v.1.end);
+        let id = be16(rest, name.start).unwrap_or(0);
+        let wanted = list(asked, 0..asked.len()).any(|(_, r)| {
+            let v = &asked[value(asked, r)];
+            match (be16(v, 0), be16(v, 2)) {
+                (Some(from), Some(to)) => (from..=to).contains(&id),
+                (one, _) => one == Some(id),
             }
-            for (_, one) in list(b, r) {
-                let mut parts = list(b, one);
-                if let (Some((NUMBER, k)), Some((TEXT, text))) = (parts.next(), parts.next()) {
-                    let text = value(b, text);
-                    if b[value(b, k)] == [REPORT] && (1..=super::DESC_MAX).contains(&text.len()) {
-                        return Some(text);
-                    }
-                }
-            }
-            break;
+        });
+        if wanted {
+            out.put(&rest[..end]);
         }
+        rest = &rest[end..];
     }
-    None
+    // Each record is shorter than 256 bytes.
+    out.b[start + 1] = (out.n - start - 2) as u8;
+}
+
+/// Answers `pdu`, a question of a device that takes `mtu` bytes at once.
+/// Long answers go in pieces: how far it is goes to the device and back.
+pub fn answer(pdu: &[u8], mtu: u16, send: &mut dyn FnMut(&[u8])) {
+    let Some([code, t1, t2]) = bytes(pdu, 0) else { return };
+    let mut all = Packet::<ALL>::default();
+    let mut one = || -> Option<(u8, usize, usize)> {
+        let p = pdu.get(5..5 + be16(pdu, 3)? as usize)?;
+        // The services asked for, but in the second question, which has a
+        // record's number; the most bytes wanted; the attributes.
+        let first = if code == 4 { 4 } else { element(p)?.1.end };
+        let most = be16(p, first)? as usize;
+        let asked = p.get(first + 2..)?;
+        let attributes = if code == 2 { 0 } else { element(asked)?.1.end };
+        let next = asked.get(attributes..)?;
+        let from = match next {
+            [0, ..] => 0,
+            [2, a, b, ..] => u16::from_be_bytes([*a, *b]) as usize,
+            _ => return None,
+        };
+        let found = |r: &&&[u8]| matches(r, p);
+        match code {
+            2 => {
+                let numbers = (FIRST..).zip(&RECORDS).filter(|(_, r)| matches(r, p));
+                numbers.take(most).for_each(|(n, _)| all.put(&n.to_be_bytes()));
+                Some((3, 0, usize::MAX))
+            }
+            4 => {
+                let n = u32::from_be_bytes(bytes(p, 0)?).checked_sub(FIRST)?;
+                chosen(RECORDS.get(n as usize)?, asked, &mut all);
+                Some((5, from, most))
+            }
+            6 => {
+                all.put(&[0x36, 0, 0]);
+                RECORDS.iter().filter(found).for_each(|r| chosen(r, asked, &mut all));
+                let n = (all.n - 3) as u16;
+                all.b[1..3].copy_from_slice(&n.to_be_bytes());
+                Some((7, from, most))
+            }
+            _ => None,
+        }
+        .filter(|a| a.1 <= all.len() && a.2 >= 7)
+    };
+    let Some((code, from, most)) = one() else {
+        // It makes no sense.
+        return send(&[1, t1, t2, 0, 2, 0, 3]);
+    };
+    // Room for its first bytes, and for what comes after.
+    let n = (all.len() - from).min(most).min((mtu as usize).clamp(48, ALL) - 12);
+    let to = ((from + n) as u16).to_be_bytes();
+    let next: &[u8] = if from + n < all.len() { &[2, to[0], to[1]] } else { &[0] };
+    let numbers = ((all.len() / 4) as u16).to_be_bytes();
+    let head: &[u8] = if code == 3 { &[numbers[0], numbers[1], numbers[0], numbers[1]] } else { &(n as u16).to_be_bytes() };
+    let len = ((head.len() + n + next.len()) as u16).to_be_bytes();
+    send(&Packet::<{ ALL + 12 }>::of(&[&[code, t1, t2], &len, head, &all[from..from + n], next]));
 }
 
 #[cfg(test)]
@@ -158,7 +319,7 @@ mod tests {
     fn a_descriptor_in_pieces() {
         let all = records(&[5, 1, 9, 2]);
         let (mut c, mut room, mut sent) = (Client::default(), [0; ANSWER], vec![]);
-        c.start(&mut |p| sent.push(p.to_vec()));
+        c.start(Want::Descriptor, &mut |p| sent.push(p.to_vec()));
         assert_eq!(sent[0], [6, 0, 1, 0, 13, 0x35, 3, 0x19, 0x11, 0x24, 2, 0x80, 0x35, 3, 9, 2, 6, 0]);
         assert_eq!(c.receive(&piece(1, &all[..7], &[9, 8]), &mut room, &mut |p| sent.push(p.to_vec())), Got::More);
         assert_eq!(sent[1][17..], [2, 9, 8]);
@@ -172,26 +333,116 @@ mod tests {
         let all = records(&[5, 1, 9, 2]);
         let mut room = [0; ANSWER];
         for cut in 0..all.len() {
-            let mut c = Client { have: 0, pieces: 1 };
+            let mut c = Client { pieces: 1, ..Client::default() };
             assert_eq!(c.receive(&piece(1, &all[..cut], &[]), &mut room, &mut |_| {}), Got::Nothing, "{cut}");
         }
         for i in 0..all.len() {
             for v in 0..=255 {
                 let mut bad = all.clone();
                 bad[i] = v;
-                Client { have: 0, pieces: 1 }.receive(&piece(1, &bad, &[]), &mut room, &mut |_| {});
+                Client { pieces: 1, ..Client::default() }.receive(&piece(1, &bad, &[]), &mut room, &mut |_| {});
             }
         }
         // Pieces of nothing, for ever; more than there is room for.
         let mut c = Client::default();
-        c.start(&mut |_| {});
+        c.start(Want::Descriptor, &mut |_| {});
         let mut n = 1;
         while c.receive(&piece(n, &[], &[1]), &mut room, &mut |_| {}) == Got::More {
             n += 1;
         }
         assert_eq!(n, PIECES);
-        let mut c = Client { have: ANSWER - 3, pieces: 1 };
+        let mut c = Client { have: ANSWER - 3, pieces: 1, ..Client::default() };
         assert_eq!(c.receive(&piece(1, &[0; 4], &[1]), &mut room, &mut |_| {}), Got::Nothing);
         assert_eq!(c.receive(&[7, 0, 1, 0, 3, 0xFF, 0xFF], &mut room, &mut |_| {}), Got::Nothing);
+    }
+
+    /// Asks `answer` until it has given all, `most` bytes at a time.
+    fn all(code: u8, first: &[u8], most: u16, attributes: &[u8], mtu: u16) -> Vec<u8> {
+        let (mut got, mut next) = (vec![], vec![0]);
+        for _ in 0..100 {
+            let body = [first, &most.to_be_bytes(), attributes, &next].concat();
+            let mut said = vec![];
+            answer(&[&[code, 0, 9, 0, body.len() as u8][..], &body].concat(), mtu, &mut |p| said.push(p.to_vec()));
+            let p = &said[0];
+            assert!(said.len() == 1 && p.len() <= mtu.max(48) as usize && p[..3] == [code + 1, 0, 9], "{p:?}");
+            assert_eq!(be16(p, 3).unwrap() as usize, p.len() - 5);
+            let n = be16(p, 5).unwrap() as usize;
+            got.extend(&p[7..7 + n]);
+            next = p[7 + n..].to_vec();
+            if next == [0] {
+                return got;
+            }
+        }
+        panic!("no end");
+    }
+
+    #[test]
+    fn arcane_says_what_it_is() {
+        for (i, r) in RECORDS.iter().enumerate() {
+            // Whole elements, by twos, and its own number.
+            let whole = [&[0x35, r.len() as u8][..], r].concat();
+            let parts: Vec<_> = list(&whole, 0..whole.len()).collect();
+            assert!(parts.len() % 2 == 0 && parts.last().unwrap().1.end == whole.len());
+            assert_eq!(u32::from_be_bytes(bytes(r, 4).unwrap()), FIRST + i as u32);
+        }
+        const EVERY: [u8; 7] = [0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF];
+        let source = [0x35, 3, 0x19, 0x11, 0x0A];
+        for (most, mtu) in [(1000, 672), (1000, 48), (20, 672), (7, 48)] {
+            let one = all(6, &source, most, &EVERY, mtu);
+            assert_eq!(one[..5], [0x36, 0, RECORDS[0].len() as u8 + 2, 0x35, RECORDS[0].len() as u8]);
+            assert_eq!((&one[5..], sink(&one)), (RECORDS[0], Some(0x0103)));
+        }
+        // By what all have; by the long name; what nobody has.
+        assert_eq!(all(6, &[0x35, 3, 0x19, 1, 0], 1000, &EVERY, 672).len(), RECORDS.iter().map(|r| r.len() + 2).sum::<usize>() + 3);
+        let long = [&[0x35, 17, 0x1C, 0, 0, 0x11, 0x0A][..], &[0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB]].concat();
+        assert_eq!(all(6, &long, 1000, &[0x35, 3, 9, 0, 1], 672), [0x36, 0, 10, 0x35, 8, 9, 0, 1, 0x35, 3, 0x19, 0x11, 0x0A]);
+        assert_eq!(all(6, &[0x35, 3, 0x19, 0x11, 0x24], 1000, &EVERY, 672), [0x36, 0, 0]);
+        assert_eq!(all(4, &[0, 1, 0, 2], 1000, &[0x35, 3, 9, 3, 0x11], 672), [0x35, 6, 9, 3, 0x11, 9, 0, 1]);
+        let mut said = vec![];
+        answer(&[2, 0, 9, 0, 8, 0x35, 3, 0x19, 0x11, 0x0E, 0, 9, 0], 672, &mut |p| said.push(p.to_vec()));
+        assert_eq!(said, [[3, 0, 9, 0, 13, 0, 2, 0, 2, 0, 1, 0, 2, 0, 1, 0, 3, 0]]);
+    }
+
+    #[test]
+    fn odd_questions() {
+        let good = [6, 0, 9, 0, 15, 0x35, 3, 0x19, 0x11, 0x0A, 1, 0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0];
+        let mut n = 0;
+        for i in 0..good.len() {
+            for v in 0..=255 {
+                let mut bad = good;
+                bad[i] = v;
+                answer(&bad, 48, &mut |_| n += 1);
+                answer(&bad[..i], 48, &mut |_| {});
+            }
+        }
+        assert_eq!(n, good.len() * 256);
+        let mut x = 1u32;
+        for _ in 0..100_000 {
+            let mut p: [u8; 24] = core::array::from_fn(|i| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                if i < 13 && x >> 30 != 0 { good[i] } else { (x >> 16) as u8 }
+            });
+            p[0] = [2, 4, 6, 6][p[23] as usize % 4];
+            answer(&p, p[22] as u16, &mut |a| assert!(a.len() <= 48));
+        }
+    }
+
+    #[test]
+    fn headphones_are_known_by_their_record() {
+        // Protocols: L2CAP with a channel, AVDTP with its version.
+        let record = [0x35, 23, 0x35, 21, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x19, 0x35, 6, 0x19, 0, 0x19, 9, 1, 2];
+        let (mut c, mut room, mut sent) = (Client::default(), [0; ANSWER], vec![]);
+        c.start(Want::Sink, &mut |p| sent.push(p.to_vec()));
+        assert_eq!(sent[0][5..], [0x35, 3, 0x19, 0x11, 0x0B, 2, 0x80, 0x35, 3, 9, 0, 4, 0]);
+        assert_eq!(c.receive(&piece(1, &record, &[]), &mut room, &mut |_| {}), Got::Sink(0x0102));
+        for i in 0..record.len() {
+            for v in 0..=255 {
+                let mut bad = record;
+                bad[i] = v;
+                sink(&bad);
+            }
+        }
+        c.start(Want::Sink, &mut |_| {});
+        assert_eq!(c.receive(&piece(1, &[0x35, 0], &[]), &mut room, &mut |_| {}), Got::Nothing);
     }
 }

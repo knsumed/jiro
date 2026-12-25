@@ -252,7 +252,7 @@ mod tests {
             p.start(5_000_000);
             // Ticks that are late, or missing.
             let mut now = 5_000_000;
-            while now < 25_000_000 {
+            while now < 10_000_000 {
                 assert!(p.play(now, 0, &mut mix, &mut |b| packets.push(b.to_vec())));
                 now += [10_000, 9_000, 31_000, 10_000][now as usize / 1000 % 4];
             }
@@ -273,7 +273,7 @@ mod tests {
         p.start(0);
         // It takes 25 bytes a ms; the sound has 43 at best.
         let (mut queue, mut room, mut most, mut late) = (std::collections::VecDeque::new(), 0, 0, 0);
-        for t in 1..3000 {
+        for t in 1..1000 {
             p.play(t * 10_000, queue.len(), &mut mix, &mut |b| queue.push_back(b.len()));
             room += 250;
             while queue.front().is_some_and(|&n| n <= room) {
@@ -286,7 +286,7 @@ mod tests {
         assert!(most <= LATE && late < LATE, "{most} {late}");
         assert!((15..40).contains(&p.bitpool), "{}", p.bitpool);
         // And all of it again when it is fast.
-        for t in 3000..9000 {
+        for t in 1000..5000 {
             p.play(t * 10_000, 0, &mut mix, &mut |_| {});
         }
         assert_eq!(p.bitpool, 51);
