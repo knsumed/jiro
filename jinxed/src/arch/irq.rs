@@ -138,6 +138,15 @@ pub fn push_scancode(b: u8) {
     }
 }
 
+/// The same for the bytes of one key, all or none: in a full queue, half a
+/// media key would be a letter.
+pub fn push_key(bytes: &[u8]) {
+    let used = unsafe { (TAIL + QUEUE_SIZE - HEAD) % QUEUE_SIZE };
+    if used + bytes.len() < QUEUE_SIZE {
+        bytes.iter().for_each(|&b| push_scancode(b));
+    }
+}
+
 /// Queues what a USB or virtio pointer did, likewise. In a full queue the
 /// last one takes it in: a button let go of is never lost.
 pub fn push_packet(p: Packet) {

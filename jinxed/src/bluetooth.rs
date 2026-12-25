@@ -78,7 +78,7 @@ impl World for Outside {
         match what {
             // Down and up, as a media keyboard's.
             Said::Key(k) => {
-                [0xE0, k, 0xE0, k | 0x80].into_iter().for_each(irq::push_scancode);
+                irq::push_key(&[0xE0, k, 0xE0, k | 0x80]);
                 sched::wake_key();
             }
             Said::Volume(v) => sound::their_volume(v),

@@ -84,6 +84,10 @@ impl Player {
     /// Frames there should be at `now` (us), `ahead` ms before their time,
     /// and are not. After a long pause, the time starts anew.
     fn due(&mut self, now: u64, ahead: u64) -> usize {
+        // A clock that starts anew: so does the count.
+        if now < self.from {
+            (self.from, self.made) = (now, 0);
+        }
         let rate = self.config.format.rate as u64;
         let ahead = ahead * rate / 1000;
         let gone = (now.saturating_sub(self.from) as u128 * rate as u128 / 1_000_000) as u64;
