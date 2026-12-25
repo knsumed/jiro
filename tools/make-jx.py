@@ -75,8 +75,8 @@ def layout(elf):
         raise Bad("data among the code (link with jrt/link.ld)")
     image.extend(bytes(max(0, code - len(image))))
     image_end = max(image_end, BASE + code)
-    if not BASE <= e_entry < image_end:
-        raise Bad("entry 0x%x is outside the image" % e_entry)
+    if not any(x and v <= e_entry < v + f for v, _, f, _, x in loads):
+        raise Bad("entry 0x%x is outside the code" % e_entry)
     return e_entry - BASE, bytes(image), max(0, end - image_end), code
 
 
