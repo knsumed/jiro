@@ -63,6 +63,13 @@ if tools/make-wifi.sh >/dev/null 2>&1; then
 else
   echo "build: no Wi-Fi firmware (tools/make-wifi.sh failed)" >&2
 fi
+# And those of Intel's cards (tools/wifi-intel.lock).
+if tools/make-wifi-intel.sh >/dev/null 2>&1; then
+  mkdir -p build/root/arcane/system/firmware
+  cp build/wifi-intel-packed/* build/root/arcane/system/firmware/
+else
+  echo "build: no firmware for Intel's Wi-Fi (tools/make-wifi-intel.sh failed)" >&2
+fi
 
 # ARCANE_STYLE=classic: a disk whose desktop has the flat look (the boot
 # tests know where everything is in it).

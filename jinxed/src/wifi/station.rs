@@ -1179,4 +1179,4 @@ fn ht(w: &mut Writer) {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

@@ -1,0 +1,32 @@
+# The programs that Intel's Wi-Fi cards run, and the data for the radio of the
+# AX210 and AX211 (pnvm), from linux-firmware: Intel lets them be passed on
+# unmodified with its licence, which goes on the disk with them. Not a part
+# of jinxed: they run in the card. Fetched by tools/make-wifi-intel.sh.
+# tag of linux-firmware
+20250509
+# sha256 and name
+16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5 LICENCE.iwlwifi_firmware
+b24c019d587659343e41b362a7299973c3bd6136c12bcd2bdc0584cd1f2c046e iwlwifi-cc-a0-77.ucode
+26d99bbda19a502d2052c5f885088a89576746522e60512b4c71f93900193300 iwlwifi-Qu-b0-hr-b0-77.ucode
+9293b364c28df0d8e870df0277f2b86fd24db337216085898e4084477ed4efbe iwlwifi-Qu-b0-jf-b0-77.ucode
+8044afa242ebbc68e84a64c235cb976288a3e0b3cecceeafc77c17fea0a86448 iwlwifi-Qu-c0-hr-b0-77.ucode
+d1fa3cad249bd2eac26c54f760073034eb4ac792ba7a93937ab07ec53cd5e417 iwlwifi-Qu-c0-jf-b0-77.ucode
+d4e84849de6d8b1f7c022278d8927d3e64f8e0e8713fbc9263b622d98b088dfd iwlwifi-QuZ-a0-hr-b0-77.ucode
+1b9300b8565966b185d8946c667979c90e54f6b7fed14fb1a70cebc3a18549fe iwlwifi-QuZ-a0-jf-b0-77.ucode
+fd8977dbfacfe50b8a6601479aa9ffd21d01e274e4a9efd13935dd9d667fd45b iwlwifi-ty-a0-gf-a0-77.ucode
+ad3fb0f7851481f5cf6a24039b92073c1e76947757d2e8cc5b605cf616da2cbb iwlwifi-ty-a0-gf-a0.pnvm
+87590ea9535a8939fddb296bc7622f3a900f28f47b45cb4e435a2a1d5f496ccd iwlwifi-so-a0-gf-a0-77.ucode
+99b9fb2c88e4e9dbd0559a768190affc78846897764f7c9af21d29fd65ff69b7 iwlwifi-so-a0-gf-a0.pnvm
+d945bce539ee78033a85c288da9b988b2651a1623c5f6081b7db510d3967df76 iwlwifi-so-a0-gf4-a0-77.ucode
+f5399c49813639c4a58d961e37e70ac15e5e8014227e1a08836afee2d41c6983 iwlwifi-so-a0-gf4-a0.pnvm
+bed4958236366c3c451b3ec994a56b2ad83c08d70e0a1eae42fb00f2eaabbcc8 iwlwifi-so-a0-hr-b0-77.ucode
+9dccba0a8ba98483cb8385398d013b693b5b37cbff9402763ba215cc4921386c iwlwifi-so-a0-jf-b0-77.ucode
+5d81a6003df0228a497ad27f916ba2c979614b4c439b0f45a5f2873dc0607fe8 iwlwifi-7260-17.ucode
+0e893c1ed74c3186047508e93442b2d71a07dd5fac00d9dbdb68f34407d7be14 iwlwifi-3160-17.ucode
+91f699308f102a9ed90217d813bfdb355464ece958a4f8ac96bba5e9d77fe870 iwlwifi-7265-17.ucode
+f6776a50107cba4f68362b5cf8455f5a0db6a4e8d1e34f4ede6f26803458e25e iwlwifi-7265D-29.ucode
+3afae7bf4bb5fbb83a895ec7ad097b9fd20b7d8794f405c2823cbea5284e65c3 iwlwifi-3168-29.ucode
+a830767818a47b5c51ae3a763fa7a65b03703ce38d3ef5918d8cd7ba82859c64 iwlwifi-8000C-36.ucode
+d7d84c9b6a3b1976acb97a2bec7102e24a6b5d794110c0dcbd107ab5d9877e5f iwlwifi-8265-36.ucode
+05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911 iwlwifi-9260-th-b0-jf-b0-46.ucode
+9a0c5d938646942f9798e6212579c25771e4bb44301cd409b82abe361ca2c3e0 iwlwifi-9000-pu-b0-jf-b0-46.ucode
