@@ -190,8 +190,10 @@ pub struct View<'a> {
     pub open: &'a [Open],
     pub n_open: usize,
     /// The programs that may use the camera, or (true) the microphone, the
-    /// first of them.
+    /// `MAX_SERVICES` that are shown.
     pub seers: &'a [(Name, bool)],
+    /// How many there are; `seers` begins at `Settings::from`.
+    pub n_seers: usize,
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub air: wifi::Air<'a>,
@@ -233,7 +235,7 @@ pub enum Effect {
     Wall(bool),
     /// It lets nobody in by `View::open[i]` any more.
     Forbid(usize),
-    /// `View::seers[i]` may not use it any more.
+    /// Program `i` of all of `View::seers` may not use it any more.
     Blind(usize),
     /// Wi-Fi, on or off.
     Air(bool),
@@ -288,6 +290,8 @@ pub enum Hit {
     Firewall,
     Forbid(usize),
     Blind(usize),
+    /// The next programs of the privacy page.
+    Next,
     Air,
     /// Row `i` of the networks.
     Near(usize),
@@ -310,6 +314,8 @@ pub struct Settings {
     mode: Option<(u16, u16)>,
     pub password: password::Password,
     pub wifi: wifi::Form,
+    /// The first program the privacy page shows.
+    pub from: usize,
 }
 
 impl Default for Settings {
@@ -320,13 +326,20 @@ impl Default for Settings {
 
 impl Settings {
     pub const fn new() -> Settings {
-        Settings { section: Section::Appearance, sliding: None, mode: None, password: password::Password::new(), wifi: wifi::Form::new() }
+        Settings { section: Section::Appearance, sliding: None, mode: None, password: password::Password::new(), wifi: wifi::Form::new(), from: 0 }
+    }
+
+    /// The first program shown of `n` that may see or hear: some may have gone
+    /// since the page was turned.
+    pub fn first_seer(&self, n: usize) -> usize {
+        if self.from < n { self.from } else { 0 }
     }
 
     pub fn open(&mut self, s: Section) {
         self.section = s;
         self.sliding = None;
         self.mode = None;
+        self.from = 0;
         // Nothing half typed stays.
         self.password.done("");
         self.wifi.clear();
@@ -488,7 +501,11 @@ impl Settings {
             Hit::Suspend => Effect::Suspend,
             Hit::Firewall => Effect::Wall(!v.wall),
             Hit::Forbid(i) => Effect::Forbid(i),
-            Hit::Blind(i) => Effect::Blind(i),
+            Hit::Blind(i) => Effect::Blind(self.first_seer(v.n_seers) + i),
+            Hit::Next => {
+                self.from = if self.from + MAX_SERVICES < v.n_seers { self.from + MAX_SERVICES } else { 0 };
+                Effect::Redraw
+            }
             Hit::Bluetooth(o) => Effect::Bluetooth(o),
             Hit::Air => Effect::Air(!v.air.on),
             Hit::Near(i) => {
@@ -628,6 +645,7 @@ pub fn foot_button(w: i32) -> Rect {
 }
 
 pub const RESET_W: i32 = 136;
+pub const NEXT_W: i32 = 88;
 
 pub fn volume_track() -> Rect {
     Rect::new(CX, ROWS_Y + 40 + 13, 260, 12)
@@ -882,7 +900,8 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
         Section::Network if wall_toggle().contains(x, y) => Some(Hit::Firewall),
         Section::Network => first(v.open.len().min(MAX_OPEN), &open_button, &Hit::Forbid),
-        Section::Privacy => first(v.seers.len().min(MAX_SERVICES), &service_button, &Hit::Blind),
+        Section::Privacy => first(v.seers.len().min(MAX_SERVICES), &service_button, &Hit::Blind)
+            .or_else(|| (v.n_seers > MAX_SERVICES && foot_button(NEXT_W).contains(x, y)).then_some(Hit::Next)),
         _ => None,
     }
 }

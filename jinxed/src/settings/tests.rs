@@ -90,6 +90,7 @@ impl World {
             open: &self.open,
             n_open: self.open.len(),
             seers: &self.seers,
+            n_seers: self.seers.len(),
             pictures: &self.pictures,
             services: &self.services,
             air: AIR,
@@ -395,6 +396,25 @@ fn a_program_is_kept_from_the_camera_and_the_microphone() {
 }
 
 #[test]
+fn every_program_that_may_see_can_be_reached() {
+    let (mut s, mut w) = (Settings::new(), World::new());
+    let all: Vec<_> = (0..2 * MAX_SERVICES + 3).map(|i| (Name::new(&format!("p{i}")), false)).collect();
+    s.open(Section::Privacy);
+    let next = foot_button(NEXT_W);
+    assert_eq!((click(&mut s, &w, next), s.from), (Effect::None, 0), "no need");
+    for from in [0, MAX_SERVICES, 2 * MAX_SERVICES, 0] {
+        w.seers = all[from..].to_vec();
+        w.seers.truncate(MAX_SERVICES);
+        // `World` counts what it shows.
+        let mut v = w.view();
+        v.n_seers = all.len();
+        let b = service_button(1);
+        assert_eq!((s.from, s.click(&v, b.x + 5, b.y + 5)), (from, Effect::Blind(from + 1)));
+        assert_eq!(s.click(&v, next.x + 5, next.y + 5), Effect::Redraw);
+    }
+}
+
+#[test]
 fn the_firewall_is_turned_off_and_ports_are_closed() {
     let (mut s, w) = (Settings::new(), World::new());
     s.open(Section::Network);
@@ -469,7 +489,7 @@ fn every_page_fits_in_every_language() {
     s.open(Section::Privacy);
     page(&w, &s, &|v| v.seers = &[]);
     let all: &[_] = Box::leak(Box::new([(Name::new(&"W".repeat(NAME_MAX)), true); MAX_SERVICES]));
-    page(&w, &s, &|v| v.seers = all);
+    page(&w, &s, &|v| (v.seers, v.n_seers) = (all, 99));
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});

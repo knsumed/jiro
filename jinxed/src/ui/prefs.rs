@@ -558,7 +558,9 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
     let n_open = let_in(&mut ports);
     let mut seers = [(Name::EMPTY, false); MAX_SERVICES];
-    let n_seers = seers.iter_mut().zip(crate::camera::allowed()).map(|(s, (door, path))| *s = (end_of(path), door == crate::camera::HEAR)).count();
+    let all = crate::camera::allowed().count();
+    let from = ui.prefs.s.first_seer(all);
+    let n_seers = seers.iter_mut().zip(crate::camera::allowed().skip(from)).map(|(s, (door, path))| *s = (end_of(path), door == crate::camera::HEAR)).count();
     let bluetooth = crate::bluetooth::view();
     let p = &ui.prefs;
     wifi::with_air(|air| {
@@ -575,6 +577,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         open: &ports[..n_open.min(MAX_OPEN)],
         n_open,
         seers: &seers[..n_seers],
+        n_seers: all,
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         air: *air,
