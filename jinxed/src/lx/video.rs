@@ -13,7 +13,7 @@ use jinxed::tasks::Slots;
 use jinxed::usb::video::{Kind, SECOND};
 
 use super::io::{self, POLLIN};
-use super::mem::user;
+use super::mem::{read_into, user};
 use super::Lx;
 use crate::camera::{self, cam, Answer, Owner, Shape, State};
 use crate::sched;
@@ -181,7 +181,9 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i6
         return Err(-ENOTTY);
     }
     let mut a = Arg([0; ARG]);
-    a.0[..len].copy_from_slice(user(lx, root, at, len as u64, false).ok_or(-EFAULT)?);
+    if !read_into(lx, root, at, &mut a.0[..len]) {
+        return Err(-EFAULT);
+    }
     call(lx, open, nonblock, nr, &mut a)?;
     // What has a direction out is given back.
     if r >> 31 & 1 != 0 {
