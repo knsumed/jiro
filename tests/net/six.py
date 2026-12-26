@@ -307,6 +307,8 @@ while True:
         mac = f[6:12]
         if heard and time.time() > heard + 6:
             woke = time.time()
+            # What it asks for is looked at now: nothing is said unasked.
+            next_advert = woke + 30
         heard = time.time()
         if kind == 0x0806 and p[7] == 1 and not only6:
             asked = IP(p[24:28])
@@ -332,6 +334,6 @@ while True:
                 c.calls += 1
                 if c.calls == 5:
                     say("not a word from arcane over ipv%d" % c.own[0].version)
-    if now >= next_advert:
+    if now >= next_advert and now < heard + 4:
         next_advert = now + 30
         advertise()
