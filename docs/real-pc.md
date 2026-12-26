@@ -5,7 +5,7 @@ arcane has been started in virtual machines only. This page says what was read a
 ## Try it
 
 1. Write `build/arcane.iso` to a USB stick (with `dd`, or Rufus in "DD" mode), or put it on a Ventoy stick.
-2. In the firmware's settings turn **Secure Boot off** (arcane is not signed, and the firmware then refuses it with its own message, before any code of arcane runs), and SATA disks from "RAID" or "RST" to **AHCI** if you want arcane to see them (NVMe disks behind "VMD" or "RST" should be found as they are; if not, change that too). Windows may then need a change of its own to start: put it back after.
+2. In the firmware's settings turn **Secure Boot off** (arcane is not signed, and the firmware then refuses it with its own message, before any code of arcane runs), and, only if the PC has **one plain disk and no RAID**, SATA disks from "RAID" or "RST" to **AHCI** if you want arcane to see them (NVMe disks behind "VMD" or "RST" should be found as they are; if not, change that too). Windows may then not start until it is put back. Disks that belong to an Intel RAID, or that Optane speeds up, are left out in every setting: arcane does not show them, and the report says so.
 3. Start from the stick. arcane writes to no disk of the PC until you go through its installer.
 4. Use a **USB keyboard and mouse** if those of a laptop do not answer.
 
@@ -38,8 +38,8 @@ It holds: the PC's maker, model and firmware version, the CPU and what it can do
 | Machine checks and NMI | a panic without a word | the banks are said, those the firmware left too; an NMI is counted | injected |
 | A panic at boot on UEFI | black screen | the red screen from the moment memory is mapped | yes |
 | USB Ethernet adapters and docks | CDC (ECM, NCM) and RNDIS | ASIX AX88772 to AX88179A by their own protocol; Realtek's RTL8152, 8153 and 8156 through their second configuration (CDC) | software models of both, as USB devices |
-| Sound of laptops (HD Audio) | the pins as the firmware left them | corrections for about 55 PCs and docks with Realtek codecs, amplifiers by GPIO and EAPD; Intel's controllers with a DSP used without it | the codec of QEMU only |
-| NVMe disks behind Intel VMD or RST | not seen | the PCI bus behind VMD is scanned, and NVMe moved behind the SATA controller by RST found; disks of an Intel RAID are left alone | **no**: host tests |
+| Sound of laptops (HD Audio) | the pins as the firmware left them | corrections for about 55 PCs and docks with Realtek codecs, amplifiers by GPIO and EAPD, each only with the codec and the PC it was written for; Intel's controllers with a DSP used without it | the codec of QEMU only |
+| NVMe disks behind Intel VMD or RST | not seen | the PCI bus behind VMD is scanned, and NVMe moved behind the SATA controller by RST found; any disk inside the PC that Intel's RAID signed, behind these or not, is left out, and so is one whose end cannot be read | **no**: host tests |
 | Card readers on PCI Express | SDHCI only | Realtek's RTS5209, 5227, 5229, 522A, 5249 and 525A | **no**: host tests |
 | Keys of laptops that ACPI tells | nothing | volume, mute, microphone and Wi-Fi of ThinkPads; volume and mute of Asus | **no**: a table made for the tests |
 
@@ -55,9 +55,9 @@ Written from the specifications, with nothing to try them on:
 - **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
 - Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
 - **USB Ethernet**: ASIX's adapters answered a model only, written from OpenBSD's axe and axen. Realtek's have no driver of their own: they are asked for their CDC configuration, and one that has none, or does not carry data in it, will not work. The AX88172 and AX88178 are left out.
-- **Sound of laptops**: the corrections of pins and amplifiers come from OpenBSD and FreeBSD and none was heard. Intel's sound DSP (Skylake and later) is passed by, as OpenBSD does; a PC whose codec hangs behind the DSP alone stays silent. The report has a line with the controller, the codec and the PC's numbers.
-- **NVMe behind Intel VMD or RST**: from FreeBSD's vmd and ahci drivers, tried on models of the registers.
-- **Realtek's card readers**: from OpenBSD's rtsx, tried on a model of the registers, at the card's ordinary high speed (no UHS).
+- **Sound of laptops**: the corrections of pins and amplifiers come from OpenBSD and FreeBSD and none was heard. Intel's sound DSP (Skylake and later) is passed by, as OpenBSD does; a PC whose codec hangs behind the DSP alone stays silent. GPIOs are raised for whole makers in a few cases, as the sources do (HP and Dell with four IDT codecs); for Acer only with six Realtek codecs of about 2006, which is narrower than FreeBSD and a guess: another old Acer may stay silent. The report has a line with the controller, the codec and the PC's numbers.
+- **NVMe behind Intel VMD or RST**: from FreeBSD's vmd and ahci drivers alone (OpenBSD's was not found), tried on models of the registers. Nothing is written that should outlast a restart. What is behind a switch or a Thunderbolt box there is left out. Members of a RAID are known by Intel's signature, in the last block but one, as FreeBSD knows them: those of other makers (AMD, Promise, a RAID made by Windows or Linux) are **not** known, and look like plain disks.
+- **Realtek's card readers**: from OpenBSD's and FreeBSD's rtsx, tried on a model of the registers, at the card's ordinary high speed (no UHS). The lines are set to 3.3 V before a card gets power. How strongly they are driven is FreeBSD's default, not what the PC's maker asked for.
 - **Keys by ACPI**: from OpenBSD's acpithinkpad and acpiasus. Most laptops send the volume keys as ordinary keys, which work already.
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
@@ -66,8 +66,8 @@ Written from the specifications, with nothing to try them on:
 - **Secure Boot**: arcane is not signed.
 - **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
 - **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, sound chips on SoundWire or I2S, and **microphones wired to Intel's DSP** (most laptops since about 2019: no firmware is loaded into it).
-- **SATA disks in RAID mode, and disks that are members of a RAID** (Intel's are known by their signature and never written): choose AHCI in the firmware's settings.
-- **Realtek's RTS5260, RTS5261 and RTL8411 card readers**, and eMMC that only ACPI tells of (some Atom tablets).
+- **SATA disks in RAID mode, and disks that are members of a RAID** (Intel's are known by their signature, and never shown or written, in AHCI mode too).
+- **Realtek's RTS5260, RTS5261, RTL8402 and RTL8411 card readers**, and eMMC that only ACPI tells of (some Atom tablets).
 - **Keys that come by WMI or Intel's "HID events"** (Dell, HP, newer Asus), and the speed of fans.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
