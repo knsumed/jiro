@@ -1170,7 +1170,7 @@ pixel kumi-menu 5 5 d4d4cb
 pixel kumi-menu 119 200 7a1f1f
 pixel kumi-menu 850 180 d4d4cb
 pixel kumi-menu 650 400 161616
-pixel kumi-uefi-text 5 5 000000
+pixel kumi-uefi-text 5 0 000000
 pixel kumi-uefi-text 640 764 000000
 if grep -q "jinxed panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
 # "UEFI firmware settings": OsIndications asks the firmware for its
