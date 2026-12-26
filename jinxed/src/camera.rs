@@ -94,6 +94,23 @@ pub fn forbid(i: usize) -> bool {
     save()
 }
 
+/// `path`, or all in it, is written, moved or replaced: what was there had
+/// the user's leave, not what is there now.
+pub fn changed(path: &str) {
+    if !rules_now().forget(path) {
+        return;
+    }
+    let _ = writeln!(crate::serial::Serial, "camera: {path} changed: what was there may no more");
+    questions().forget(path);
+    snd::silence();
+    if cam().wants {
+        stop();
+        cam().failed = true;
+        wake();
+    }
+    save();
+}
+
 /// The user pressed the button of question `id`.
 pub fn answered(id: u32) -> Result<(), &'static str> {
     let Some((path, n)) = questions().take(id) else { return Ok(()) };
@@ -420,6 +437,11 @@ fn part(p: Part) {
 
 /// Every timer tick.
 pub fn tick(now: u64) {
+    // Whoever logs in to a text session sees no sign.
+    let sign = ui::has_bar();
+    if !sign && snd::listening() {
+        snd::silence();
+    }
     let c = cam();
     if !c.wants {
         return;
@@ -431,7 +453,7 @@ pub fn tick(now: u64) {
         (c.wants, c.failed) = (false, true);
         return wake();
     };
-    if ui::locked() {
+    if ui::locked() || !sign {
         return off();
     }
     if !c.runs {

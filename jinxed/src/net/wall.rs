@@ -28,7 +28,7 @@
 
 use core::fmt::{self, Write};
 
-use crate::fs::Path;
+use crate::fs::{is_within, Path};
 use crate::sha256::Sha256;
 
 pub const PATH: &str = "/arcane/system/firewall.txt";
@@ -125,7 +125,7 @@ impl Rules {
             return true;
         }
         if path.is_empty() {
-            self.keep(|_, p| p != port);
+            self.keep(|_, p, _| p != port);
         }
         let mut line = Line { text: &mut self.text, len: self.len };
         let sep = if path.is_empty() { "" } else { " " };
@@ -138,20 +138,25 @@ impl Rules {
 
     /// Nobody is let in on `port` any more. False if nobody was.
     pub fn close(&mut self, port: u16) -> bool {
-        self.keep(|_, p| p != port)
+        self.keep(|_, p, _| p != port)
     }
 
     /// Takes the `i`th rule away.
     pub fn remove(&mut self, i: usize) -> bool {
-        self.keep(|k, _| k != i)
+        self.keep(|k, _, _| k != i)
+    }
+
+    /// Takes the rules for the program at `path`, or for all in it, away.
+    pub fn forget(&mut self, path: &str) -> bool {
+        self.keep(|_, _, of| of.is_empty() || !is_within(of, path))
     }
 
     /// Only the rules `f` says yes to stay. True if one went.
-    fn keep(&mut self, f: impl Fn(usize, u16) -> bool) -> bool {
+    fn keep(&mut self, f: impl Fn(usize, u16, &str) -> bool) -> bool {
         let (mut from, mut to, mut i) = (0, 0, 0);
         while let Some(n) = self.text[from..self.len].iter().position(|&b| b == b'\n') {
             let line = core::str::from_utf8(&self.text[from..from + n]).unwrap_or("");
-            if rule(line).is_some_and(|(port, _)| f(i, port)) {
+            if rule(line).is_some_and(|(port, path)| f(i, port, path)) {
                 self.text.copy_within(from..from + n + 1, to);
                 to += n + 1;
             }
@@ -235,6 +240,12 @@ impl Questions {
         Some(self.last)
     }
 
+    /// The program at `path` is another now: it may be asked about anew.
+    pub fn forget(&mut self, path: &str) {
+        let who = who(path);
+        self.told.iter_mut().filter(|t| t.0 == who).for_each(|t| *t = (0, 0));
+    }
+
     /// Question `id` is answered: the program and the port it was about.
     pub fn take(&mut self, id: u32) -> Option<(Path, u16)> {
         let q = self.open.iter_mut().find(|q| q.as_ref().is_some_and(|q| q.0 == id))?.take()?;
@@ -271,6 +282,19 @@ mod tests {
         r.on = false;
         assert!(r.lets_in(who("/b"), 8000));
         assert!(!Rules::parse(text(&r).as_bytes()).on);
+    }
+
+    #[test]
+    fn what_is_replaced_has_no_leave() {
+        let mut r = Rules::parse(b"firewall 1\nwall on\nallow 1 /p/a\nallow 2 /p/a\nallow 2 /p/ab\nallow 22\n");
+        assert!(!r.forget("/p/a/x") && !r.forget("/q") && r.forget("/p/a") && !r.forget("/p/a"));
+        assert_eq!(text(&r), "firewall 1\nwall on\nallow 2 /p/ab\nallow 22\n");
+        assert!(r.forget("/p"), "with its folder");
+        assert_eq!(text(&r), "firewall 1\nwall on\nallow 22\n");
+        let (mut q, a) = (Questions::new(), Path::from_str("/p/a").unwrap());
+        assert!(q.ask(&a, 1, |_| false).is_some() && q.ask(&a, 1, |_| false).is_none());
+        q.forget("/p/a");
+        assert!(q.ask(&a, 1, |_| false).is_some(), "it is another program");
     }
 
     #[test]

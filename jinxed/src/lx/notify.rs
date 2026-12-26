@@ -112,6 +112,12 @@ fn wake(id: u8) {
 
 /// `path` changed (`fs::did`).
 pub fn did(path: &str, did: Did) {
+    if !matches!(did, Did::Attributes | Did::Closed) {
+        for p in [path, if let Did::Renamed { to, .. } = did { to } else { path }] {
+            crate::camera::changed(p);
+            crate::firewall::forget(p);
+        }
+    }
     super::attrs::changed(path, did);
     if let Did::Made { .. } = did {
         super::opens::shift(path, super::files::place(path), true);

@@ -99,6 +99,24 @@ memory that is not its own:
 
 Do not run a program you do not trust beside secrets on such a PC.
 
+## What the user lets a program do
+
+- To use the camera or the microphone, or to be reached from the network, a
+  Linux program needs the user's yes, given once and kept. Nothing records
+  while the screen is locked but what did before, nor in a text session, where
+  no sign would show it.
+- That yes belongs to a path, not to what runs. Any program can start an allowed
+  `arecord` or `ffmpeg` and take what it writes: allow a tool like these only
+  if you would allow all the others.
+- When the file at that path, or a folder it is in, is written, replaced,
+  moved or deleted, the yes is forgotten, and the user is asked again: after an
+  update too. A program can still change what an allowed one loads, a library
+  or a script beside it.
+- A question takes no click in its first second, nor in the second after the
+  notes moved: a program cannot slide it under the pointer.
+- A program the user did not start as one of arcane's own drags to other windows
+  only files it may read, and no folders.
+
 ## Other limits
 
 - With SMAP, a call opens the program's memory at the first checked access and

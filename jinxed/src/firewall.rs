@@ -73,6 +73,14 @@ pub fn remove(i: usize) -> bool {
     changed()
 }
 
+/// As `camera::changed`.
+pub fn forget(path: &str) {
+    if all().forget(path) {
+        questions().forget(path);
+        changed();
+    }
+}
+
 /// The Linux program at `path` listens on `port` for others, who are kept
 /// out: the user is asked, once.
 pub fn asks(path: &Path, port: u16) {

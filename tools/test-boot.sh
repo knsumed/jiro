@@ -3325,12 +3325,21 @@ count microphone -eq "$(grep -ac "asks to hear" build/microphone.serial)" 2 "que
 count microphone -ge "$(grep -ac "snd: a break" build/microphone.serial)" 1 "breaks (it may fall behind too)"
 for s in on locked; do colours_in microphone-$s 1000 768 104 28 ff4d4d; done
 if same_box microphone-on microphone-off 1000 768 104 28 not | grep -q PASS; then echo "PASS [microphone] the sign goes"; else echo "FAIL [microphone] the sign stays"; ok=0; fi
-rm build/mic-root/arcane/system/account.txt
+# Allowed already, but whoever logs in to a text session sees no sign: it ends.
+# Another file there has no leave.
+printf 'firewall 1\nwall on\nallow 2 /arcane/home/snd\n' > build/mic-root/arcane/system/camera.txt
+jfs/target/release/mkjfs build/mic.img build/mic-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/mic.img BOOT_EXTRA="-audiodev none,id=snd -device AC97,audiodev=snd" \
+  boot build/arcane.img microphone-session pause3 $(keys "pw") pause4 $(mouse $(keys "run ./snd listen") until:snd:listening pause1 \
+  meta_l-l until:goes:on 922,521 click $(keys "pw") until:text:session pause3 $(keys "rm snd") pause2)
+for l in "snd: failed: the first one hears (errno 13)" "camera: /arcane/home/snd changed"; do serial_has microphone-session "$l"; done
+rm build/mic-root/arcane/system/{account,camera}.txt
 jfs/target/release/mkjfs build/mic.img build/mic-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_DISK=build/mic.img BOOT_EXTRA="-audiodev none,id=snd -device AC97,audiodev=snd" boot build/arcane.img microphone-text $(keys "run ./snd listen") pause3 $(keys "echo still here") pause1
-serial_has microphone-text "snd: failed: the first one hears (errno 13)"
-for n in microphone microphone-text; do serial_lacks $n "jinxed panic"; done
+serial_has microphone-text "snd: failed: two more hear (errno 13)"
+for n in microphone microphone-session microphone-text; do serial_lacks $n "jinxed panic"; done
 rm -rf build/mic-root build/mic.img
 
 # record: the microphone of an AC'97, then the line input and the microphone
