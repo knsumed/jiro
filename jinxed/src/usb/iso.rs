@@ -2,7 +2,7 @@
 //! (a high-speed sound card takes 8000 packets a second, a page holds 255),
 //! and it knows which of its transfers are done.
 
-use super::ring::{Trb, LEN, TYPE_LINK};
+use super::ring::{hand, Trb, LEN, TYPE_LINK};
 
 pub const PAGES: usize = 2;
 /// Transfers one page holds: the last TRB is the link to the next page.
@@ -60,7 +60,7 @@ impl IsoRing {
         trb.control = trb.control & !1 | self.cycle as u32;
         // SAFETY: a TRB of the ring's own pages, which the controller is
         // done with.
-        unsafe { (self.at(self.queued) as *mut Trb).write_volatile(trb) };
+        unsafe { hand(self.at(self.queued) as *mut Trb, trb) };
         self.queued += 1;
         let i = self.queued % (PAGES * EACH);
         if i % EACH == 0 {

@@ -6,6 +6,9 @@
 //! The rings live in memory the controller reads and writes, so every
 //! access is volatile.
 
+use core::ptr::{addr_of, addr_of_mut};
+use core::sync::atomic::{fence, Ordering};
+
 pub const LEN: usize = 256;
 pub const TYPE_NORMAL: u32 = 1;
 pub const TYPE_SETUP: u32 = 2;
@@ -58,6 +61,18 @@ impl Trb {
     }
 }
 
+/// Gives the controller `trb` at `at`: its cycle bit last, as the controller
+/// may look at any time.
+///
+/// # Safety
+/// `at` is a TRB of a ring's own memory that the controller is done with.
+pub unsafe fn hand(at: *mut Trb, trb: Trb) {
+    addr_of_mut!((*at).param).write_volatile(trb.param);
+    addr_of_mut!((*at).status).write_volatile(trb.status);
+    fence(Ordering::Release);
+    addr_of_mut!((*at).control).write_volatile(trb.control);
+}
+
 /// A ring the driver writes: `base` points at `LEN` TRBs, at physical
 /// address `phys` (the same in jinxed's identity map).
 pub struct Ring {
@@ -91,7 +106,7 @@ impl Ring {
     pub fn push(&mut self, mut trb: Trb) -> u64 {
         trb.control = (trb.control & !1) | self.cycle as u32;
         let at = self.phys + (self.index * 16) as u64;
-        unsafe { self.base.add(self.index).write_volatile(trb) };
+        unsafe { hand(self.base.add(self.index), trb) };
         self.index += 1;
         if self.index == LEN - 1 {
             // Hand the link TRB over, and go round: part of the transfer
@@ -144,10 +159,16 @@ impl Events {
 
     /// The next event, if the controller wrote one.
     pub fn next(&mut self) -> Option<Trb> {
-        let t = unsafe { self.base.add(self.index).read_volatile() };
-        if (t.control & 1 == 1) != self.cycle {
+        let at = unsafe { self.base.add(self.index) };
+        // The cycle bit first, the rest once it is right: the controller may
+        // write while this reads, and what was there before would be taken
+        // for what it says.
+        let control = unsafe { addr_of!((*at).control).read_volatile() };
+        if (control & 1 == 1) != self.cycle {
             return None;
         }
+        fence(Ordering::Acquire);
+        let t = unsafe { at.read_volatile() };
         self.index += 1;
         if self.index == self.len {
             self.index = 0;
@@ -181,6 +202,42 @@ mod tests {
         assert_eq!(r.push(Trb::new(TYPE_NORMAL, 7, 0, 0)), 0x1000);
         assert_eq!(mem[0].control & 1, 0);
         assert_eq!(mem[0].param, 7);
+    }
+
+    /// A controller that writes while the driver looks: each event is seen
+    /// once, whole.
+    #[test]
+    fn an_event_is_never_half_read() {
+        use core::sync::atomic::AtomicU64;
+        const N: usize = 4;
+        const EVENTS: u64 = 1_000_000;
+        let mut mem = vec![Trb::default(); N];
+        let base = mem.as_mut_ptr() as u64;
+        let taken = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for k in 0..EVENTS {
+                    while k >= taken.load(Ordering::Acquire) + N as u64 - 1 {
+                        std::hint::spin_loop();
+                    }
+                    let cycle = (k / N as u64 % 2 == 0) as u32;
+                    unsafe { hand((base as *mut Trb).add(k as usize % N), Trb { param: k, status: k as u32, control: cycle }) };
+                }
+            });
+            let mut e = unsafe { Events::new(base as *const Trb, 0, N) };
+            let mut wrong = 0;
+            for k in 0..EVENTS {
+                let t = loop {
+                    match e.next() {
+                        Some(t) => break t,
+                        None => std::hint::spin_loop(),
+                    }
+                };
+                wrong += (t.param != k || t.status != k as u32) as u32;
+                taken.store(k + 1, Ordering::Release);
+            }
+            assert_eq!(wrong, 0, "events half read");
+        });
     }
 
     #[test]
