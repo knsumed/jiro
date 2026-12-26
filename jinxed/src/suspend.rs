@@ -178,13 +178,13 @@ pub fn now() -> Result<u64, Why> {
         serial::write_str("suspend: a CPU did not stop: not asleep\n");
         return Err(Why::Refused);
     };
-    let slept = sleep();
+    let slept = sleep(cpus);
     cpus::again(cpus);
     slept
 }
 
-/// `now`, on the only CPU that runs.
-fn sleep() -> Result<u64, Why> {
+/// `now`, on the only CPU that runs; `others` have been stopped.
+fn sleep(others: u64) -> Result<u64, Why> {
     // Before the disks are looked after: what comes after must be short.
     let kept = media::flush() && {
         lx::shared::write_all();
@@ -215,6 +215,7 @@ fn sleep() -> Result<u64, Why> {
     let slept = power::sleep();
 
     if slept {
+        cpus::reset(others);
         serial::init();
     }
     restore_pci();

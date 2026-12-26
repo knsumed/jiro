@@ -406,9 +406,12 @@ pub fn stack(cpu: usize) -> Option<u64> {
     memory(cpu).map(|at| at + STACK_PAGES * PAGE)
 }
 
+/// To a CPU, for `apic::send`: be as after a reset, until it is told where to
+/// start.
+const INIT: u32 = 0x4500;
+
 /// Starts the CPU with the local APIC `id` as `cpu`. Whether it came up.
 fn start(cpu: usize, id: u32, page: u64) -> bool {
-    const INIT: u32 = 0x4500;
     const STARTUP: u32 = 0x4600;
     let Some(top) = stack(cpu) else { return false };
     gdt::give(cpu, top + FAULT_PAGES * PAGE);
@@ -522,6 +525,15 @@ pub fn alone() -> Option<u64> {
         return None;
     }
     Some(were)
+}
+
+/// The machine woke: the firmware may have started the CPUs `were` for itself
+/// and not waited for them (SeaBIOS). One was seen to spin in its code, which
+/// made all else slow: they do nothing until `again`.
+pub fn reset(were: u64) {
+    if apic::callable().is_some() {
+        each(were & !1).for_each(|c| apic::send(IDS[c].load(Relaxed), INIT));
+    }
 }
 
 /// Starts the CPUs `were` again. One that does not come up stays out, and
