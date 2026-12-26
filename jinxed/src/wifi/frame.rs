@@ -278,7 +278,8 @@ pub struct Bss {
     pub rsn: Rsn,
     pub rsn_raw: Kept,
     pub rsnx_raw: Kept,
-    /// In units of 500 kb/s, without the "basic" bit.
+    /// In units of 500 kb/s, with the "basic" bit, 0x80, on
+    /// those all its stations have to know.
     pub rates: Rates,
     pub ht: bool,
     pub qos: bool,
@@ -330,9 +331,9 @@ impl Bss {
         };
         let mut rates = Rates::default();
         for r in elements(list).filter(|e| matches!(e.0, E_RATES | E_MORE_RATES)).flat_map(|e| e.1) {
-            let r = r & 0x7F;
-            if ALL_RATES[if high { 4 } else { 0 }..].contains(&r) && !rates.r.contains(&r) {
-                rates.r[rates.len as usize] = r;
+            let plain = r & 0x7F;
+            if ALL_RATES[if high { 4 } else { 0 }..].contains(&plain) && !rates.r.iter().any(|o| o & 0x7F == plain) {
+                rates.r[rates.len as usize] = *r;
                 rates.len += 1;
             }
         }
@@ -398,6 +399,7 @@ pub(super) mod tests {
         let rates: (u8, &[u8]) = (E_RATES, &[0x82, 0x84, 0x8B, 0x96, 12, 18, 24, 36]);
         let b = read(&beacon(0x11, &[(E_SSID, b"home"), rates, (E_CHANNEL, &[11]), (E_RSN, RSN_WPA2)])).unwrap();
         assert_eq!((b.name.get(), b.channel, b.security, b.rates.len), (&b"home"[..], 11, Security::Wpa2, 8));
+        assert_eq!(b.rates.r[..8], [0x82, 0x84, 0x8B, 0x96, 12, 18, 24, 36], "the basic ones stay marked");
         assert_eq!(b.rsn_raw.get(), RSN_WPA2);
         let b = read(&beacon(0x11, &[(E_SSID, b"home"), rates, (E_RSN, RSN_WPA3), (E_RSNX, &[0x20])])).unwrap();
         assert_eq!((b.security, b.channel, b.hash_to_element()), (Security::Wpa3, 6, true));
