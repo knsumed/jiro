@@ -1,5 +1,5 @@
-//! Intel's Wi-Fi 6 cards inside PCs: AX200, AX201, AX210, AX211 and their
-//! kin. The card runs Intel's program (`file`), which is asked by messages
+//! Intel's Wi-Fi cards inside PCs: AX200, AX201, AX210, AX211 and their
+//! kin, and those before them (`old`). The card runs Intel's program (`file`), which is asked by messages
 //! (`ask`) and answers through the ring that brings what is heard; it goes to
 //! the channels itself and does the timing. Whoever uses this calls `tick`
 //! often: nothing waits longer than a few milliseconds.
@@ -77,6 +77,7 @@ use crate::memory::PAGE;
 mod air;
 mod boot;
 mod file;
+mod old;
 
 pub use boot::{chip, name};
 
@@ -127,6 +128,10 @@ type Did<T = ()> = Result<T, Stop>;
 pub struct Chip {
     /// AX210 and later.
     third: bool,
+    /// Before Wi-Fi 6: 7, 8 or 9 thousand; else 0.
+    old: u8,
+    /// The first two of the old ones.
+    first: bool,
     program: &'static str,
     /// The data the makers of PCs have for the radio, "" without.
     pnvm: &'static str,
@@ -269,6 +274,7 @@ const C_ALIVE: u32 = 1;
 const C_INIT: u32 = 2;
 const C_PNVM: u32 = 4;
 const C_SCAN: u32 = 8;
+const C_LEARNT: u32 = 16;
 
 /// How long an answer may take (ms).
 const PATIENCE: u64 = 2000;
@@ -297,7 +303,7 @@ pub struct Card<H> {
     commands: Cell<u16>,
     last: Cell<u16>,
     answered: Cell<bool>,
-    answer: RefCell<([u8; 512], usize)>,
+    answer: RefCell<([u8; 2056], usize)>,
     rx: Cell<usize>,
     /// The queue for frames: its number, 0 for none; the next descriptor, and
     /// the first one still on its way; since when it does not move.
@@ -321,6 +327,17 @@ pub struct Card<H> {
     beacon: Cell<(u64, u32, u8, u8)>,
     /// The last frame's number and kind, against copies.
     copy: Cell<(u16, u8)>,
+    // Of the old ones: whether it follows a country's rules, and has 5 GHz.
+    lawful: Cell<bool>,
+    five: Cell<bool>,
+    /// The number of its stay on the access point's channel.
+    event: Cell<u32>,
+    /// The signal, channel and time of the frame that comes next.
+    last_heard: Cell<(i8, u8, u32)>,
+    /// Where in the list of speeds it starts, the frames that went well since
+    /// and those it takes for a step up; and what the card knows of it.
+    pace: Cell<(u8, u8, u8)>,
+    paced: Cell<u8>,
 }
 
 /// A message's text.
@@ -409,7 +426,7 @@ impl<H: Host> Card<H> {
             commands: Cell::new(0),
             last: Cell::new(0),
             answered: Cell::new(true),
-            answer: RefCell::new(([0; 512], 0)),
+            answer: RefCell::new(([0; 2056], 0)),
             rx: Cell::new(0),
             queue: Cell::new(0),
             head: Cell::new(0),
@@ -425,6 +442,12 @@ impl<H: Host> Card<H> {
             asked: RefCell::new(Asked { names: [(0, [0; 32]); ASK_MAX], n: 0, more: [0; 128], len: 0 }),
             beacon: Cell::new((0, 0, 0, 0)),
             copy: Cell::new((0, 0)),
+            lawful: Cell::new(false),
+            five: Cell::new(false),
+            event: Cell::new(0),
+            last_heard: Cell::new((-100, 0, 0)),
+            pace: Cell::new((0, 0, 0)),
+            paced: Cell::new(0),
         }
     }
 
@@ -508,6 +531,16 @@ impl<H: Host> Card<H> {
 
     /// The descriptor `i` of the ring at `ring`, for these parts.
     fn describe(&self, ring: u64, i: u16, parts: &[(u64, usize)]) {
+        if self.old() != 0 {
+            let at = self.at(ring) + (i % RING) as u64 * 128;
+            clear(at, 128);
+            put(at + 3, &[parts.len() as u8]);
+            for (k, (from, len)) in parts.iter().enumerate() {
+                put(at + 4 + 6 * k as u64, &(*from as u32).to_le_bytes());
+                put(at + 8 + 6 * k as u64, &((*len as u16) << 4).to_le_bytes());
+            }
+            return;
+        }
         let at = self.at(ring) + (i % RING) as u64 * 256;
         clear(at, 256);
         for (k, (from, len)) in parts.iter().enumerate() {
@@ -521,6 +554,20 @@ impl<H: Host> Card<H> {
     fn post(&self, cmd: u16, text: &[u8]) {
         let i = self.commands.get();
         let at = self.at(COMMAND);
+        if self.old() != 0 {
+            // Messages without a group have a shorter head.
+            let head = if cmd >> 8 == 0 { 4 } else { 8 };
+            let len = text.len().min(PAGE as usize - 8);
+            if head == 4 {
+                put(at, &[cmd as u8, 0, i as u8, 0]);
+            } else {
+                put(at, &[cmd as u8, (cmd >> 8) as u8, i as u8, 0, len as u8, (len >> 8) as u8, 0, 0]);
+            }
+            put(at + head, &text[..len]);
+            self.describe(COMMANDS, i, &[(at, head as usize + len)]);
+            self.length_old(0, i, 0);
+            return self.go(cmd, i);
+        }
         // The old numbers only count as of group 1 now, but for the answers.
         let group = ((cmd >> 8) as u8).max(1);
         // The one message whose text's version the card asks for.
@@ -530,6 +577,10 @@ impl<H: Host> Card<H> {
         put(at + 8, &text[..len]);
         let first = (8 + len).min(FIRST);
         self.describe(COMMANDS, i, &[(at, first), (at + FIRST as u64, 8 + len - first)][..1 + (len + 8 > FIRST) as usize]);
+        self.go(cmd, i);
+    }
+
+    fn go(&self, cmd: u16, i: u16) {
         self.last.set(cmd);
         self.answered.set(false);
         self.commands.set(i.wrapping_add(1) & self.wrap());
@@ -574,7 +625,12 @@ impl<H: Host> Card<H> {
     fn heard_to(&self) -> usize {
         // SAFETY: the card's own memory, for good.
         let n = unsafe { core::ptr::read_volatile(self.at(RX_STATUS) as *const u16) };
-        n as usize % RX
+        n as usize % self.places()
+    }
+
+    /// The buffers of the ring of what the card brings.
+    fn places(&self) -> usize {
+        if matches!(self.old(), 7 | 8) { 256 } else { RX }
     }
 
     /// What the card brought.
@@ -593,7 +649,7 @@ impl<H: Host> Card<H> {
             self.tables();
             return self.fail("its program stopped");
         }
-        if int & INT_ALIVE != 0 {
+        if int & INT_ALIVE != 0 && self.old() == 0 {
             // Its program made the ring ready: it gets the buffers now.
             self.fill();
             fence(Ordering::SeqCst);
@@ -609,14 +665,15 @@ impl<H: Host> Card<H> {
             // SAFETY: the card's own page, which it does not write to before
             // it gets it back below.
             self.packets(unsafe { core::slice::from_raw_parts_mut((self.mem.get() + (i * RX_SIZE) as u64) as *mut u8, RX_SIZE) }, heard);
-            self.rx.set((i + 1) % RX);
+            self.rx.set((i + 1) % self.places());
         }
         fence(Ordering::SeqCst);
         // The card wants steps of 8.
-        self.h.w32(RX_WRITE_AT, ((to + RX - 1) % RX & !7) as u32);
+        let all = self.places();
+        self.h.w32(self.heard_at(), ((to + all - 1) % all & !7) as u32);
     }
 
-    /// The buffers of the ring of what the card brings.
+    /// The card gets the buffers of that ring.
     fn fill(&self) {
         let third = self.chip.get().is_some_and(|c| c.third);
         for i in 0..RX as u64 {
@@ -630,7 +687,7 @@ impl<H: Host> Card<H> {
         }
     }
 
-    /// The messages in a buffer: several on the AX200, one later.
+    /// The messages in a buffer: several up to the AX200, one later.
     fn packets(&self, b: &mut [u8], heard: &mut dyn FnMut(&mut [u8], i8, u8)) {
         let third = self.chip.get().is_some_and(|c| c.third);
         let mut at = 0;
@@ -685,6 +742,18 @@ impl<H: Host> Card<H> {
             INIT_DONE => C_INIT,
             PNVM_DONE => C_PNVM,
             SCAN_DONE => C_SCAN,
+            // Those of the old ones.
+            old::LOOKED if self.old() != 0 => C_SCAN,
+            old::LEARN if self.old() != 0 => return self.learnt(b),
+            old::SIGNAL if self.old() != 0 => return self.signal(b),
+            old::EVENT_TOLD if self.old() != 0 => {
+                let action = le32(b, 16).filter(|_| le32(b, 8) == Some(self.event.get())).unwrap_or(0);
+                if action & 2 != 0 {
+                    self.event.set(0);
+                }
+                self.guarded.set(action & 2 == 0 && (action & 1 != 0 || self.guarded.get()));
+                0
+            }
             GUARDED => {
                 self.guarded.set(le32(b, 8) == Some(1));
                 0

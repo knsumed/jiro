@@ -15,10 +15,32 @@ pub(super) struct Image {
     pub two: bool,
     /// The length of the AX210's first loader.
     pub loader: u32,
+    /// Of the cards before Wi-Fi 6: the calibrations of the first run, how
+    /// much stays in the PC's memory, what the program can do, and the parts
+    /// of both runs.
+    pub measuring: (u32, u32),
+    pub fetched: u32,
+    pub regions: bool,
+    pub heat: bool,
+    pub parts: [[Part; 16]; 2],
 }
 
-const DAMAGED: Stop = Stop::Fault("its file is damaged");
-const OTHER: Stop = Stop::Fault("its file is of another version");
+/// A part of a program: where in the card it goes, and where it lies here.
+#[derive(Clone, Copy)]
+pub(super) struct Part {
+    pub to: u32,
+    pub from: u64,
+    pub len: u32,
+}
+
+impl Image {
+    pub fn new() -> Image {
+        Image { radio: 0, calibration: (0, 0), two: false, loader: 0, measuring: (0, 0), fetched: 0, regions: false, heat: false, parts: [[Part { to: 0, from: 0, len: 0 }; 16]; 2] }
+    }
+}
+
+pub(super) const DAMAGED: Stop = Stop::Fault("its file is damaged");
+pub(super) const OTHER: Stop = Stop::Fault("its file is of another version");
 
 /// The versions of the messages this driver speaks: command, its version, and
 /// that of what comes back (0: any).
@@ -55,13 +77,13 @@ const PIECES: u64 = 64;
 
 impl<H: Host> Card<H> {
     /// All of `to`, from `at` on in the file.
-    fn exact(&self, name: &str, at: u32, to: &mut [u8]) -> Did {
+    pub(super) fn exact(&self, name: &str, at: u32, to: &mut [u8]) -> Did {
         if self.h.file(name, at, to) == Some(to.len()) { Ok(()) } else { Err(DAMAGED) }
     }
 
     /// The part at `at`: its kind, where its text starts, and its length.
     /// None at the end.
-    fn part(&self, name: &str, at: u32) -> Did<Option<(u32, u32, u32)>> {
+    pub(super) fn part(&self, name: &str, at: u32) -> Did<Option<(u32, u32, u32)>> {
         let mut b = [0; 8];
         match self.h.file(name, at, &mut b) {
             Some(8) => {}
@@ -76,7 +98,7 @@ impl<H: Host> Card<H> {
     }
 
     /// Pages for one of the two files: the same ones after each start.
-    fn room(&self, which: usize, bytes: u64) -> Did<u64> {
+    pub(super) fn room(&self, which: usize, bytes: u64) -> Did<u64> {
         let pages = bytes.div_ceil(PAGE);
         if self.room[which].get().1 < pages {
             self.room[which].set((self.h.pages(pages).ok_or(Stop::Fault("no memory"))?, pages));
@@ -85,22 +107,27 @@ impl<H: Host> Card<H> {
     }
 
     /// The bytes of the file into memory that is the card's.
-    fn lay(&self, name: &str, at: u32, to: u64, len: u32) -> Did {
+    pub(super) fn lay(&self, name: &str, at: u32, to: u64, len: u32) -> Did {
         // SAFETY: the callers have the room, and the card is off or does not
         // know of it yet.
         self.exact(name, at, unsafe { core::slice::from_raw_parts_mut(to as *mut u8, len as usize) })
     }
 
+    /// Whether it is there, and one of Intel's programs.
+    pub(super) fn opens(&self, name: &'static str) -> Did {
+        let mut b = [0; 88];
+        match self.h.file(name, 0, &mut b) {
+            None => Err(Stop::NoFile(name)),
+            Some(88) if b[..8] == [0, 0, 0, 0, 0x49, 0x57, 0x4C, 0x0A] => Ok(()),
+            _ => Err(DAMAGED),
+        }
+    }
+
     /// The card's program, in memory and in the card's list.
     pub(super) async fn load(&self, chip: &Chip) -> Did<Image> {
         let name = chip.program;
-        let mut b = [0; 88];
-        match self.h.file(name, 0, &mut b) {
-            None => return Err(Stop::NoFile(name)),
-            Some(88) if b[..8] == [0, 0, 0, 0, 0x49, 0x57, 0x4C, 0x0A] => {}
-            _ => return Err(DAMAGED),
-        }
-        let mut image = Image { radio: 0, calibration: (0, 0), two: false, loader: 0 };
+        self.opens(name)?;
+        let mut image = Image::new();
         let (mut at, mut size, mut known) = (88, 0, 0u32);
         // Two passes: how much room, then the parts themselves.
         while let Some((kind, from, len)) = self.part(name, at)? {
