@@ -3,6 +3,7 @@
 //! hands it the clicks; what a click changes comes back as an `Effect` for
 //! jinxed to apply and save.
 
+use crate::acpi::devices::DARKEST;
 use crate::bt::host::{self, Order, Question, Status};
 use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
@@ -173,6 +174,8 @@ pub struct View<'a> {
     pub region: Region,
     pub volume: u8,
     pub muted: bool,
+    /// Of a laptop's panel. None if nothing sets it.
+    pub brightness: Option<u8>,
     /// Local time.
     pub now: DateTime,
     /// The clock from the network: on, and what came of it.
@@ -206,6 +209,7 @@ pub enum Effect {
     Picture(usize),
     Bar(Config),
     Volume(u8),
+    Brightness(u8),
     Mute(bool),
     /// The screen at this size.
     Screen(i32, i32),
@@ -255,6 +259,7 @@ pub enum Hit {
     Reset,
     Mode(i32),
     Screen,
+    Brightness,
     Volume,
     Mute,
     Test,
@@ -286,7 +291,7 @@ pub enum Hit {
 
 pub struct Settings {
     pub section: Section,
-    /// A slider held down: `Hit::Size` or `Hit::Volume`.
+    /// A slider held down: `Hit::Size`, `Hit::Volume` or `Hit::Brightness`.
     sliding: Option<Hit>,
     /// The resolution chosen on the page, until it is used.
     mode: Option<(u16, u16)>,
@@ -323,7 +328,7 @@ impl Settings {
     pub fn click(&mut self, v: &View, x: i32, y: i32) -> Effect {
         self.sliding = None;
         let Some(hit) = hit_at(self.section, &self.wifi, v, x, y) else { return Effect::None };
-        if matches!(hit, Hit::Size | Hit::Volume) {
+        if matches!(hit, Hit::Size | Hit::Volume | Hit::Brightness) {
             self.sliding = Some(hit);
         }
         self.apply(v, hit, x)
@@ -422,6 +427,12 @@ impl Settings {
                 let k = (x - t.x).clamp(0, t.w);
                 let vol = ((k * 100 + t.w / 2) / t.w) as u8;
                 if vol == v.volume && !v.muted { Effect::None } else { Effect::Volume(vol) }
+            }
+            Hit::Brightness => {
+                let t = brightness_track();
+                let k = (x - t.x).clamp(0, t.w);
+                let to = (((k * 100 + t.w / 2) / t.w) as u8).max(DARKEST);
+                if v.brightness.is_none_or(|b| b == to) { Effect::None } else { Effect::Brightness(to) }
             }
             Hit::Mute => Effect::Mute(!v.muted),
             Hit::Test => Effect::TestSound,
@@ -634,6 +645,11 @@ pub fn mode_button() -> Rect {
     Rect::new(CX + 212, ROWS_Y + 129, 110, 28)
 }
 
+/// Under the resolution, the refresh rate and the scale.
+pub fn brightness_track() -> Rect {
+    Rect::new(CX, ROWS_Y + 124 + 132 + 16, 260, 12)
+}
+
 pub fn clock_toggle() -> Rect {
     Rect::new(CX, ROWS_Y + 88 + 10, 36, 18)
 }
@@ -798,6 +814,7 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
                 .or_else(|| first(n, &|i| pin_button(i, 2), &Hit::Unpin))
                 .or_else(|| foot_button(RESET_W).contains(x, y).then_some(Hit::Reset))
         }
+        Section::Display if v.brightness.is_some() && brightness_track().inset(-6).contains(x, y) => Some(Hit::Brightness),
         Section::Display if !v.facts.modes.is_empty() => {
             arrows(mode_selector(), x, y).map(Hit::Mode).or_else(|| mode_button().contains(x, y).then_some(Hit::Screen))
         }

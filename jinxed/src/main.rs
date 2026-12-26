@@ -10,6 +10,8 @@ mod cursor;
 mod firewall;
 mod disk;
 mod block;
+mod backlight;
+mod intel;
 mod bluetooth;
 #[cfg(feature = "big-jinxed")]
 mod big;
@@ -437,6 +439,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     if !safe {
         power::start(&mut log);
         i2cbus::start(&mut log);
+        backlight::start(&mut log);
     }
     suspend::read_settings();
     input::read_taste();

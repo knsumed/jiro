@@ -740,7 +740,7 @@ fn taskbar_page(p: &mut Page, v: &View) {
 
 fn display(p: &mut Page, s: &Settings, v: &View) {
     p.group(ROWS_Y - 6, ROWS_Y + 114);
-    p.group(ROWS_Y + 124, ROWS_Y + 124 + 132);
+    p.group(ROWS_Y + 124, ROWS_Y + 124 + if v.brightness.is_some() { 176 } else { 132 });
     let f = v.facts;
     let (w, h) = f.screen;
     let pre = Rect::new(CX, ROWS_Y + 4, 160, 100);
@@ -788,6 +788,14 @@ fn display(p: &mut Page, s: &Settings, v: &View) {
     p.row(ry + 88, "scale", false);
     let seg = |i| Rect::new(CX + i * 70, ry + 94, 70, SEG_H);
     p.segments(&[seg(0), seg(1), seg(2), seg(3)], &["100%", "125%", "150%", "200%"], 0, false);
+    if let Some(b) = v.brightness {
+        p.row(ry + 132, "brightness", false);
+        let t = brightness_track();
+        p.slider(t, b as i32, 100);
+        let mut pc = Buf::<8>::new();
+        let _ = write!(pc, "{b}%");
+        p.said(t.right() + 14, t.y - 2, pc.as_str(), TEXT_BRIGHT);
+    }
     match v.note {
         Some(why) => p.warn(why),
         None if f.modes.is_empty() => p.foot("another resolution needs a display driver", ""),

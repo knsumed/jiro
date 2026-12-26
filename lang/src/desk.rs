@@ -74,6 +74,7 @@ pub const ROWS: &[Row] = &[
     ["display", "affichage", "pantalla", "Bildschirm"],
     ["the screen", "l’écran", "el monitor", "die Anzeige"],
     ["sound", "son", "sonido", "Klang"],
+    ["brightness", "luminosité", "brillo", "Helligkeit"],
     ["what you hear", "ce que vous entendez", "lo que se oye", "was Sie hören"],
     ["bluetooth", "bluetooth", "bluetooth", "Bluetooth"],
     ["wireless devices nearby", "les appareils sans fil proches", "dispositivos inalámbricos cercanos", "drahtlose Geräte in der Nähe"],

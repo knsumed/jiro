@@ -435,6 +435,12 @@ pub fn power_changed(ui: &mut Ui) {
     }
 }
 
+pub fn backlight_changed(ui: &mut Ui) {
+    if ui.prefs.s.section == Section::Display {
+        redraw(ui);
+    }
+}
+
 pub fn bluetooth_changed(ui: &mut Ui) {
     if matches!(ui.prefs.s.section, Section::Bluetooth | Section::Sound) {
         redraw(ui);
@@ -555,6 +561,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         region: jinxed::region::current(),
         volume: if p.muted { p.before } else { sound::volume() },
         muted: p.muted,
+        brightness: crate::backlight::level(),
         now: rtc::now(),
         clock: crate::netdev::clock_state(),
         wall: crate::firewall::rules().on,
@@ -620,6 +627,7 @@ fn apply(ui: &mut Ui, e: Effect) {
             act(ui, jinxed::desktop::Action::TaskbarChanged);
         }
         Effect::Volume(v) => set_volume(ui, v),
+        Effect::Brightness(v) => crate::backlight::set(v),
         Effect::Mute(on) => mute(ui, on),
         Effect::Screen(w, h) => {
             if let Err(why) = super::size::try_out(ui, w, h) {

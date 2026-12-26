@@ -2974,6 +2974,37 @@ for f in firewall firewall2 firewall-text; do
 done
 rm -rf build/firewall-root build/firewall-disk.img
 
+# brightness: a laptop's panel by the machine's ACPI code (tests/acpi/screen.asl:
+# every level set comes out of QEMU's debugcon), from the control centre, the
+# settings and the brightness keys; kept across a start and a sleep. In both
+# looks, and none of it on a PC without such a panel.
+rm -rf build/brightness-root && cp -r build/root build/brightness-root
+echo 30 > build/brightness-root/arcane/system/brightness.txt
+rm -f build/brightness*.img build/brightness*.log build/brightness*.ppm
+jfs/target/release/mkjfs build/brightness-disk.img build/brightness-root >/dev/null
+rm build/brightness-root/arcane/system/appearance.txt
+jfs/target/release/mkjfs build/brightness-glass.img build/brightness-root >/dev/null
+panel="-acpitable file=jinxed/src/acpi/fixtures/screen.aml -debugcon file:build"
+levels() { od -An -v -tu1 "build/$1.log" | xargs; }
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=200 BOOT_DISK=build/brightness-disk.img BOOT_EXTRA="$panel/brightness.log" boot build/arcane.img brightness \
+  meta_l-a pause1 down shot:br-control right right pause1 shot:br-control2 esc $(mouse 302,782 click pause1 250,217 click pause1 shot:br-page 684,459 click pause1) shot:br-page2 \
+  mon:o:/1b:0xb3:0x01 pause16 mon:o:/1b:0xb3:0x02 pause16 alt-tab pause1 $(keys "suspend") $(wake) until:awake:after pause4 $(keys "report") pause2
+serial_has brightness "backlight: 11 levels by the machine's ACPI code, at 70%"
+got=$(levels brightness)
+if [ "$got" = "30 30 40 50 60 50 50" ]; then echo "PASS [brightness] the levels set: $got"
+else echo "FAIL [brightness] the levels set: $got"; ok=0; fi
+same_box br-page br-page2 554 440 260 40 not
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_DISK=build/brightness-disk.img BOOT_EXTRA="$panel/brightness2.log" boot build/arcane.img brightness2 $(keys "cat /arcane/system/brightness.txt")
+if [ "$(levels brightness2)" = 50 ]; then echo "PASS [brightness2] as it was left"
+else echo "FAIL [brightness2] the levels set: $(levels brightness2), expected 50"; ok=0; fi
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_DISK=build/brightness-glass.img BOOT_EXTRA="$panel/brightness3.log" boot build/arcane.img brightness-glass \
+  meta_l-a pause1 down pause1 shot:br-glass right pause1 shot:br-glass2 esc $(keys "go settings") pause3 shot:br-glass-page
+same_box br-glass br-glass2 690 130 380 60 not
+rm -rf build/brightness-root build/brightness-disk.img build/brightness-glass.img
+
 # battery: the machine's ACPI code, with a table more that has a battery,
 # mains, a lid and a temperature (tests/acpi/qemu.asl): in jsh, in the
 # taskbar, in the settings; what they say is changed from QEMU's monitor

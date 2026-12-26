@@ -1,5 +1,5 @@
 //! What the machine's ACPI code knows of the battery, the power supply, the
-//! lid, the buttons and the temperature, and the events that say something
+//! lid, the buttons, the temperature and how bright a panel is, and the events that say something
 //! changed.
 //!
 //! Everything is looked at now and then (`poll`), a slice at a time: a
@@ -45,7 +45,9 @@ const STATE: usize = INFO + BATTERIES;
 const SUPPLY: usize = STATE + BATTERIES;
 const LID: usize = SUPPLY + 1;
 const ZONE: usize = LID + 1;
-const READS: usize = ZONE + ZONES;
+const LEVELS: usize = ZONE + ZONES;
+const LEVEL: usize = LEVELS + 1;
+const READS: usize = LEVEL + 1;
 const REGULAR: u32 = bits(STATE, BATTERIES) | 1 << SUPPLY | bits(ZONE, ZONES);
 
 const fn bits(from: usize, n: usize) -> u32 {
@@ -137,6 +139,39 @@ impl Battery {
 
 const UNKNOWN: u32 = u32::MAX;
 
+/// Screens whose brightness the machine sets, and how many levels each has.
+const PANELS: usize = 8;
+const MAX_LEVELS: usize = 101;
+/// `_ADR` of Intel's graphics on the PCI bus: the panel of a laptop with two
+/// graphics cards is nearly always on it.
+const INTEL_GRAPHICS: u64 = 0x2_0000;
+/// The darkest jinxed goes, in percent: what is on the screen can still be
+/// read.
+pub const DARKEST: u8 = 5;
+
+/// What a panel can be set to (`_BCL`), in percent, darkest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Levels {
+    list: [u8; MAX_LEVELS],
+    n: u8,
+}
+
+impl Levels {
+    pub const NONE: Levels = Levels { list: [0; MAX_LEVELS], n: 0 };
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.list[..self.n as usize]
+    }
+
+    /// The level nearest to `percent`, never one that may be dark unless
+    /// there is no other.
+    pub fn nearest(&self, percent: u8) -> Option<u8> {
+        let all = self.as_slice();
+        let lit = all.iter().filter(|&&l| l >= DARKEST);
+        lit.min_by_key(|l| l.abs_diff(percent)).or(all.last()).copied()
+    }
+}
+
 /// Everything jinxed shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct State {
@@ -174,6 +209,12 @@ pub enum Event {
     Lid { open: bool },
     /// The battery is nearly empty: its percent.
     Low(u8),
+    /// The panel's levels are known, at the start and after a sleep.
+    Levels,
+    /// The panel's level was set, as far as the machine says.
+    Dimmed,
+    /// A key for the brightness: more of it, or less.
+    Brighter(bool),
 }
 
 /// The method being run, and what its value is for.
@@ -187,6 +228,8 @@ enum Job {
     Gpe(u8, bool),
     /// The embedded controller's.
     Query,
+    /// The panel's level is set.
+    Dim,
 }
 
 pub struct Devices<'a> {
@@ -203,6 +246,19 @@ pub struct Devices<'a> {
     controller: u32,
     /// Input devices on I2C.
     inputs: [u32; i2c::MAX],
+    /// Screens with levels, and the one jinxed sets (`ROOT`: none).
+    panels: [u32; PANELS],
+    panel: u32,
+    levels: Levels,
+    /// What the machine says it is at.
+    level: Option<u8>,
+    /// The level to set.
+    want: Option<u8>,
+    /// Steps of the brightness keys that were not told yet.
+    steps: i8,
+    /// To tell: `Event::Levels`, `Event::Dimmed`.
+    has_levels: bool,
+    dimmed: bool,
     /// General events that have a method.
     known: [u8; 32],
     storm: u32,
@@ -244,6 +300,14 @@ impl<'a> Devices<'a> {
             buttons: [ROOT; 2],
             controller: ROOT,
             inputs: [ROOT; i2c::MAX],
+            panels: [ROOT; PANELS],
+            panel: ROOT,
+            levels: Levels::NONE,
+            level: None,
+            want: None,
+            steps: 0,
+            has_levels: false,
+            dimmed: false,
             known: [0; 32],
             storm: 0,
             queries: 0,
@@ -252,7 +316,7 @@ impl<'a> Devices<'a> {
             look: 0,
             regular: 0,
             turn: false,
-            due: bits(HERE, BATTERIES) | 1 << LID,
+            due: bits(HERE, BATTERIES) | 1 << LID | 1 << LEVELS,
             again: 0,
             old: [false; BATTERIES],
             state: State::default(),
@@ -321,6 +385,32 @@ impl<'a> Devices<'a> {
         } else if there && self.machine.is(id, &["PNP0C50", "ACPI0C50"], h) {
             self.state.i2c_inputs += 1;
             put(&mut self.inputs, id);
+        } else if there && self.machine.child(id, b"_BCL").is_some() && self.machine.child(id, b"_BCM").is_some() {
+            put(&mut self.panels, id);
+            let card = self.machine.node(id).parent;
+            if self.panel == ROOT || self.machine.child_int(card, b"_ADR", h) == Some(INTEL_GRAPHICS) {
+                self.panel = id;
+            }
+        }
+    }
+
+    /// What the panel can be set to; empty if the machine has no method for
+    /// it, or did not say yet.
+    pub fn levels(&self) -> &Levels {
+        &self.levels
+    }
+
+    /// The level the machine says the panel is at, in percent.
+    pub fn level(&self) -> Option<u8> {
+        self.level
+    }
+
+    /// Sets the panel to about `percent`, soon (`Event::Dimmed` then). The
+    /// last one asked for counts.
+    pub fn dim(&mut self, percent: u8, now: u64) {
+        self.want = self.levels.nearest(percent);
+        if self.want.is_some() && self.job == Job::Idle {
+            self.wake = now;
         }
     }
 
@@ -478,10 +568,17 @@ impl<'a> Devices<'a> {
     /// When `poll` has something to do again: always later than when it was
     /// last called.
     pub fn next(&self) -> u64 {
-        if self.job == Job::Idle && self.due == 0 { self.wake.max(self.look) } else { self.wake }
+        if self.job == Job::Idle && self.due == 0 && self.want.is_none() { self.wake.max(self.look) } else { self.wake }
     }
 
     fn next_job(&mut self, now: u64, h: &mut impl Host) {
+        if let Some(level) = self.want.take() {
+            if let Some(node) = self.machine.child(self.panel, b"_BCM") {
+                self.machine.start(node, &[level as u64], h);
+                (self.job, self.wake) = (Job::Dim, now);
+                return;
+            }
+        }
         self.turn &= self.due != 0;
         if now >= self.look && !self.turn {
             self.look = now + LOOK_MS;
@@ -539,12 +636,14 @@ impl<'a> Devices<'a> {
         let (at, names): (u32, &[&[u8; 4]]) = match bit {
             LID => (self.lid, &[b"_LID"]),
             SUPPLY => (self.supply, &[b"_PSR"]),
-            ZONE..READS => (self.zones[bit - ZONE], &[b"_TMP"]),
+            ZONE..LEVELS => (self.zones[bit - ZONE], &[b"_TMP"]),
             STATE..SUPPLY if self.state.batteries[bit - STATE].here => (self.batteries[bit - STATE], &[b"_BST"]),
             INFO..STATE if self.state.batteries[bit - INFO].here => {
                 (self.batteries[bit - INFO], if self.old[bit - INFO] { &[b"_BIF", b"_BIX"] } else { &[b"_BIX", b"_BIF"] })
             }
             HERE..INFO => (self.batteries[bit], &[b"_STA"]),
+            LEVELS => (self.panel, &[b"_BCL"]),
+            LEVEL => (self.panel, &[b"_BQC"]),
             _ => (ROOT, &[]),
         };
         names.iter().find_map(|n| self.machine.child(at, n)).filter(|_| at != ROOT)
@@ -554,6 +653,7 @@ impl<'a> Devices<'a> {
         match core::mem::replace(&mut self.job, Job::Idle) {
             Job::Read(bit) => self.took(bit as usize, v, h),
             Job::Gpe(n, true) => self.clear_gpe(n, h),
+            Job::Dim => self.dimmed = true,
             _ => {}
         }
         // An event may be followed by others.
@@ -571,12 +671,37 @@ impl<'a> Devices<'a> {
                 None => self.again |= 1 << LID,
             },
             SUPPLY => self.state.mains = m.as_int(v, h).map(|v| v & 1 != 0),
-            ZONE..READS => {
+            ZONE..LEVELS => {
                 // Tenths of a kelvin; no machine is colder than ice or
                 // hotter than a flame.
                 let c = m.as_int(v, h).map(|v| v.min(1 << 20) as i32 - 2732);
                 self.heat[bit - ZONE] = c.filter(|c| (1..2000).contains(c));
                 self.state.temperature = self.heat.iter().flatten().max().copied();
+            }
+            LEVELS => {
+                // The first two are those for the mains and the battery, and
+                // are among the others.
+                let mut there = [false; MAX_LEVELS];
+                for i in 2..m.count(v).min(2 + 256) {
+                    if let Some(l) = m.int_at(v, i, h).and_then(|l| there.get_mut(l as usize)) {
+                        *l = true;
+                    }
+                }
+                let mut l = Levels::NONE;
+                for (i, _) in there.iter().enumerate().filter(|(_, t)| **t) {
+                    l.list[l.n as usize] = i as u8;
+                    l.n += 1;
+                }
+                // One level is no choice.
+                if l.n >= 2 {
+                    self.levels = l;
+                    self.due |= 1 << LEVEL;
+                }
+            }
+            LEVEL => {
+                // Some answer with the place in the list: that is no level.
+                self.level = m.as_int(v, h).and_then(|v| u8::try_from(v).ok()).filter(|v| self.levels.as_slice().contains(v));
+                self.has_levels = self.levels != Levels::NONE;
             }
             STATE..SUPPLY => {
                 let b = &mut self.state.batteries[bit - STATE];
@@ -655,6 +780,12 @@ impl<'a> Devices<'a> {
                 self.due |= if value == 0x80 { 1 << (STATE + i) | 1 << SUPPLY } else { 1 << (HERE + i) };
             } else if let Some(i) = self.zones.iter().position(|&z| z == node) {
                 self.due |= 1 << (ZONE + i);
+            } else if self.panels.contains(&node) {
+                match value {
+                    0x86 => self.steps = self.steps.saturating_add(1),
+                    0x87 => self.steps = self.steps.saturating_sub(1),
+                    _ => {}
+                }
             }
         }
     }
@@ -680,6 +811,17 @@ impl<'a> Devices<'a> {
             if let (true, Some(open)) = (known, lid) {
                 return Some(Event::Lid { open });
             }
+        }
+        if core::mem::take(&mut self.has_levels) {
+            return Some(Event::Levels);
+        }
+        if core::mem::take(&mut self.dimmed) {
+            return Some(Event::Dimmed);
+        }
+        if self.steps != 0 {
+            let up = self.steps > 0;
+            self.steps -= self.steps.signum();
+            return Some(Event::Brighter(up));
         }
         // Every battery was read before the sum is worth something.
         if self.due & (bits(STATE, BATTERIES) | bits(INFO, BATTERIES)) != 0 || self.job != Job::Idle {

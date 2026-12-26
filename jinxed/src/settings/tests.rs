@@ -80,6 +80,7 @@ impl World {
             region: Region::new(),
             volume: 70,
             muted: false,
+            brightness: None,
             now: DateTime { year: 2026, month: 12, day: 16, hour: 14, minute: 32, second: 0 },
             clock: (true, "set from the network"),
             wall: true,
@@ -195,6 +196,12 @@ fn the_display_page() {
     assert_eq!(s.mode(&w.facts), (1280, 800), "until jinxed did it");
     click(&mut s, &w, arrow(true));
     assert_eq!(s.mode(&w.facts), (800, 600), "round again");
+    // A laptop's panel.
+    let (x, y) = centre(brightness_track());
+    assert_eq!(s.click(&w.view(), x, y), Effect::None);
+    let lit = View { brightness: Some(80), ..w.view() };
+    assert_eq!(s.click(&lit, x, y), Effect::Brightness(50));
+    assert_eq!(s.drag(&lit, 0), Effect::Brightness(5), "never dark");
     // One that is not offered any more.
     w.facts.modes = &[(1280, 800)];
     assert_eq!(s.mode(&w.facts), (1280, 800));

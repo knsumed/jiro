@@ -47,6 +47,9 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// The panel's brightness.
+    Brighter,
+    Darker,
     /// Those of players: start or hold, the next title, the one before, end.
     Play,
     Next,
@@ -71,6 +74,10 @@ const PRINT: u8 = 0x37;
 /// After the E0 prefix too.
 const MUTE: u8 = 0x20;
 const LOUDER: u8 = 0x30;
+/// No standard has these two: they are Dell's, and here USB keyboards' too
+/// (`usb::hid`). Other makers tell them by the ACPI code.
+const BRIGHTER: u8 = 0x06;
+const DARKER: u8 = 0x05;
 const SOFTER: u8 = 0x2E;
 const PLAY: u8 = 0x22;
 const NEXT: u8 = 0x19;
@@ -217,6 +224,8 @@ impl Decoder {
                 0x1C => Some(Key::Enter), // keypad Enter
                 PRINT if !repeat => Some(Key::PrintScreen),
                 MUTE if !repeat => Some(Key::Mute),
+                BRIGHTER => Some(Key::Brighter),
+                DARKER => Some(Key::Darker),
                 LOUDER => Some(Key::VolumeUp),
                 SOFTER => Some(Key::VolumeDown),
                 PLAY if !repeat => Some(Key::Play),
@@ -379,6 +388,7 @@ mod tests {
     fn volume_keys() {
         let keys = press(&mut Decoder::new(), &[0xE0, 0x30, 0xE0, 0x30, 0xE0, 0xB0, 0xE0, 0x2E, 0xE0, 0xAE, 0xE0, 0x20, 0xE0, 0x20, 0xE0, 0xA0, 0xE0, 0x20]);
         assert_eq!(keys, vec![Key::VolumeUp, Key::VolumeUp, Key::VolumeDown, Key::Mute, Key::Mute], "held, Mute is one press");
+        assert_eq!(press(&mut Decoder::new(), &[0xE0, 0x06, 0xE0, 0x86, 0xE0, 0x05]), [Key::Brighter, Key::Darker]);
     }
 
     #[test]

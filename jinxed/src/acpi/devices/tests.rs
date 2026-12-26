@@ -478,3 +478,84 @@ fn numbers_that_mean_nothing() {
         assert_eq!(two_ports(bad), None);
     }
 }
+
+/// The machine `screen.asl` is the table of: its panel's level.
+struct Panel {
+    bare: Bare,
+    keys: u8,
+    set: Vec<u8>,
+}
+
+impl Host for Panel {
+    fn memory(&mut self, at: u64, size: usize, write: Option<u64>) -> Option<u64> {
+        self.bare.memory(at, size, write)
+    }
+    fn port(&mut self, at: u16, size: usize, write: Option<u32>) -> Option<u32> {
+        match (at, write) {
+            (0xE9, Some(v)) => self.set.push(v as u8),
+            (0xB3, None) => return Some(self.keys as u32),
+            (0xB3, Some(v)) => self.keys = v as u8,
+            _ => return self.bare.port(at, size, write),
+        }
+        Some(0)
+    }
+    fn delay(&mut self, us: u32) {
+        self.bare.delay(us)
+    }
+    fn ticks(&mut self) -> u64 {
+        self.bare.ticks()
+    }
+    fn lock(&mut self, take: bool) -> bool {
+        self.bare.lock(take)
+    }
+}
+
+#[test]
+fn a_panels_brightness_and_its_keys() {
+    let mut h = Panel { bare: Bare::new(), keys: 0, set: vec![] };
+    let m = loaded(&[include_bytes!("../fixtures/screen.aml")], &mut h);
+    let mut d = Devices::new(m, events());
+    d.init(&mut h);
+    let mut now = 0;
+    let mut go = |d: &mut Devices, h: &mut Panel, ms: u64| {
+        let end = now + ms;
+        let mut told = vec![];
+        while now < end {
+            told.extend(d.poll(now, h));
+            now = d.next().max(now + 1);
+        }
+        told
+    };
+    assert_eq!(go(&mut d, &mut h, 100), [Event::Levels]);
+    assert_eq!(d.levels().as_slice(), [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100], "Intel's, in order");
+    assert_eq!(d.level(), Some(70));
+    // Many at once: the last one counts.
+    for p in [80, 60, 42] {
+        d.dim(p, 100);
+    }
+    assert_eq!(go(&mut d, &mut h, 100), [Event::Dimmed]);
+    assert_eq!(h.set, [40]);
+    d.dim(0, 200);
+    go(&mut d, &mut h, 100);
+    assert_eq!(h.set, [40, 10], "not dark");
+    h.keys = 1;
+    assert_eq!(go(&mut d, &mut h, 16_000), [Event::Brighter(true)]);
+    h.keys = 2;
+    assert_eq!(go(&mut d, &mut h, 16_000), [Event::Brighter(false)]);
+    // After a sleep it tells its levels again.
+    d.woken(40_000, &mut h);
+    assert!(go(&mut d, &mut h, 41_000).contains(&Event::Levels));
+}
+
+#[test]
+fn the_nearest_level_is_not_dark() {
+    let of = |all: &[u8]| {
+        let mut l = Levels::NONE;
+        l.list[..all.len()].copy_from_slice(all);
+        l.n = all.len() as u8;
+        l
+    };
+    assert_eq!([0, 5, 7, 8, 100].map(|p| of(&[0, 1, 5, 10, 100]).nearest(p)), [5, 5, 5, 10, 100].map(Some));
+    // Only dark ones: the brightest.
+    assert_eq!((of(&[0, 1, 4]).nearest(50), Levels::NONE.nearest(50)), (Some(4), None));
+}

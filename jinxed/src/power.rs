@@ -16,7 +16,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::{self, clock, wake, inb, inl, inw, irq, outb, outl, outw};
-use crate::{disk, mmio, process, rtc, sched, serial, ui};
+use crate::{backlight, disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
 /// type's place; sleep now.
@@ -282,6 +282,27 @@ pub fn i2c_inputs() -> [Option<Result<i2c::Input, i2c::Why>>; i2c::MAX] {
     devices().map_or([None; i2c::MAX], |d| d.i2c_inputs(&mut Hardware))
 }
 
+/// Whether the ACPI code can set how bright the panel is.
+pub fn has_panel() -> bool {
+    panel_levels() != 0
+}
+
+pub fn panel_levels() -> usize {
+    devices().map_or(0, |d| d.levels().as_slice().len())
+}
+
+/// The percent it says the panel is at.
+pub fn panel_level() -> Option<u8> {
+    devices()?.level()
+}
+
+/// Sets the panel to about `percent`, soon (`backlight::dimmed` then).
+pub fn dim(percent: u8) {
+    if let Some(d) = devices() {
+        d.dim(percent, sched::now_ms());
+    }
+}
+
 /// Gives the device that is `node` in the ACPI code its power.
 pub fn power_up(node: u32) {
     if let Some(d) = devices() {
@@ -326,6 +347,13 @@ pub fn poll() {
         Some(Event::Low(percent)) => {
             serial::write_str("power: battery low\n");
             ui::battery_low(percent);
+        }
+        Some(Event::Levels) => backlight::has_levels(),
+        Some(Event::Dimmed) => backlight::dimmed(),
+        Some(Event::Brighter(up)) => {
+            // As a key: it turns a dark screen on again.
+            ui::idle::touched();
+            backlight::key(up, true);
         }
         None => {}
     }

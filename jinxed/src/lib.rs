@@ -23,6 +23,7 @@ pub mod gpt;
 pub mod mac;
 pub mod hda;
 pub mod i2c;
+pub mod igpu;
 pub mod image;
 pub mod install;
 pub mod installer;

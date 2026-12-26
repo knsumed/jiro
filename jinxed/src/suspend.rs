@@ -12,7 +12,7 @@ use lang::key;
 use jinxed::memory::PAGE;
 
 use crate::arch::{intr, irq, ps2mouse};
-use crate::{block, disk, fb, hcd, i2cbus, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
+use crate::{backlight, block, disk, fb, hcd, i2cbus, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
 
 /// Why the machine did not sleep.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,6 +214,7 @@ pub fn now() -> Result<u64, Why> {
         power::reset();
     }
     power::woken();
+    backlight::woken();
     let seconds = (rtc::cmos().unix() - before).max(0) as u64;
     sched::slept(seconds * 1000);
     lx::misc::clock_moved();
