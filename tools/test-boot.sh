@@ -465,7 +465,8 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img gl
 pixel gc-open 720 60 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((720, 60)))')" not
 same_box gc-open gc-set 750 70 300 40 not
 same_box gc-open gc-set 895 130 170 45 not
-same_box gc-shot gc-closed 690 60 380 170
+# (above the lines of text that move when jyu has one more)
+same_box gc-shot gc-closed 690 60 380 140
 serial_has glass-control "screen-20"
 serial_has glass-control "settings: open"
 if grep -q "jinxed panic\|crashed\|^glass: " build/glass.serial build/glass-files.serial build/glass-control.serial 2>/dev/null; then
