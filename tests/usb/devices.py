@@ -17,7 +17,7 @@ Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
       Enter, as words for test-boot.sh's send.
 """
 import os, queue, socket, struct, sys, threading, time
-import bluetooth
+import bluetooth, firmware
 
 def h(s): return bytes.fromhex(s)
 
@@ -64,6 +64,8 @@ FACES = {
     "deaf": (0x1209, 0x0004, "Deaf", [(3, 1, 1, NKRO, 32)]),
     "mute": (0x1209, 0x0005, "Mute", [(3, 1, 1, NKRO, 32)] * 4),
     "dongle": (0x1209, 0x0006, "Radio", [(0xE0, 1, 1, None, 16)]),
+    # Others that want their firmware first.
+    **{n: (*ids, "Radio", [(0xE0, 1, 1, None, 16)]) for n, ids in firmware.IDS.items()},
 }
 
 class Device(threading.Thread):
@@ -143,11 +145,12 @@ class Device(threading.Thread):
                         self.put(8, bytes([0, body[0]]), id)
                     elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
                     elif kind in (15, 16):
+                        if hasattr(self, "polled"): self.polled.set() if kind == 15 else self.polled.clear()
                         if kind == 16: self.log.write("QEMU listens no more, for now\n")
                         self.put(17, bytes([0, body[0]]), id)
                     elif kind == 100: self.control(id, body)
                     elif kind == 101: self.bulk(id, body)
-                    elif kind == 21 and self.name == "dongle": self.cancel(id)
+                    elif kind == 21 and hasattr(self, "cancel"): self.cancel(id)
                     elif kind == 103:
                         self.log.write(f"out {body[4:].hex()}\n")
                         self.put(103, body[:4], id)
@@ -216,11 +219,12 @@ class Dongle(Device):
     """Commands on endpoint 0, events on 81, data on 82 and 02."""
     def __init__(self, folder, name):
         super().__init__(folder, name)
+        self.maker = None
         born = time.monotonic()
         self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(f"{time.monotonic() - born:7.2f} {text}\n"))
         self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
         # Its USB side answers at once, however long the devices think.
-        self.told, self.events = queue.Queue(), queue.Queue()
+        self.told, self.events, self.polled = queue.Queue(), queue.Queue(), threading.Event()
         for work in (self.time, self.work, self.pump): threading.Thread(target=work, daemon=True).start()
 
     def work(self):
@@ -228,11 +232,21 @@ class Dongle(Device):
             do, b = self.told.get()
             with self.turn: do(b)
 
+    def command(self, b):
+        if self.maker and not self.maker.ready: self.maker.command(struct.unpack("<H", b[:2])[0], b[3:])
+        else: self.radio.command(b)
+
+    def acl(self, b):
+        if self.maker and not self.maker.ready: self.maker.bulk(b)
+        else: self.radio.acl(b)
+
     def pump(self):
         """Events, no faster than a slow controller takes them: QEMU throws
-        away what waits too long, which no wire does."""
+        away what waits too long, or comes before it listens, which no wire
+        does."""
         while True:
             b = self.events.get()
+            self.polled.wait()
             if callable(b):
                 b = b()
                 b = struct.pack("<BBH", 0x81, 0, len(b)) + b
@@ -253,10 +267,13 @@ class Dongle(Device):
 
     def plug(self):
         with self.wire: self.asked, self.ready = [], []
+        self.polled.clear()
         with self.turn:
             for q in (self.told, self.events):
                 while not q.empty(): q.get()
             self.radio.reset()
+            # Without power it forgets it.
+            if self.name in firmware.MAKERS: self.maker = firmware.MAKERS[self.name](self.event, self.data, self.radio.log)
         pad = lambda b: bytes(b) + bytes(32 - len(b))
         self.put(4, struct.pack("<I", 1) + pad([0]) + pad([0xE0]) + pad([1]) + pad([1]))
         types, every, mps = [255] * 32, [0] * 32, [0] * 32
@@ -289,7 +306,7 @@ class Dongle(Device):
                 self.asked.append((id, head))
                 return self.flow()
         self.put(101, body[:10], id)
-        self.told.put((self.radio.acl, body[10:]))
+        self.told.put((self.acl, body[10:]))
 
     def cancel(self, id):
         with self.wire:
@@ -298,9 +315,14 @@ class Dongle(Device):
                 self.put(101, struct.pack("<BBHIH", a[1][0], 1, 0, a[1][3], 0), id)
 
     def control(self, id, body):
+        if body[2] >> 5 & 3 == 2 and self.maker:
+            _, req, typ, _, value, index, length = struct.unpack("<BBBBHHH", body[:10])
+            with self.turn: b = self.maker.request(typ, req, value, index, length, body[10:])
+            n = len(b or b"") if typ & 0x80 else len(body) - 10
+            return self.put(100, body[:3] + (b"\4" if b is None else b"\0") + body[4:8] + struct.pack("<H", n) + (b or b""), id)
         if body[2] != 0x20: return super().control(id, body)
         self.put(100, body[:3] + b"\0" + body[4:10], id)
-        self.told.put((self.radio.command, body[10:]))
+        self.told.put((self.command, body[10:]))
 
     def say(self, face, what):
         if what in ("gone", "back"): return super().say(face, what)
@@ -315,7 +337,7 @@ if sys.argv[1] == "type":
 folder, names = sys.argv[1], sys.argv[2:]
 os.makedirs(folder, exist_ok=True)
 open(f"{folder}/say", "w").close()
-devices = {n: {"dongle": Dongle, "ptp": Pad}.get(n, Device)(folder, n) for n in names}
+devices = {n: (Dongle if n == "dongle" or n in firmware.IDS else Pad if n == "ptp" else Device)(folder, n) for n in names}
 for d in devices.values(): d.start()
 with open(f"{folder}/say") as f:
     while True:

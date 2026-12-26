@@ -1,8 +1,9 @@
 //! A Bluetooth adapter on USB: commands on endpoint 0, events and data a
 //! packet a transfer. What they say is in `crate::bluetooth`.
 
+use jinxed::bt::firmware::{Id, OUT};
 use jinxed::bt::host::ACL_MAX;
-use jinxed::usb::bt::{Found, PACKET_MAX};
+use jinxed::usb::bt::{Found, MAKERS, PACKET_MAX};
 
 use super::*;
 use crate::bluetooth;
@@ -42,8 +43,11 @@ pub struct Radio {
     /// For the packets out, and a command.
     out: [u64; TX / 2],
     command: u64,
-    /// The last part of the command the adapter has not taken yet.
-    sent: Option<u64>,
+    /// The request the adapter has not taken yet: where its parts are, and
+    /// how much it asks for.
+    sent: Option<([u64; 3], usize)>,
+    /// How that ended.
+    done: Option<u32>,
     /// Since when it takes no packet.
     full: Option<u64>,
     started: bool,
@@ -71,7 +75,12 @@ impl Radio {
             return;
         }
         if t.endpoint() == 1 {
-            self.sent.take_if(|at| *at == t.param);
+            let good = t.code() == 1 || t.code() == 13;
+            // Refused, it ends at any of its parts.
+            if self.sent.is_some_and(|(at, _)| at[2] == t.param || at.contains(&t.param) && !good) {
+                self.done = Some(t.code());
+            }
+            return;
         } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
@@ -97,7 +106,10 @@ impl Xhci {
             return None;
         }
         // SAFETY: the device's page.
-        let id = unsafe { read_volatile((buf + 8) as *const [u8; 4]) };
+        let id = Id::of(unsafe { &read_volatile(buf as *const [u8; 18]) });
+        if f.own && !MAKERS.contains(&id.vendor) {
+            return None;
+        }
         let mut ring = || self.state.page_for(frames, slot).map(|m| unsafe { Ring::new(m as *mut Trb, m) });
         let (ring_event, ring_in, ring_out) = (ring()?, ring()?, ring()?);
         let mut pages = [0; PAGES];
@@ -132,6 +144,7 @@ impl Xhci {
             out,
             command: buf,
             sent: None,
+            done: None,
             full: None,
             started: false,
             dead: false,
@@ -166,7 +179,9 @@ impl Xhci {
                 r.listen(db, k, i);
             }
         }
+        self.asked();
         bluetooth::tick(now);
+        let Some(r) = self.radio.as_mut() else { return };
         for i in 0..TX {
             if r.tx[i] != 0 {
                 continue;
@@ -184,12 +199,53 @@ impl Xhci {
             r.dead = true;
         }
         // Nothing waits for it here: `handle` hears that it was taken.
-        let Some(c) = r.sent.is_none().then(bluetooth::next_command).flatten() else { return };
-        // SAFETY: a page of the device's, which it is not reading.
-        unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.command as *mut u8, c.len()) };
-        r.ep0.push(Trb::new(ring::TYPE_SETUP, setup(0x20, 0, 0, 0, c.len() as u16), 8, 1 << 6 | 2 << 16));
-        r.ep0.push(Trb::new(ring::TYPE_DATA, r.command, c.len() as u32, 0));
-        r.sent = Some(r.ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | 1 << 16)));
+        // SAFETY: a page of the device's, which it does not use now.
+        let page = unsafe { &mut *(r.command as *mut [u8; OUT]) };
+        let Some(packet) = r.sent.is_none().then(|| bluetooth::next_request(page)).flatten() else { return };
+        let (into, len) = (packet & 0x80 != 0, (packet >> 48) as usize);
+        if into {
+            // Less than it was asked for may come.
+            clear(r.command, OUT);
+        }
+        let first = r.ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | if len == 0 { 0 } else { 2 + into as u32 } << 16));
+        let data = if len == 0 { first } else { r.ep0.push(Trb::new(ring::TYPE_DATA, r.command, len.min(OUT) as u32, (into as u32) << 16)) };
+        let last = r.ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | ((len == 0 || !into) as u32) << 16));
+        r.sent = Some(([first, data, last], if into { len.min(OUT) } else { 0 }));
         wr(db + 4 * r.slot as u64, 1);
     }
+
+    /// Tells how the last request ended, if it did.
+    fn asked(&mut self) {
+        let Some(r) = self.radio.as_mut() else { return };
+        let Some(code) = r.done.take() else { return };
+        let Some((_, len)) = r.sent.take() else { return };
+        let good = code == 1 || code == 13;
+        // SAFETY: a page of the device's, which it does not write now.
+        r.dead |= !bluetooth::ended(good.then(|| unsafe { core::slice::from_raw_parts(r.command as *const u8, len) }));
+        let (slot, next) = (r.slot, r.ep0.next());
+        if code == STALL {
+            self.go_on(slot, next);
+        } else if !good {
+            r.dead = true;
+        }
+    }
+
+    /// From the task that hands an adapter its firmware, between two ticks.
+    fn radio_now(&mut self, now: u64) {
+        if self.radio.is_none() {
+            return;
+        }
+        while let Some(t) = self.events.next() {
+            if self.handle(t, now) {
+                sched::wake_key();
+            }
+        }
+        wr64(self.ir + 0x18, self.events.dequeue());
+        self.radio_tick(now);
+    }
+}
+
+/// Goes on with the Bluetooth adapter, between two ticks.
+pub fn radio_pump(now: u64) {
+    all().for_each(|x| x.radio_now(now));
 }

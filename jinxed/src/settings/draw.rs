@@ -880,7 +880,8 @@ fn bluetooth(p: &mut Page, v: &View) {
         (Some((name, q)), ..) => question(short(&name, NAME), q, &mut said),
         (_, Some(why), _) => said.write_str(tr(why)),
         (_, _, Some((name, what))) if name.as_str().is_empty() => said.write_str(tr(what)),
-        (_, _, Some((name, what))) => write!(said, "{}: {}", short(&name, NAME), tr(what)),
+        // The name of a file is cut nowhere: it says which adapter it is.
+        (_, _, Some((name, what))) => write!(said, "{}: {}", short(&name, if what.contains("firmware") { 40 } else { NAME }), tr(what)),
         _ => Ok(()),
     };
     if !said.as_str().is_empty() {

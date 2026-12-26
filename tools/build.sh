@@ -63,6 +63,13 @@ if tools/make-wifi.sh >/dev/null 2>&1; then
 else
   echo "build: no Wi-Fi firmware (tools/make-wifi.sh failed)" >&2
 fi
+# That of Bluetooth adapters (tools/bluetooth.lock).
+if tools/make-bluetooth.sh >/dev/null 2>&1; then
+  mkdir -p build/root/arcane/system/firmware/bluetooth
+  cp build/bluetooth/* build/root/arcane/system/firmware/bluetooth/
+else
+  echo "build: no Bluetooth firmware (tools/make-bluetooth.sh failed)" >&2
+fi
 
 # ARCANE_STYLE=classic: a disk whose desktop has the flat look (the boot
 # tests know where everything is in it).

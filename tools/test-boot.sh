@@ -3726,6 +3726,8 @@ serial_has usb-ich9 "usb: EHCI port 3: 0 keyboards, 0 mice, 0 hubs, 1 disks"
 # usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
 # QEMU's option for each, on "bus=...,port=..." given after.
 usb_devices() {
+  # Those of the last ones would say that these are there already.
+  rm -f build/usbdev/*.sock
   python3 tests/usb/devices.py build/usbdev "$@" &
   usb_pid=$!
   for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
@@ -3860,6 +3862,30 @@ count bluetooth-hostile -eq "$(grep -ac "bluetooth: paired with" build/bluetooth
 radio_has bluetooth-hostile "a call refused: 15"
 if grep -aq "jinxed panic" build/bluetooth.serial build/bluetooth-again.serial build/bluetooth-hostile.serial; then echo "FAIL [bluetooth-hostile] unexpected panic"; ok=0; fi
 rm -f build/bluetooth-disk.img
+
+# bluetooth-firmware: adapters that do nothing before they have their
+# firmware, one after the other (tests/usb/firmware.py): each compares what it
+# gets with the file, byte for byte, then has to work: Intel's AX200, on UHCI,
+# and AX211, Realtek's RTL8761BU, MediaTek's MT7921, Qualcomm's QCA6174. Then
+# one whose file is not on the disk, one that refuses it, and one that says
+# anything; each time jinxed says so, and goes on.
+usb_devices intel intel2 realtek mediatek atheros newer refuse wild
+plug() { echo "mon:device_add:usb-redir,chardev=c-$1,bus=$2.0,port=1,id=$1 until:$3 pause2 mon:device_del:$1 pause1"; }
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=400 BOOT_UNTIL=60 BOOT_VGA=std \
+  BOOT_EXTRA="-device qemu-xhci,id=x -device piix3-usb-uhci,id=u $(for n in intel intel2 realtek mediatek atheros newer refuse wild; do usb_redir $n; done)" \
+  boot build/arcane.img bluetooth-firmware $(plug intel u ibt-20-1-3.ddc) $(plug intel2 x ibt-0040-0041.ddc) $(plug realtek x Realtek,:started) \
+  $(plug mediatek x MediaTek,:started) $(plug atheros x nvm_usb_00000302.bin) \
+  mon:device_add:usb-redir,chardev=c-newer,bus=x.0,port=1,id=newer until:is:missing pause1 $(keys "bluetooth") pause1 mon:device_del:newer pause1 \
+  $(plug refuse x refuses:its:firmware) $(plug wild x 8087:0032) pause5 $(keys "echo still here") pause1
+kill "$usb_pid"
+for line in "bluetooth: adapter 8087:0029" "ibt-20-1-9.sfi: this firmware file is missing" "bluetooth: the adapter refuses its firmware" "jsh> echo still here"; do
+  serial_has bluetooth-firmware "$line"
+done
+count bluetooth-firmware -eq "$(grep -ac "bluetooth: on, classic and LE" build/bluetooth-firmware.serial)" 5 "adapters that work with their firmware"
+count bluetooth-firmware -eq "$(cat build/usbdev/{intel,intel2,realtek,mediatek,atheros}.log | grep -c "as they should be")" 5 "files that arrived whole"
+count bluetooth-firmware -eq "$(cat build/usbdev/*.log | grep -c "not the")" 0 "files that did not"
+if grep -aq "jinxed panic" build/bluetooth-firmware.serial; then echo "FAIL [bluetooth-firmware] unexpected panic"; ok=0; fi
 
 # bluetooth-audio: headphones played by tests/usb/headphones.py, that decode
 # what they are sent. They become the sound output, with a volume of their

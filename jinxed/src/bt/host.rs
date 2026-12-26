@@ -14,7 +14,7 @@ use super::bonds::{self, Bond, Descriptors};
 use super::hci::{self, Command, Told};
 use super::l2cap::{self, psm, Channels, Event, State as Channel, Welcome};
 use super::smp::{Act, Fault, Keys, Pairing, Port};
-use super::{avdtp, avrcp, bytes, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
+use super::{avdtp, avrcp, bytes, firmware, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
 use crate::settings::Name;
 use lang::key;
 
@@ -343,7 +343,6 @@ pub struct Host {
     now: u64,
     /// The adapter's own address.
     us: Addr,
-    vendor: u16,
     /// It knows classic and LE links.
     does: (bool, bool),
     commands: [Command; 32],
@@ -381,9 +380,8 @@ pub struct Host {
 }
 
 impl Host {
-    /// `text`: the file of the paired devices; `vendor`: who made the
-    /// adapter, by its USB number.
-    pub fn new(room: &'static mut Room, text: &str, vendor: u16) -> Host {
+    /// `text`: the file of the paired devices.
+    pub fn new(room: &'static mut Room, text: &str) -> Host {
         let mut bonds = [None; bonds::MAX];
         let on = bonds::read(text, &mut bonds, &mut room.descriptors);
         let mut h = Host {
@@ -404,7 +402,6 @@ impl Host {
             earlies: 0,
             seen: [None; SEEN],
             bonds,
-            vendor,
             patience: [Patience::default(); bonds::MAX],
             last_id: 0,
             call: None,
@@ -580,14 +577,28 @@ impl Host {
         }
     }
 
-    /// Why an adapter does not start: those of these makers do nothing (or
-    /// not much) before they are given a file that arcane does not have.
-    fn no_answer(&self) -> &'static str {
-        // Intel, Realtek, MediaTek, Qualcomm, and the makers of modules.
-        match self.vendor {
-            0x8087 | 0x0BDA | 0x0E8D | 0x0CF3 | 0x13D3 | 0x0489 | 0x04CA => key!("this adapter needs a firmware arcane does not have"),
-            _ => key!("the adapter does not answer"),
+    /// It is being given its firmware (`firmware`): nothing is sent yet.
+    pub fn prepare(&mut self) {
+        self.state = State::Starting;
+        self.changed = true;
+    }
+
+    /// That did not work.
+    pub fn bare(&mut self, why: firmware::Fault, w: &mut dyn World) {
+        use firmware::{Fault::*, FileName};
+        let (name, why) = match why {
+            Missing(f) => (f, key!("this firmware file is missing")),
+            Damaged(f) => (f, key!("this firmware file is damaged")),
+            Refused => (FileName::default(), key!("the adapter refuses its firmware")),
+            Silent => (FileName::default(), key!("the adapter does not answer")),
+            Unknown => (FileName::default(), key!("this adapter needs a firmware arcane does not have")),
+        };
+        let name = Name::new(core::str::from_utf8(&name).unwrap_or(""));
+        if !name.as_str().is_empty() {
+            w.log(format_args!("bluetooth: no firmware {}", name.as_str()));
         }
+        self.die(why, w);
+        self.say(name, why);
     }
 
     fn say(&mut self, name: Name, what: &'static str) {
@@ -1122,7 +1133,7 @@ impl Host {
         self.waits = None;
         let begun = matches!(opcode, hci::RESET | hci::LOCAL_VERSION | hci::BD_ADDR | hci::LOCAL_FEATURES | hci::BUFFER_SIZE);
         if status != 0 && begun && self.state == State::Starting {
-            self.die(self.no_answer(), w);
+            self.die(key!("the adapter does not answer"), w);
             return None;
         }
         match opcode {
@@ -1132,7 +1143,7 @@ impl Host {
             hci::BD_ADDR if status == 0 => {
                 self.us = Addr { kind: Kind::Public, bytes: bytes(p, 4)? };
                 if self.us.bytes == [0; 6] {
-                    self.die(self.no_answer(), w);
+                    self.die(key!("this adapter needs a firmware arcane does not have"), w);
                 }
             }
             hci::LOCAL_FEATURES if status == 0 => {
@@ -1638,7 +1649,7 @@ impl Host {
         self.now = now;
         let deaf = self.waits.is_some_and(|(sent, heard)| now.saturating_sub(heard) > COMMAND_MS || now.saturating_sub(sent) > 6 * COMMAND_MS);
         if deaf && self.state != State::Dead {
-            return self.die(self.no_answer(), w);
+            return self.die(key!("the adapter does not answer"), w);
         }
         if self.state != State::On {
             return;

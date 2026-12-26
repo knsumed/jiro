@@ -49,7 +49,7 @@ struct Bench {
 
 fn bench(file: &str) -> Bench {
     let room = Box::leak(unsafe { Box::<Room>::new_zeroed().assume_init() });
-    let mut b = Bench { h: Host::new(room, file, 0), w: Outside::default(), told: vec![], sent: vec![], now: 0 };
+    let mut b = Bench { h: Host::new(room, file), w: Outside::default(), told: vec![], sent: vec![], now: 0 };
     b.h.set(true, &mut b.w);
     b.run(30);
     assert_eq!(b.h.state, State::On);
@@ -421,18 +421,20 @@ fn data_may_come_before_its_link() {
 
 #[test]
 fn a_deaf_adapter_is_given_up() {
-    for (vendor, why) in [(0, "the adapter does not answer"), (0x8087, "this adapter needs a firmware arcane does not have")] {
-        let room = Box::leak(unsafe { Box::<Room>::new_zeroed().assume_init() });
-        let (mut h, mut w) = (Host::new(room, "", vendor), Outside::default());
-        h.set(true, &mut w);
-        assert!(h.next_command().is_some() && h.next_command().is_none());
-        for t in 0..600 {
-            h.tick(t * 10, &mut w);
-        }
-        assert_eq!((h.state, h.view().note.unwrap().1), (State::Dead, why));
-        assert!(h.next_command().is_none());
-        assert_eq!(h.order(Order::Search, true, &mut w), Err("bluetooth is off"));
+    let room = Box::leak(unsafe { Box::<Room>::new_zeroed().assume_init() });
+    let (mut h, mut w) = (Host::new(room, ""), Outside::default());
+    h.set(true, &mut w);
+    assert!(h.next_command().is_some() && h.next_command().is_none());
+    for t in 0..600 {
+        h.tick(t * 10, &mut w);
     }
+    assert_eq!((h.state, h.view().note.unwrap().1), (State::Dead, "the adapter does not answer"));
+    assert!(h.next_command().is_none());
+    assert_eq!(h.order(Order::Search, true, &mut w), Err("bluetooth is off"));
+    h.prepare();
+    h.bare(firmware::Fault::Missing(firmware::FileName::of(&[b"ibt-20-1-3.sfi"])), &mut w);
+    let (name, why) = h.view().note.unwrap();
+    assert_eq!((h.state, name.as_str(), why), (State::Dead, "ibt-20-1-3.sfi", "this firmware file is missing"));
 }
 
 /// Any bytes, at any time: no panic, and the adapter's buffers never grow.
