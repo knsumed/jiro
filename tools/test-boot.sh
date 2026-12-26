@@ -3134,7 +3134,7 @@ rm -rf build/brightness-root build/brightness-disk.img build/brightness-glass.im
 
 # graphics-vmware: VMware's adapter, whose framebuffer UEFI set up: arcane
 # leaves it as it is (the driver of Intel's says no word).
-BOOT_EFI=fat BOOT_VGA=vmware BOOT_WAIT=2 boot build/arcane.img graphics-vmware shot:vmware
+BOOT_EFI=fat BOOT_VGA=vmware BOOT_WAIT=2 boot build/arcane.img graphics-vmware until:jyu%:ready pause4 shot:vmware
 serial_has graphics-vmware "screen: 1280x800"
 colours_in vmware 970 0 310 760 232323 48b4dc c9b98f
 if grep -q "left as the firmware set it" build/graphics-vmware.serial; then echo "FAIL [graphics-vmware] taken for Intel's"; ok=0
