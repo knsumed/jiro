@@ -25,6 +25,10 @@ pub struct Chip3081 {
     memory: Vec<(u32, Vec<u8>)>,
     shared: Vec<u32>,
     pub rf: [[u32; 256]; 2],
+    /// Which radio's registers were written, in order; what; and the pause
+    /// that the last one needs, on PCI Express.
+    pub wrote: Vec<(usize, u32, u32)>,
+    pause: Option<u32>,
     /// Long messages and short ones.
     pub told: Vec<[u32; 3]>,
     pub short: Vec<u32>,
@@ -66,6 +70,8 @@ impl Chip3081 {
             memory: vec![],
             shared: vec![0; 256],
             rf: [[0; 256]; 2],
+            wrote: vec![],
+            pause: None,
             told: vec![],
             short: vec![],
             rings: 0,
@@ -83,6 +89,12 @@ impl Chip3081 {
 
     fn set(&mut self, r: usize, v: u32) {
         self.m[r..r + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// What its thermometer says.
+    fn warm(&mut self, v: u32) {
+        self.rf[0][0x42] = v;
+        self.set(if self.model == Model::R22c { 0x3C00 } else { 0x2800 } + 4 * 0x42, v);
     }
 
     fn sipi(&self) -> [usize; 2] {
@@ -147,10 +159,14 @@ impl Chip3081 {
             if at == self.sipi()[i] {
                 let v = self.get(at);
                 self.rf[i][(v >> 20 & 0xFF) as usize] = v & 0xF_FFFF;
+                self.wrote.push((i, v >> 20 & 0xFF, v & 0xF_FFFF));
+                self.pause = Some(13);
             }
             let window = if self.model == Model::R22c { [0x3C00, 0x4C00] } else { [0x2800, 0x2C00] }[i];
             if self.model == Model::R22c && (window..window + 0x400).contains(&at) {
                 self.rf[i][(at - window) / 4] = self.get(at) & 0xF_FFFF;
+                self.wrote.push((i, (at - window) as u32 / 4, self.get(at) & 0xF_FFFF));
+                self.pause = Some(1);
             }
             for k in 0..256 {
                 self.set(window + 4 * k, self.rf[i][k]);
@@ -203,8 +219,15 @@ impl Chip3081 {
                     b.done(None);
                     continue;
                 }
+                // rtw_phy_write_rf_reg_sipi and rtw_phy_write_rf_reg wait so long.
+                if let Some(us) = self.pause.take().filter(|_| b.wires == Wires::Pci) {
+                    assert_eq!(op, Op::Wait(us));
+                }
                 match op {
-                    Op::Read(r, n) => b.done(Some(&self.m[r as usize..][..n as usize])),
+                    Op::Read(r, n) => {
+                        assert_eq!(r % n as u16, 0, "a read of {n} at {r:x}");
+                        b.done(Some(&self.m[r as usize..][..n as usize]));
+                    }
                     Op::File(name, at) => {
                         assert!(name.starts_with("/arcane/system/firmware/rtw882"));
                         let rest = &self.program[(at as usize).min(self.program.len())..];
@@ -253,6 +276,11 @@ fn each_starts_and_joins() {
             assert_eq!(air.told.iter().map(|t| t[0] >> 16).collect::<Vec<_>>(), [0x0D, 0x11]);
             assert_eq!(air.told.iter().map(|t| t[1]).collect::<Vec<_>>(), [12, 16 | 1 << 16]);
             assert_eq!(air.shared[0x38], 0x7700, "without Bluetooth the antenna is its own");
+            if model == Model::R22c {
+                // rtw8822c_hw_spec: .rf_tbl = {rf_b, rf_a}.
+                let first = air.wrote.iter().position(|w| w.0 == 0).unwrap();
+                assert!(first > 500 && air.wrote[..first].iter().all(|w| w.0 == 1), "{first}");
+            }
             b.tune(11, None);
             assert!(air.go(&b, &mut life, &mut now, 900) && b.ready(), "{model:?} at {}", b.step());
             assert_eq!(air.rf[0][0x18] & 0xFF, 11, "{model:?}");
@@ -265,7 +293,19 @@ fn each_starts_and_joins() {
             assert_eq!((&air.m[0x610..0x616], &air.m[0x618..0x61E]), (&OWN[..], &AP[..]));
             assert_eq!(air.told.last().unwrap()[0] >> 16, 0x0E, "calibrated for the channel");
             assert_eq!(air.short[air.short.len() - 2..], [0x101, 0x4003_0040]);
-            assert!(air.go(&b, &mut life, &mut now, 60_000));
+            air.wrote.clear();
+            // Warmer or not: rtw8822c_pwr_track reads 0x7E and starts with bit
+            // 19, the others 0xFC00 with bits 16 and 17.
+            let (at, start) = if model == Model::R22c { (1, vec![1 << 19, 0, 1 << 19]) } else { (10, vec![3 << 16]) };
+            air.warm(30 << at);
+            let told = air.told.len();
+            assert!(air.go(&b, &mut life, &mut now, 30_000));
+            assert_eq!(air.told.len(), told, "as warm as before");
+            let mut warm = air.wrote.iter().filter(|w| w.1 == 0x42).map(|w| w.2 & if at == 1 { 1 << 19 } else { 3 << 16 });
+            assert!(start.iter().all(|s| warm.next() == Some(*s)));
+            air.warm(39 << at);
+            assert!(air.go(&b, &mut life, &mut now, 30_000));
+            assert_eq!(air.told[told..].iter().map(|t| t[0] >> 16).collect::<Vec<_>>(), [0x0E], "calibrated once more");
 
             let mut f = vec![0x88, 0x41, 0, 0];
             f.extend(AP.iter().chain(&OWN).chain(&AP).chain(&[0x50, 1, 0, 0]));
@@ -278,6 +318,20 @@ fn each_starts_and_joins() {
             assert_eq!(b.wrap(&f, false, &mut out).unwrap().0, 0);
             assert_eq!(le32(&out, 1) >> 8 & 31, MANAGEMENT);
         }
+    }
+}
+
+/// GET_EFUSE_HW_CAP_ANT_NUM: bits 21 to 23 of the second word of what the
+/// program tells, which begins at 0x1A2.
+#[test]
+fn a_board_with_one_antenna() {
+    for (says, antennas) in [(1u8, 0x11), (2, 0x33), (0, 0x33), (7, 0x33)] {
+        let b = Bus::new(Model::R22b, WIRES[0]);
+        let mut air = Chip3081::new(Model::R22b, WIRES[0], 3);
+        air.m[0x1A8] = says << 5;
+        let mut life = pin!(run(&b));
+        assert!(air.go(&b, &mut life, &mut 0, 6000));
+        assert_eq!(air.told[1][2] >> 24, antennas, "{says}");
     }
 }
 
