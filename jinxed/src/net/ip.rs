@@ -91,6 +91,8 @@ impl Stack {
                         self.dhcp_in(u.data, now);
                     } else if to_us && self.udp_in((ip.src, u.sport), (ip.dst, u.dport), u.data, now) {
                         // A program's port.
+                    } else if to_us && self.mdns_uses(u.dport) {
+                        self.mdns_in((ip.src, u.sport), u.data, now);
                     } else if u.sport == 53 && to_us {
                         self.dns_in(ip.src, u.dport, u.data, now);
                     }

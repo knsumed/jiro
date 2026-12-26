@@ -1,0 +1,17 @@
+[package]
+name = "print"
+version = "0.1.0"
+edition = "2021"
+description = "print: text and pictures to a printer of the network"
+license = "MIT"
+
+[dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
+jrt = { path = "../../jrt" }
+# Its letters.
+tabi = { path = "../../tabi" }
+# Its picture decoders, and the printers chosen in the settings.
+jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

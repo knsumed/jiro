@@ -34,6 +34,9 @@ pub trait Os {
     fn clip_set(&mut self, text: &str) -> bool;
     fn clip_get(&mut self) -> Option<String>;
     fn time_ms(&mut self) -> u64;
+    /// Prints the file, which was made for that if `once`; false if its name
+    /// is too long.
+    fn print(&mut self, path: &str, once: bool) -> bool;
     /// Shift was down with the last key or click.
     fn shift(&mut self) -> bool;
 }
@@ -66,6 +69,9 @@ impl Os for Jinxed {
     }
     fn time_ms(&mut self) -> u64 {
         jrt::sys::time_ms()
+    }
+    fn print(&mut self, path: &str, once: bool) -> bool {
+        jrt::sys::print_file(path, once)
     }
     fn shift(&mut self) -> bool {
         jrt::window::shift()

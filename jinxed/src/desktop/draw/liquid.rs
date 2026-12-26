@@ -24,8 +24,8 @@ const ROW_A: u8 = 40;
 /// The files of the icons in `ICONS`: the apps in the order of `APPS`, any
 /// other program, the menu's places, then those that are not in the menu.
 pub const ICONS: &str = "/arcane/system/icons/";
-pub const ICON_NAMES: [&str; 15] =
-    ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store", "music", "monitor", "calc", "view", "choose"];
+pub const ICON_NAMES: [&str; 16] =
+    ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store", "music", "monitor", "calc", "camera", "view", "choose"];
 const FIRST_MORE: usize = APPS.len() + 1 + PLACES.len();
 /// Behind the glass, until the user has another wallpaper.
 pub const PICTURE: &str = "/arcane/system/wallpaper.jpg";
@@ -240,6 +240,9 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
             row(c, l.bell);
         }
         crate::control::button(c, l.control, s.control, true);
+        if let Some(r) = l.camera {
+            crate::taskbar::camera_sign(c, r);
+        }
         if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
             crate::battery::draw(c, a, r, false, s);
         }

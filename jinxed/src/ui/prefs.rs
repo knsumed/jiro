@@ -18,13 +18,15 @@ use jinxed::glass::{self, Icon, ICON, ICON_FILE};
 use jinxed::image;
 use jinxed::keyboard::Key;
 use jinxed::memory::PAGE;
+use jinxed::printers::{self, Printer, Printers};
 use jinxed::mouse::gestures::Taste;
 use jinxed::settings::password::Ask;
 use jinxed::storage::health::Health;
 use lang::key;
-use jinxed::settings::{self, Driver, Effect, Facts, Name, Open, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
+use jinxed::settings::{self, Driver, Effect, Facts, Name, Open, Printing, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
 
 use super::{act, Ui};
+use crate::netdev::stack_now;
 use crate::xhci::wifi;
 use crate::{arch, disk, hajime, process, rtc, sched, sound};
 
@@ -69,6 +71,7 @@ pub struct Prefs {
     pictures: [Name; MAX_PICTURES],
     n_pictures: usize,
     note: Option<&'static str>,
+    printers: Printers,
     /// The screen-sized picture: (address, pages), and its size.
     picture: Option<(u64, u64)>,
     picture_size: (i32, i32),
@@ -89,6 +92,7 @@ impl Prefs {
             pictures: [Name::EMPTY; MAX_PICTURES],
             n_pictures: 0,
             note: None,
+            printers: Printers::NONE,
             picture: None,
             picture_size: (0, 0),
             backdrop: None,
@@ -99,6 +103,9 @@ impl Prefs {
 
 /// At boot: the look of appearance.txt (the picture too, if it is one).
 pub fn init(ui: &mut Ui) {
+    let mut text = [0u8; printers::FILE_MAX];
+    let n = disk::files().read(printers::PATH, 0, &mut text).unwrap_or(0);
+    ui.prefs.printers = Printers::parse(&text[..n]);
     let mut text = [0u8; appearance::FILE_MAX];
     let n = disk::files().read(appearance::PATH, 0, &mut text).unwrap_or(0);
     let look = Look::parse(&text[..n]);
@@ -299,6 +306,9 @@ fn log_picture(path: &str, why: &str) {
 pub fn open(ui: &mut Ui, section: Option<Section>) {
     if let Some(s) = section {
         ui.prefs.s.open(s);
+        if s == Section::Printers {
+            find_printers();
+        }
     }
     ui.prefs.note = None;
     find_pictures(ui);
@@ -327,7 +337,7 @@ pub fn closed(ui: &mut Ui, id: u32) -> bool {
 
 /// Each second: the networks near come and go.
 pub fn each_second(ui: &mut Ui) {
-    if ui.prefs.s.section == Section::WiFi {
+    if matches!(ui.prefs.s.section, Section::WiFi | Section::Printers) {
         redraw(ui);
     }
 }
@@ -345,6 +355,7 @@ pub fn has_keys(ui: &Ui) -> bool {
         && match ui.prefs.s.section {
             Section::Account => !hardware().user.as_str().is_empty(),
             Section::WiFi => ui.prefs.s.wifi.asks_secret(),
+            Section::Printers => true,
             _ => false,
         }
 }
@@ -359,6 +370,11 @@ pub fn key(ui: &mut Ui, k: Key) -> bool {
         if let Some(e) = ui.prefs.s.wifi.key(k) {
             apply(ui, e);
         }
+        return true;
+    }
+    if ui.prefs.s.section == Section::Printers {
+        let e = ui.prefs.s.address_key(k);
+        apply(ui, e);
         return true;
     }
     let p = &mut ui.prefs.s.password;
@@ -376,6 +392,60 @@ pub fn key(ui: &mut Ui, k: Key) -> bool {
     }
     redraw(ui);
     true
+}
+
+fn find_printers() {
+    if let Some((s, now)) = stack_now() {
+        s.find_printers(now);
+    }
+}
+
+/// A button of the printers' page.
+fn printing(ui: &mut Ui, what: Printing) {
+    let mut kept = ui.prefs.printers;
+    let found = |i: usize| {
+        let (s, now) = stack_now()?;
+        s.printers(now).0.iter().filter(|p| !kept.has(p)).nth(i.checked_sub(kept.list().len())?).copied()
+    };
+    let new = match what {
+        Printing::Search => return find_printers(),
+        Printing::Test => {
+            crate::process::launch(printers::PRINT, "--tell --test");
+            return;
+        }
+        Printing::Use(i) => {
+            kept.first(i);
+            None
+        }
+        Printing::Remove(i) => {
+            kept.remove(i);
+            None
+        }
+        Printing::Add(i) => found(i),
+        Printing::Typed => {
+            let p = Printer::typed(ui.prefs.s.address.get());
+            if p.is_none() {
+                ui.prefs.note = Some(key!("this is no printer's address"));
+                return;
+            }
+            p
+        }
+    };
+    if new.is_some_and(|p| !kept.add(p)) {
+        ui.prefs.note = Some(key!("too many printers: remove one"));
+        return;
+    }
+    let mut text = Buf::<{ printers::FILE_MAX }>::new();
+    let _ = kept.write(&mut text);
+    if disk::files().write(printers::PATH, text.as_str().as_bytes()).is_err() {
+        ui.prefs.note = Some(key!("not saved: the disk said no"));
+        return;
+    }
+    ui.prefs.printers = kept;
+    if what == Printing::Typed {
+        ui.prefs.s.address.clear();
+    }
+    let _ = writeln!(crate::serial::Serial, "settings: {} printers, {} prints", kept.list().len(), kept.list().first().map_or("none", |p| p.uri()));
 }
 
 /// The same account with a new password. The file is replaced whole, so
@@ -482,16 +552,20 @@ fn let_in(out: &mut [Open; MAX_OPEN]) -> usize {
     let mut n = 0;
     for (port, path) in crate::firewall::rules().each() {
         if let Some(o) = out.get_mut(n) {
-            // The end of a long path says more than its start.
-            let more = path.chars().count().saturating_sub(NAME_MAX - 3);
-            let end = path.char_indices().nth(more).map_or("", |c| &path[c.0..]);
-            let mut to = settings::draw::Buf::<{ 4 * NAME_MAX }>::new();
-            let _ = write!(to, "{}{}", if more > 0 { "…" } else { "" }, end);
-            *o = Open { port, to: Name::new(to.as_str()) };
+            *o = Open { port, to: end_of(path) };
         }
         n += 1;
     }
     n
+}
+
+/// The end of a long path, which says more than its start.
+fn end_of(path: &str) -> Name {
+    let more = path.chars().count().saturating_sub(NAME_MAX - 3);
+    let end = path.char_indices().nth(more).map_or("", |c| &path[c.0..]);
+    let mut to = settings::draw::Buf::<{ 4 * NAME_MAX }>::new();
+    let _ = write!(to, "{}{}", if more > 0 { "…" } else { "" }, end);
+    Name::new(to.as_str())
 }
 
 /// What arcane's disk says of its health, asked again after a minute: the page
@@ -546,6 +620,14 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let n = services(&mut svc);
     let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
     let n_open = let_in(&mut ports);
+    let mut seers = [Name::EMPTY; MAX_SERVICES];
+    let n_seers = seers.iter_mut().zip(crate::camera::allowed()).map(|(s, path)| *s = end_of(path)).count();
+    let now = stack_now();
+    let (found, asking) = now.as_ref().map_or((&[][..], false), |(s, now)| s.printers(*now));
+    let kept = &ui.prefs.printers;
+    let mut printers = [Printer::EMPTY; MAX_SERVICES];
+    let all = kept.list().iter().chain(found.iter().filter(|p| !kept.has(p)));
+    let n_printers = printers.iter_mut().zip(all).map(|(to, p)| *to = *p).count();
     let bluetooth = crate::bluetooth::view();
     let p = &ui.prefs;
     wifi::with_air(|air| {
@@ -560,6 +642,10 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         wall: crate::firewall::rules().on,
         open: &ports[..n_open.min(MAX_OPEN)],
         n_open,
+        printers: &printers[..n_printers],
+        chosen: kept.list().len().min(n_printers),
+        asking,
+        seers: &seers[..n_seers],
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         air: *air,
@@ -582,8 +668,12 @@ pub fn draw(ui: &Ui, c: &mut Canvas, o: Rect) {
 pub fn pointer(ui: &mut Ui, x: i32, y: i32, drag: bool) {
     // The view borrows ui; the settings themselves change after.
     let mut s = core::mem::replace(&mut ui.prefs.s, Settings::new());
+    let was = s.section;
     let effect = with_view(ui, |_, v| if drag { s.drag(v, x) } else { s.click(v, x, y) });
     ui.prefs.s = s;
+    if ui.prefs.s.section == Section::Printers && was != Section::Printers {
+        find_printers();
+    }
     if !drag {
         ui.prefs.note = None;
     }
@@ -660,6 +750,12 @@ fn apply(ui: &mut Ui, e: Effect) {
                 _ => crate::firewall::set_on(matches!(e, Effect::Wall(true))),
             };
             if !kept {
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
+            }
+        }
+        Effect::Printer(p) => printing(ui, p),
+        Effect::Blind(i) => {
+            if !crate::camera::forbid(i) {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
         }

@@ -41,6 +41,8 @@ const icons = {
   services: ['#d08bff', '#7a24d4', `<path fill-rule="evenodd" d="${gear}" ${W} stroke="#fff" stroke-width="4" stroke-linejoin="round"/>`],
   about: ['#8fa3c4', '#3f5480', `<circle cx="50" cy="50" r="30" ${W}/><g fill="B"><circle cx="50" cy="36" r="4.600"/><rect x="45.800" y="45" width="8.400" height="22" rx="4"/></g>`],
   network: ['#4fd8c4', '#0b8f86', `<circle cx="50" cy="50" r="29" ${L(6.5)}/><ellipse cx="50" cy="50" rx="12.500" ry="29" ${L(5)}/><path d="M22 41H78M22 59H78" ${L(5)}/>`],
+  privacy: ['#5fd0a0', '#12875a', `<rect x="17" y="33" width="44" height="35" rx="8" ${W}/><path d="M65 46 80 36c2-1 3 0 3 2v25c0 2-1 3-3 2L65 55Z" ${W} stroke="#fff" stroke-width="2" stroke-linejoin="round"/><circle cx="30" cy="45" r="4" fill="B"/>`],
+  printers: ['#b0b6c4', '#6b7386', `<path d="M33 34V20h34v14" ${W}/><rect x="17" y="32" width="66" height="34" rx="8" ${W}/><rect x="31" y="52" width="38" height="29" rx="3" ${W} stroke="B" stroke-width="4"/><circle cx="71" cy="43" r="3.5" fill="B"/>`],
 };
 
 const svg = ([top, bottom, art]) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs>

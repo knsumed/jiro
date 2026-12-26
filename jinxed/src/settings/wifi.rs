@@ -57,13 +57,13 @@ pub struct Line<const N: usize> {
 }
 
 impl<const N: usize> Line<N> {
-    const EMPTY: Self = Line { b: [0; N], len: 0 };
+    pub(super) const EMPTY: Self = Line { b: [0; N], len: 0 };
 
     pub fn get(&self) -> &str {
         core::str::from_utf8(&self.b[..self.len]).unwrap_or("")
     }
 
-    fn put(&mut self, c: char) {
+    pub(super) fn put(&mut self, c: char) {
         let mut b = [0; 4];
         let c = c.encode_utf8(&mut b).as_bytes();
         if let Some(to) = self.b.get_mut(self.len..self.len + c.len()) {
@@ -72,11 +72,11 @@ impl<const N: usize> Line<N> {
         }
     }
 
-    fn back(&mut self) {
+    pub(super) fn back(&mut self) {
         self.len = self.get().char_indices().next_back().map_or(0, |(i, _)| i);
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         wipe(&mut self.b);
         self.len = 0;
     }

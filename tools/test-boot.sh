@@ -3180,6 +3180,143 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
   rm -f build/headset.sock build/headset.img build/$n-?.wav
 else echo "SKIP [headset] needs aplay (the part alsa)"; fi
 
+# printing: tests/net/printer.py's printers. printing-found: one that is found
+# (mDNS on a QEMU hub beside its own network, where what must not be believed
+# comes first), chosen in the settings, classic look; the test page, a text
+# and a JPEG as it is, from jsh and with Ctrl+P. printing-typed: one typed in
+# by address, in glass, which speaks IPP 1.1 and takes grey URF alone.
+# printing-hostile: ten answers that are none.
+if python3 -c "import PIL" 2>/dev/null; then
+  rm -rf build/printing-root && cp -r build/root build/printing-root
+  mkdir -p build/printing-root/arcane/home/pictures
+  python3 -c '
+from PIL import Image
+i = Image.new("RGB", (600, 300), (255, 255, 255))
+i.paste((255, 0, 0), (0, 0, 300, 300))
+i.save("build/printing-root/arcane/home/pictures/two.jpg", quality=95)
+i.save("build/printing-root/arcane/home/pictures/two halves.png")'
+  printing_boot() { # NAME KIND EXTRA STEPS...
+    local n=$1 kind=$2 extra=$3; shift 3
+    rm -f build/printing.img build/"$n"-pages-*.png
+    jfs/target/release/mkjfs build/printing.img build/printing-root >/dev/null
+    python3 tests/net/printer.py serve "$ipp" "$kind" "build/$n-pages" build/printing-root/arcane/home/pictures/two.jpg & printer=$!
+    BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/printing.img BOOT_EXTRA="-m 1G $extra" boot build/arcane.img "$n" pause3 "$@"
+    kill $printer 2>/dev/null; wait $printer 2>/dev/null
+    if grep "BAD\|Traceback\|EMPTY" "build/$n-pages"; then echo "FAIL [$n] the printer was asked nonsense"; ok=0; else echo "PASS [$n] each byte is right"; fi
+    serial_lacks "$n" "jinxed panic"
+  }
+  printer_has() { if [ "$(grep -cF -- "$2" "build/$1-pages")" = "$3" ]; then echo "PASS [$1] $3 of '$2'"; else echo "FAIL [$1] not $3 of '$2'"; ok=0; fi; }
+  printf 'style classic\n' > build/printing-root/arcane/system/appearance.txt
+  n=printing-found ipp=$(any_port) qport=$(any_port) bport=$(any_port)
+  python3 tests/net/printer.py mdns "$qport" "$bport" "$ipp" build/$n-mdns & finder=$!
+  hub="-netdev user,id=u -netdev hubport,id=h1,hubid=1,netdev=u -netdev dgram,id=d,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport -netdev hubport,id=h2,hubid=1,netdev=d -netdev hubport,id=h0,hubid=1 -device e1000,netdev=h0"
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 printing_boot $n pwg "$hub" $(mouse $(keys "print notes.txt") pause2 $(keys "go settings") pause3 264,632 click pause6 shot:$n-page 1020,222 click pause2 836,508 click pause12 shot:$n-test \
+    alt-tab pause1 $(keys "print notes.txt") until:notes.txt:printed: pause1 $(keys "print pictures/two.jpg") until:two.jpg:printed: pause1 \
+    $(keys "run view pictures/two.jpg") pause3 ctrl-p pause8 esc pause1 $(keys "run edit notes.txt") pause3 z ctrl-p pause8 shot:$n-edit)
+  kill $finder 2>/dev/null
+  serial_has $n "no printer is chosen"
+  serial_has $n "settings: 1 printers, ipp://10.0.2.2:$ipp/ipp/print prints"
+  serial_has $n "notes.txt: printed by Tinta 9"
+  serial_has $n "two.jpg: printed by Tinta 9"
+  if grep "BAD" build/$n-mdns || [ "$(grep -c "asked for printers" build/$n-mdns)" != 3 ]; then echo "FAIL [$n] not three right questions"; ok=0; else echo "PASS [$n] three right questions"; fi
+  printer_has $n "job the test page: image/pwg-raster" 1
+  printer_has $n "2550 x 3300, 24 bits, marked" 1
+  printer_has $n "job notes.txt: image/pwg-raster" 2
+  printer_has $n "2550 x 3300, 8 bits, marked" 2
+  printer_has $n "job two.jpg: image/jpeg" 2
+  printer_has $n "the JPEG is whole" 2
+  rm -f build/printing-root/arcane/system/appearance.txt
+  n=printing-typed ipp=$(any_port)
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 printing_boot $n urf "" $(mouse $(keys "go settings") pause3 264,632 click pause6 shot:$n-none $(keys "nonsense://" ) pause1 shot:$n-bad esc \
+    $(keys "10.0.2.2:$ipp") pause2 shot:$n-page 836,508 click pause15 shot:$n-test alt-tab pause1 $(keys 'print "pictures/two halves.png"') until:halves.png:printed: pause1)
+  serial_has $n "two halves.png: printed by 10.0.2.2"
+  printer_has $n "asked in IPP 2.0: refused" "$(grep -c "asked what it takes\|^job" build/$n-pages)"
+  printer_has $n "job the test page: image/urf" 1
+  printer_has $n "job two halves.png: image/urf" 1
+  printer_has $n "4961 x 7016, 8 bits, marked" 2
+  n=printing-hostile ipp=$(any_port)
+  printf 'printers 1\nipp://10.0.2.2:%s/ipp/print\tbad\n' "$ipp" > build/printing-root/arcane/system/printers.txt
+  tries=(); for i in 1 2 3 4 5 6 7 8 9; do tries+=($(keys "print notes.txt") pause3); done
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_UNTIL=90 printing_boot $n hostile "" "${tries[@]}" $(keys "print notes.txt") until:timed:out pause1 $(keys "where")
+  if [ "$(grep -c "^hostile:" build/$n-pages)" = 10 ]; then echo "PASS [$n] all ten were there"; else echo "FAIL [$n] not all ten were there"; ok=0; fi
+  if [ "$(grep -ac "notes.txt: what answers there is no printer" build/$n.serial)" = 7 ] && [ "$(grep -ac "notes.txt: this printer takes nothing" build/$n.serial)" = 2 ]; then echo "PASS [$n] each was let go"; else echo "FAIL [$n] not each was let go"; ok=0; fi
+  if [ "$(tail -c 300 build/$n.serial | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on"; else echo "FAIL [$n] jsh does not go on"; ok=0; fi
+  rm -rf build/printing-root build/printing.img build/printing-*-pages-*.png
+fi
+
+# camera: tests/usb/webcam.py plugs webcams in that QEMU has not, over
+# isochronous (with a microphone in it) and bulk transfers, in the classic
+# look and in glass: the user is asked, the picture is there and moves, the
+# bar says so, a photo is saved; a Linux program as <linux/videodev2.h> has
+# it, raw and JPEG; taken out while it is on; the settings take the leave back.
+# camera-lock: off while the screen is locked, and on after. camera-text: no
+# bar, no camera. camera-hostile: one bad camera after the other, then a good.
+if python3 -c "import PIL" 2>/dev/null; then
+  rm -rf build/camera-root && cp -r build/root build/camera-root
+  gcc -static -O2 -Wall -o build/camera-root/arcane/home/video tests/linux/glibc/video.c
+  usb="-m 1G -device qemu-xhci,id=xhci -chardev socket,id=c,path=build/camera.sock,server=on,wait=off -device usb-redir,bus=xhci.0,chardev=c,id=cam"
+  camera_boot() { # NAME KIND STEPS...
+    local n=$1 kind=$2; shift 2
+    rm -f build/camera.sock build/camera.img
+    jfs/target/release/mkjfs build/camera.img build/camera-root >/dev/null
+    PYTHONUNBUFFERED=1 python3 tests/usb/webcam.py "$kind" build/camera.sock > "build/$n.log" & webcam=$!
+    BOOT_TIMEOUT=${BOOT_TIMEOUT:-280} BOOT_VGA=${BOOT_VGA:-std} BOOT_WAIT=3 BOOT_DISK=build/camera.img BOOT_EXTRA="$usb" boot build/arcane.img "$n" pause3 "$@"
+    kill $webcam 2>/dev/null; wait $webcam 2>/dev/null
+    if grep "BAD\|Traceback" "build/$n.log"; then echo "FAIL [$n] the camera was asked nonsense"; ok=0; fi
+    serial_lacks "$n" "jinxed panic"
+  }
+  for kind in iso bulk; do
+    n=camera-$kind
+    if [ $kind = iso ]; then allow=1120,733 bar="1000 768 104 28"; else allow=1120,118 bar="940 2 110 24"; rm -f build/camera-root/arcane/system/appearance.txt; fi
+    # shellcheck disable=SC2046
+    camera_boot $n $kind $(mouse $(keys "run camera") until:camera.jx:asks pause2 shot:$n-ask $allow click until:camera:on pause4 shot:$n-live1 pause1 shot:$n-live2 spc pause4 shot:$n-photo \
+      esc pause4 shot:$n-off $(keys "ls pictures" "run video") until:video:asks pause3 click until:video:ok pause2 \
+      $(keys "go settings") pause3 264,600 click pause2 shot:$n-privacy alt-tab pause1 $(keys "cat /arcane/system/camera.txt" "run camera") pause3 mon:device_del:cam pause4 shot:$n-out esc pause1 $(keys "where"))
+    for l in "camera.jx asks to see" "camera.jx may see" "camera: on, 640x480 MJPG" "video: MJPG Motion-JPEG 640x480 1/30 1/15" "home/video may see" "camera: on, 320x240" \
+      "video: 10 of 10 raw pictures are right" "video: ok" ".png" "allow 1 /arcane/home/video"; do serial_has $n "$l"; done
+    if [ "$(grep -c "camera: on" build/$n.serial)" = "$(grep -c "camera: off" build/$n.serial)" ]; then echo "PASS [$n] off each time"; else echo "FAIL [$n] not off each time"; ok=0; fi
+    if grep -q "format 1 frame 1 time 333333" build/$n.log && ! grep -q "commit format [^12]" build/$n.log; then echo "PASS [$n] both formats were agreed on"; else echo "FAIL [$n] what was agreed on"; ok=0; fi
+    # Two of the bars that stay in their place.
+    pixel_near $n-live1 680 400 ff00ff
+    pixel_near $n-live1 800 400 ff0000
+    same_box $n-live1 $n-live2 340 200 600 100 not
+    # shellcheck disable=SC2086
+    colours_in $n-live1 $bar ff4d4d
+    # shellcheck disable=SC2086
+    if ! same_box $n-live1 $n-out $bar not | grep -q PASS; then echo "FAIL [$n] the sign stays"; ok=0; else echo "PASS [$n] the sign goes"; fi
+    if [ "$(tail -c 300 "build/$n.serial" | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on"; else echo "FAIL [$n] jsh does not go on"; ok=0; fi
+  done
+  # Allowed already, with an account to lock for. The last lines of the log
+  # are of the locked time.
+  printf 'firewall 1\nwall on\nallow 1 /arcane/system/programs/camera.jx\n' > build/camera-root/arcane/system/camera.txt
+  printf 'style classic\n' > build/camera-root/arcane/system/appearance.txt
+  python3 -c '
+import hashlib
+salt = bytes(16)
+print(f"arcane account 1\nname pao\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/camera-root/arcane/system/account.txt
+  n=camera-lock
+  # shellcheck disable=SC2046
+  camera_boot $n bulk $(keys "pw") pause4 $(keys "run camera") until:camera:on pause3 shot:$n-1 meta_l-l until:login:locked pause4 shot:$n-2 $(keys "pw") pause5 shot:$n-3 esc pause1
+  if [ "$(grep -ao "camera: on\|camera: off\|login: locked" build/$n.serial | tr -d '\n')" = "camera: onlogin: lockedcamera: offcamera: oncamera: off" ]; then echo "PASS [$n] off while locked, then on"
+  else echo "FAIL [$n] not off while locked, or not on after"; ok=0; fi
+  rm build/camera-root/arcane/system/account.txt
+  n=camera-text
+  # shellcheck disable=SC2046
+  BOOT_VGA=cirrus camera_boot $n iso $(keys "run video refused") pause3
+  serial_has $n "video: refused"
+  serial_lacks $n "camera: on"
+  n=camera-hostile
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_UNTIL=150 camera_boot $n hostile $(keys "run camera") pause5 shot:$n-1 pause100 shot:$n-2 esc pause2 $(keys "where")
+  if [ "$(grep -c "^now " build/$n.log)" = 14 ]; then echo "PASS [$n] all fourteen were there"; else echo "FAIL [$n] not all were there"; ok=0; fi
+  pixel_near $n-2 680 400 ff00ff
+  if [ "$(tail -c 300 "build/$n.serial" | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on"; else echo "FAIL [$n] jsh does not go on"; ok=0; fi
+  rm -rf build/camera-root build/camera.img build/camera.sock
+fi
+
 # procfs: /proc, /sys and /dev: our test (tests/linux/proc.c), then programs
 # that read them, unmodified, from Alpine (tools/make-procps.sh): ps, top,
 # free, uptime, lsof... of procps-ng, and busybox's own.

@@ -60,6 +60,7 @@ pub const DATE: u64 = 58;
 pub const PLAY: u64 = 59;
 pub const MACHINE: u64 = 60;
 pub const STOP: u64 = 61;
+pub const CAMERA: u64 = 62;
 
 /// jinxed's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -81,7 +82,7 @@ pub unsafe fn call(n: u64, a: u64, b: u64, c: u64) -> u64 {
 
 /// A value as jinxed reads it: `[len: u64][bytes]`, 8-aligned, in the
 /// program's memory.
-pub(crate) struct Value {
+pub struct Value {
     words: Vec<u64>,
 }
 
@@ -337,6 +338,12 @@ pub fn launch(path: &str, args: &str) -> Option<u32> {
     }
 }
 
+/// Prints the file at `path` (Ctrl+P), and deletes it after if it was made
+/// for that; a notification says what came of it. As `launch`.
+pub fn print_file(path: &str, once: bool) -> bool {
+    launch("/arcane/system/programs/print.jx", &alloc::format!("--tell {}{}", if once { "--once " } else { "" }, path)).is_some()
+}
+
 /// `path`, from the folder this program was started in, as a path from `/`
 /// without `.` nor `..`.
 pub fn full_path(path: &str) -> Option<alloc::string::String> {
@@ -531,6 +538,44 @@ pub fn screenshot() -> Option<alloc::string::String> {
 pub fn random<const N: usize>() -> Option<[u8; N]> {
     let mut buf = Value::zeroed(N);
     (unsafe { call(RANDOM, buf.addr(), 0, 0) } == 0).then(|| buf.bytes_mut().try_into().ok()).flatten()
+}
+
+/// Why the camera is not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoCamera {
+    /// None is plugged in.
+    None,
+    /// Another program has it.
+    Busy,
+    /// The user was asked; call again.
+    Asked,
+    No,
+}
+
+/// Opens the camera for pictures no larger than `w` x `h`, if it has such:
+/// how their pixels are (`jinxed::usb::video::Kind`), and their size. Only
+/// for arcane's own programs.
+pub fn open_camera(w: u16, h: u16) -> Result<(u8, u16, u16), NoCamera> {
+    match unsafe { call(CAMERA, 1, (w as u64) << 16 | h as u64, 0) } {
+        FAIL => Err(NoCamera::None),
+        n if n == FAIL - 1 => Err(NoCamera::Busy),
+        n if n == FAIL - 2 => Err(NoCamera::Asked),
+        n if n == FAIL - 3 => Err(NoCamera::No),
+        n => Ok(((n >> 32) as u8, (n >> 16) as u16, n as u16)),
+    }
+}
+
+/// The newest picture of the open camera into `buf`, and its length: 0 if
+/// there is none since the last one. `None` if it is gone.
+pub fn camera_picture(buf: &mut Value) -> Option<usize> {
+    match unsafe { call(CAMERA, 2, buf.addr(), 0) } {
+        FAIL => None,
+        n => Some((n as usize).min(buf.len())),
+    }
+}
+
+pub fn close_camera() {
+    unsafe { call(CAMERA, 3, 0, 0) };
 }
 
 /// Seconds since 1970, by the clock on the wall.

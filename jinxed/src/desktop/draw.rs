@@ -94,7 +94,7 @@ impl Assets {
                 asset!("menu-browser"),
                 asset!("menu-settings"),
             ],
-            more: [asset!("menu-store"), asset!("menu-music"), asset!("menu-monitor"), asset!("menu-calc")],
+            more: [asset!("menu-store"), asset!("menu-music"), asset!("menu-monitor"), asset!("menu-calc"), asset!("menu-camera")],
             bar: [asset!("bar-jyu"), asset!("bar-paint"), asset!("bar-app")],
             logo_24: asset!("logo-24"),
             logo_40: asset!("logo-40"),

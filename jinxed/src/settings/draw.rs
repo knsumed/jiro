@@ -98,6 +98,15 @@ impl Page<'_, '_> {
         self.write(x, y, s, col, &self.a.label())
     }
 
+    /// The start of `s` that fits in `w` pixels, or its end.
+    fn cut<'b>(&self, mut s: &'b str, w: i32, end: bool) -> &'b str {
+        let mut left = s.chars();
+        while self.a.name().width(s) > w && if end { left.next() } else { left.next_back() }.is_some() {
+            s = left.as_str();
+        }
+        s
+    }
+
     /// A name or a value, as it is.
     fn raw(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
         self.write(x, y, s, col, &self.a.name())
@@ -379,6 +388,8 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Services => services(&mut p, v),
         Section::About => about(&mut p, v),
         Section::Network => network(&mut p, v),
+        Section::Privacy => privacy(&mut p, v),
+        Section::Printers => printers(&mut p, s, v),
     }
     if mac {
         return;
@@ -520,6 +531,19 @@ fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
             p.c.disc(ox + x + 7, oy + y + 7, 6, bg);
             p.fill(r(7, 3, 1, 1), col);
             p.fill(r(7, 6, 1, 5), col);
+        }
+        // A printer, and its paper.
+        Section::Printers => {
+            p.frame(r(3, 0, 8, 5), col);
+            p.frame(r(0, 4, 14, 6), col);
+            p.frame(r(3, 8, 8, 6), col);
+        }
+        // A camera.
+        Section::Privacy => {
+            p.frame(r(0, 3, 10, 9), col);
+            for k in 0..4 {
+                p.fill(r(10 + k, 7 - k, 1, 2 * k + 1), col);
+            }
         }
         // A machine over two.
         Section::Network => {
@@ -1225,6 +1249,62 @@ fn network(p: &mut Page, v: &View) {
         let _ = say!(more, "and {} more", v.n_open - n);
     }
     p.foot("to open a port: firewall allow <port>, in jsh", more.as_str());
+}
+
+fn printers(p: &mut Page, s: &Settings, v: &View) {
+    let n = v.printers.len().min(MAX_SERVICES);
+    let t = Rect::new(PX, ROWS_Y, PR - PX, 26 + n.max(1) as i32 * 30);
+    p.table(t, &[(12, "printer"), (260, "address")]);
+    for (i, q) in v.printers.iter().take(n).enumerate() {
+        let r = service_row(i);
+        if p.mac && i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
+        }
+        // The one that prints is lit.
+        p.dot(r.x + 12, r.y + 12, i == 0 && v.chosen > 0);
+        let place = crate::printers::place(q.uri());
+        for (x, w, text) in [(26, 226, q.name()), (260, 176, place.map_or("", |p| p.host))] {
+            let text = p.cut(text, w, false);
+            p.raw(r.x + x, r.y + 7, text, if i < v.chosen { TEXT_BRIGHT } else { DIM });
+        }
+        if i > 0 && i < v.chosen {
+            p.button(use_button(i), "use", false);
+        }
+        p.button(service_button(i), if i < v.chosen { "remove" } else { "add" }, false);
+    }
+    if n == 0 {
+        p.text(t.x + 12, t.y + 32, if v.asking { "looking for printers" } else { "no printer answers" }, GREY);
+    }
+    let f = address_field();
+    p.text(PX, f.y + 5, "address", DIM);
+    let typed = p.cut(s.address.get(), f.w - 24, true);
+    p.field(f, typed, true);
+    let x = f.x + 11 + p.a.name().width(typed);
+    p.fill(Rect::new(x, f.y + 5, 2, 16), TEXT);
+    for (i, (name, main)) in [("add", false), ("search again", false), ("print a test page", true)].into_iter().enumerate() {
+        if i < 2 || v.chosen > 0 {
+            p.button(printer_button(i), name, main);
+        }
+    }
+    p.foot("print FILE in jsh, ctrl+p in edit and view", if v.asking { "looking for printers" } else { "" });
+}
+
+fn privacy(p: &mut Page, v: &View) {
+    let n = v.seers.len().min(MAX_SERVICES);
+    let t = Rect::new(PX, ROWS_Y, PR - PX, 26 + n.max(1) as i32 * 30);
+    p.table(t, &[(12, "may use the camera")]);
+    for (i, s) in v.seers.iter().take(n).enumerate() {
+        let r = service_row(i);
+        if p.mac && i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
+        }
+        p.raw(r.x + 12, r.y + 7, s.as_str(), TEXT_BRIGHT);
+        p.button(service_button(i), "forbid", false);
+    }
+    if n == 0 {
+        p.text(t.x + 12, t.y + 32, "nothing: a program that wants to makes arcane ask you", GREY);
+    }
+    p.foot("the camera is off while the screen is locked", "");
 }
 
 fn about(p: &mut Page, v: &View) {

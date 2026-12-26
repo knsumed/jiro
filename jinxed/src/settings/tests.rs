@@ -55,6 +55,8 @@ struct World {
     pictures: Vec<Name>,
     services: Vec<Service>,
     open: Vec<Open>,
+    printers: Vec<Printer>,
+    chosen: usize,
     facts: Facts<'static>,
     bluetooth: Option<crate::bt::host::View>,
 }
@@ -68,6 +70,8 @@ impl World {
             pictures: vec![Name::new("sea.png"), Name::new("hills.jpg")],
             services: vec![svc("clock", true), svc("logger", false)],
             open: vec![Open { port: 22, to: Name::EMPTY }, Open { port: 8000, to: Name::new("/arcane/linux/usr/bin/python3.12") }],
+            printers: Vec::new(),
+            chosen: 0,
             facts: facts(),
             bluetooth: None,
         }
@@ -85,6 +89,10 @@ impl World {
             wall: true,
             open: &self.open,
             n_open: self.open.len(),
+            printers: &self.printers,
+            chosen: self.chosen,
+            asking: false,
+            seers: &self.pictures,
             pictures: &self.pictures,
             services: &self.services,
             air: AIR,
@@ -367,6 +375,38 @@ fn the_accent_is_on_the_chosen_section() {
 }
 
 #[test]
+fn printers_are_chosen_and_typed() {
+    let (mut s, mut w) = (Settings::new(), World::new());
+    s.open(Section::Printers);
+    let on = |s: &mut Settings, w: &World, r: Rect| click(s, w, r);
+    assert_eq!(on(&mut s, &w, printer_button(1)), Effect::Printer(Printing::Search));
+    assert_eq!(on(&mut s, &w, printer_button(2)), Effect::None);
+    assert_eq!(on(&mut s, &w, service_button(0)), Effect::None);
+    (w.printers, w.chosen) = (vec![Printer::typed("10.0.2.2").unwrap(); 3], 2);
+    assert_eq!(on(&mut s, &w, printer_button(2)), Effect::Printer(Printing::Test));
+    assert_eq!(on(&mut s, &w, service_button(1)), Effect::Printer(Printing::Remove(1)));
+    assert_eq!(on(&mut s, &w, service_button(2)), Effect::Printer(Printing::Add(2)));
+    assert_eq!(on(&mut s, &w, use_button(1)), Effect::Printer(Printing::Use(1)));
+    assert_eq!((on(&mut s, &w, use_button(0)), on(&mut s, &w, use_button(2))), (Effect::None, Effect::None));
+    assert_eq!(s.address_key(Key::Enter), Effect::None);
+    "10.0é.2.\t3".chars().for_each(|c| drop(s.address_key(Key::Char(c))));
+    s.address_key(Key::Backspace);
+    assert_eq!(s.address.get(), "10.0.2.");
+    assert_eq!(s.address_key(Key::Enter), Effect::Printer(Printing::Typed));
+}
+
+#[test]
+fn a_program_is_kept_from_the_camera() {
+    let (mut s, w) = (Settings::new(), World::new());
+    s.open(Section::Privacy);
+    assert!(!w.pictures.is_empty());
+    for i in 0..w.pictures.len() {
+        assert_eq!(click(&mut s, &w, service_button(i)), Effect::Blind(i));
+    }
+    assert_eq!(click(&mut s, &w, service_button(w.pictures.len())), Effect::None);
+}
+
+#[test]
 fn the_firewall_is_turned_off_and_ports_are_closed() {
     let (mut s, w) = (Settings::new(), World::new());
     s.open(Section::Network);
@@ -438,6 +478,16 @@ fn every_page_fits_in_every_language() {
     assert!(open_row(MAX_OPEN - 1).bottom() < FOOT_Y);
     w.open.clear();
     page(&w, &s, &|_| {});
+    s.open(Section::Privacy);
+    page(&w, &s, &|v| v.seers = &[Name::EMPTY; 0]);
+    page(&w, &s, &|v| v.seers = const { &[Name::EMPTY; MAX_SERVICES] });
+    w.printers = vec![Printer::new("ipp://255.255.255.255:65535/ipp/print", &"W".repeat(crate::printers::NAME_MAX)).unwrap(); MAX_SERVICES];
+    w.chosen = 3;
+    s.open(Section::Printers);
+    "9".repeat(ADDRESS + 9).chars().for_each(|c| drop(s.address_key(Key::Char(c))));
+    page(&w, &s, &|v| v.asking = true);
+    page(&w, &s, &|v| (v.printers, v.chosen) = (&[], 0));
+    assert!(printer_button(2).bottom() < FOOT_Y && printer_button(2).right() <= PR);
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});

@@ -7,8 +7,10 @@ use crate::bt::host::{self, Order, Question, Status};
 use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
+use crate::keyboard::Key;
 use crate::keymap::{Layout, LAYOUTS};
 use crate::mouse::gestures::Taste;
+use crate::printers::Printer;
 use crate::sleep::{self, Sleep};
 use crate::region::{Region, LANGUAGES, ZONES};
 use crate::wifi::known::Network;
@@ -54,10 +56,12 @@ pub enum Section {
     Services,
     About,
     Network,
+    Privacy,
+    Printers,
 }
 
 /// (section, name, what it is about).
-pub const SECTIONS: [(Section, &str, &str); 14] = [
+pub const SECTIONS: [(Section, &str, &str); 16] = [
     (Section::Appearance, "appearance", "how arcane looks"),
     (Section::Taskbar, "taskbar", "where it sits and what it shows"),
     (Section::Display, "display", "the screen"),
@@ -72,11 +76,15 @@ pub const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Services, "services", "what hajime runs"),
     (Section::About, "about", "this arcane"),
     (Section::Network, "network", "who can reach this arcane"),
+    (Section::Privacy, "privacy", "who can see through the camera"),
+    (Section::Printers, "printers", "of the network: no driver is needed"),
 ];
 
 pub const MAX_PICTURES: usize = 6;
 pub const NAME_MAX: usize = 40;
 pub const MAX_SERVICES: usize = 8;
+/// The longest address typed: `printers::Printer` cuts none.
+pub const ADDRESS: usize = 120;
 pub const MAX_DRIVERS: usize = 10;
 
 /// A short name kept by value (a file or a service).
@@ -182,6 +190,13 @@ pub struct View<'a> {
     pub wall: bool,
     pub open: &'a [Open],
     pub n_open: usize,
+    /// The printers: the first `chosen` are kept, and the first of all prints;
+    /// the others answered. `asking`: more may.
+    pub printers: &'a [Printer],
+    pub chosen: usize,
+    pub asking: bool,
+    /// The programs that may use the camera, the first of them.
+    pub seers: &'a [Name],
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub air: wifi::Air<'a>,
@@ -220,6 +235,9 @@ pub enum Effect {
     Wall(bool),
     /// It lets nobody in by `View::open[i]` any more.
     Forbid(usize),
+    /// `View::seers[i]` may not use the camera any more.
+    Blind(usize),
+    Printer(Printing),
     /// Wi-Fi, on or off.
     Air(bool),
     Join(Network),
@@ -270,6 +288,8 @@ pub enum Hit {
     Suspend,
     Firewall,
     Forbid(usize),
+    Blind(usize),
+    Printer(Printing),
     Air,
     /// Row `i` of the networks.
     Near(usize),
@@ -284,6 +304,19 @@ pub enum Hit {
     Bluetooth(Order),
 }
 
+/// What the printers' page asks for; `View::printers[i]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Printing {
+    Search,
+    Add(usize),
+    /// It is the one that prints.
+    Use(usize),
+    Remove(usize),
+    /// The address typed (`Settings::address`).
+    Typed,
+    Test,
+}
+
 pub struct Settings {
     pub section: Section,
     /// A slider held down: `Hit::Size` or `Hit::Volume`.
@@ -292,6 +325,8 @@ pub struct Settings {
     mode: Option<(u16, u16)>,
     pub password: password::Password,
     pub wifi: wifi::Form,
+    /// A printer's address, as it is typed.
+    pub address: wifi::Line<ADDRESS>,
 }
 
 impl Default for Settings {
@@ -302,7 +337,7 @@ impl Default for Settings {
 
 impl Settings {
     pub const fn new() -> Settings {
-        Settings { section: Section::Appearance, sliding: None, mode: None, password: password::Password::new(), wifi: wifi::Form::new() }
+        Settings { section: Section::Appearance, sliding: None, mode: None, password: password::Password::new(), wifi: wifi::Form::new(), address: wifi::Line::EMPTY }
     }
 
     pub fn open(&mut self, s: Section) {
@@ -312,6 +347,19 @@ impl Settings {
         // Nothing half typed stays.
         self.password.done("");
         self.wifi.clear();
+        self.address.clear();
+    }
+
+    /// A key for the printer's address.
+    pub fn address_key(&mut self, k: Key) -> Effect {
+        match k {
+            Key::Enter if !self.address.get().is_empty() => return Effect::Printer(Printing::Typed),
+            Key::Escape => self.address.clear(),
+            Key::Backspace => self.address.back(),
+            Key::Char(c) if c.is_ascii_graphic() => self.address.put(c),
+            _ => return Effect::None,
+        }
+        Effect::Redraw
     }
 
     /// The resolution the page shows: the one chosen, or the screen's.
@@ -463,6 +511,8 @@ impl Settings {
             Hit::Suspend => Effect::Suspend,
             Hit::Firewall => Effect::Wall(!v.wall),
             Hit::Forbid(i) => Effect::Forbid(i),
+            Hit::Blind(i) => Effect::Blind(i),
+            Hit::Printer(p) => Effect::Printer(p),
             Hit::Bluetooth(o) => Effect::Bluetooth(o),
             Hit::Air => Effect::Air(!v.air.on),
             Hit::Near(i) => {
@@ -662,6 +712,24 @@ pub fn service_button(i: usize) -> Rect {
     Rect::new(r.right() - 76, r.y + 3, 68, 24)
 }
 
+/// Left of a printer's other button.
+pub fn use_button(i: usize) -> Rect {
+    service_button(i).offset(-76, 0)
+}
+
+pub fn address_field() -> Rect {
+    Rect::new(CX, ROWS_Y + 26 + 30 * MAX_SERVICES as i32 + 12, 300, 26)
+}
+
+/// Add the address typed; search again; print a test page.
+pub fn printer_button(i: usize) -> Rect {
+    let f = address_field();
+    match i {
+        0 => Rect::new(f.right() + 12, f.y, 92, 26),
+        _ => Rect::new(CX + (i as i32 - 1) * 192, f.bottom() + 10, 180, 26),
+    }
+}
+
 pub fn wall_toggle() -> Rect {
     Rect::new(CX, ROWS_Y + 10, 36, 18)
 }
@@ -842,6 +910,17 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
         Section::Network if wall_toggle().contains(x, y) => Some(Hit::Firewall),
         Section::Network => first(v.open.len().min(MAX_OPEN), &open_button, &Hit::Forbid),
+        Section::Printers => {
+            let n = v.printers.len().min(MAX_SERVICES);
+            let on = |i: usize, r: Rect| r.contains(x, y).then_some(i);
+            (0..n)
+                .find_map(|i| on(i, service_button(i)))
+                .map(|i| if i < v.chosen { Printing::Remove(i) } else { Printing::Add(i) })
+                .or_else(|| (1..n.min(v.chosen)).find_map(|i| on(i, use_button(i))).map(Printing::Use))
+                .or_else(|| [Printing::Typed, Printing::Search, Printing::Test].into_iter().enumerate().find(|(i, p)| printer_button(*i).contains(x, y) && (*p != Printing::Test || v.chosen > 0)).map(|x| x.1))
+                .map(Hit::Printer)
+        }
+        Section::Privacy => first(v.seers.len().min(MAX_SERVICES), &service_button, &Hit::Blind),
         _ => None,
     }
 }

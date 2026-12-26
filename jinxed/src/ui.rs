@@ -72,10 +72,11 @@ const FILES: &str = "/arcane/system/programs/files.jx";
 const EDIT: &str = "/arcane/system/programs/edit.jx";
 /// Finds and installs applications.
 const STORE: &str = "/arcane/system/programs/store.jx";
-/// The music player, the monitor and the calculator.
+/// The music player, the monitor, the calculator and the camera.
 const MUSIC: &str = "/arcane/system/programs/music.jx";
 const MONITOR: &str = "/arcane/system/programs/monitor.jx";
 const CALC: &str = "/arcane/system/programs/calc.jx";
+const CAMERA: &str = "/arcane/system/programs/camera.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -539,6 +540,10 @@ pub fn poll() {
         }
     }
     install_step(ui);
+    if jinxed::taskbar::say_camera(crate::camera::seen()) {
+        // The bar may come out of hiding for it, over whatever is there.
+        ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+    }
     notes::poll(ui, now);
     control::poll(ui, now);
     idle::poll(ui);
@@ -1026,6 +1031,7 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Open(Item::Music) => launch(MUSIC, ""),
         Action::Open(Item::Monitor) => launch(MONITOR, ""),
         Action::Open(Item::Calc) => launch(CALC, ""),
+        Action::Open(Item::Camera) => launch(CAMERA, ""),
         Action::Open(Item::Listed(i)) => {
             if let Some((program, args)) = launchers::run(i) {
                 launch(program, args);
@@ -1294,6 +1300,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("music") => Kind::Music,
         Some("monitor") => Kind::Monitor,
         Some("calc") => Kind::Calc,
+        Some("camera") => Kind::Camera,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
         _ => listed_kind(task),
@@ -1407,6 +1414,16 @@ pub fn task_ended(task: u32) {
             sched::wake_jsh();
         }
     }
+}
+
+/// The screen is locked, or nobody logged in yet.
+pub fn locked() -> bool {
+    ui().is_some_and(|ui| matches!(ui.gate, Some(Gate::Login(..))))
+}
+
+/// Is there a taskbar, that says what goes on, and notifications?
+pub fn has_bar() -> bool {
+    fb::active() && ui().is_some_and(|ui| !ui.text)
 }
 
 /// A password is being typed.

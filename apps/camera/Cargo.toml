@@ -1,0 +1,16 @@
+[package]
+name = "camera"
+version = "0.1.0"
+edition = "2021"
+description = "camera: a live picture, and photos of it"
+license = "MIT"
+
+[dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }
+# Its picture decoders and encoder.
+jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

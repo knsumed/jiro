@@ -40,6 +40,7 @@ pub mod mbr;
 pub mod memory;
 pub mod mixer;
 pub mod powerbox;
+pub mod printers;
 pub mod mouse;
 pub mod net;
 pub mod nic;

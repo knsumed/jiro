@@ -1421,7 +1421,7 @@ fn udp_waits_for_arp_and_refuses_what_it_cannot_send() {
 
 #[test]
 fn the_stack_is_small_now_that_rings_are_outside() {
-    assert!(std::mem::size_of::<Stack>() < 72 << 10, "{} bytes", std::mem::size_of::<Stack>());
+    assert!(std::mem::size_of::<Stack>() < 76 << 10, "{} bytes", std::mem::size_of::<Stack>());
 }
 
 #[test]
@@ -1685,4 +1685,94 @@ fn the_wall_drops_calls_without_a_word() {
     st.set_wall(false);
     st.receive(&syn(IP, 81), 40);
     assert!(tcp_out(&mut st, 40).iter().any(|(h, _)| h.dport == 2000 && h.flags & RST != 0));
+}
+
+/// What a printer answers to `_ipp._tcp.local` (as cups and avahi do, names
+/// pointing back): PTR, SRV to `port`, TXT with `rp`, A.
+fn printer_answer(id: u16, name: &str, port: u16, rp: &str) -> Vec<u8> {
+    let mut m = id.to_be_bytes().to_vec();
+    m.extend([0x84, 0, 0, 1, 0, 1, 0, 0, 0, 3]);
+    m.extend(b"\x04_ipp\x04_tcp\x05local\0\0\x0c\0\x01");
+    let mut rr = |name: &[u8], kind: u8, data: &[u8]| {
+        m.extend(name);
+        m.extend([0, kind, 0, 1, 0, 0, 0, 10]);
+        m.extend((data.len() as u16).to_be_bytes());
+        m.extend(data);
+    };
+    rr(&[0xc0, 12], 12, &[&[name.len() as u8], name.as_bytes(), &[0xc0, 12]].concat());
+    // The name in the PTR's data: after the question and the record's head.
+    let own = [0xc0, 12 + 17 + 4 + 12];
+    rr(&own, 33, &[&[0, 0, 0, 0], &port.to_be_bytes()[..], b"\x03box\xc0\x16"].concat());
+    rr(&own, 16, &[&b"\x09txtvers=1"[..], &[3 + rp.len() as u8], b"rp=", rp.as_bytes()].concat());
+    rr(b"\x03box\xc0\x16", 1, &[6, 6, 6, 6]);
+    m
+}
+
+#[test]
+fn printers_answer_and_no_one_else_does() {
+    let mut st = bound();
+    let mut out = [0u8; FRAME];
+    st.find_printers(1000);
+    let asks = drain(&mut st, 1000).remove(0);
+    let ip = wire::ipv4(wire::eth(&asks).unwrap().data).unwrap();
+    let u = wire::udp(&ip).unwrap();
+    assert_eq!((&asks[..6], ip.dst, u.dport), (&[1, 0, 0x5e, 0, 0, 0xfb][..], Addr::v4([224, 0, 0, 251]), 5353));
+    assert_ne!(u.sport, 5353, "a question of one time");
+    assert_eq!(&u.data[2..], b"\0\0\0\x01\0\0\0\0\0\0\x04_ipp\x04_tcp\x05local\0\0\x0c\0\x01");
+    let (port, id) = (u.sport, wire::be16(u.data, 0).unwrap());
+    let own = st.cfg.ip;
+    let near = |last| Addr::v4([own[0], own[1], own[2], last]);
+    let good = printer_answer(id, "Büro 2", 8631, "ipp/print");
+    // From afar, from another port, with another number, and a question.
+    st.mdns_in((Addr::v4([8, 8, 8, 8]), 5353), &good, 1100);
+    st.mdns_in((near(77), 5354), &good, 1100);
+    st.mdns_in((near(77), 5353), &printer_answer(id ^ 1, "x", 1, "x"), 1100);
+    let mut asks = good.clone();
+    asks[2] = 0;
+    st.mdns_in((near(77), 5353), &asks, 1100);
+    assert!(st.printers(1100).0.is_empty());
+    st.mdns_in((near(77), 5353), &good, 1200);
+    st.mdns_in((near(77), 5353), &good, 1200);
+    let (found, more) = st.printers(1200);
+    assert_eq!((found.len(), more), (1, true));
+    // Where it came from, not the address it names.
+    assert_eq!((found[0].name(), found[0].uri()), ("Büro 2", std::format!("ipp://{}.{}.{}.77:8631/ipp/print", own[0], own[1], own[2]).as_str()));
+    assert!(st.mdns_uses(port));
+    // Asked three times, then heard no more.
+    let asked = (1001..9000).filter(|t| st.transmit(*t, &mut out).is_some_and(|n| wire::eth(&out[..n]).and_then(|e| wire::ipv4(e.data)).is_some_and(|p| p.dst == Addr::v4([224, 0, 0, 251])))).count();
+    assert_eq!(asked, 2);
+    assert!(!st.mdns_uses(port) && !st.printers(9000).1);
+    st.mdns_in((near(78), 5353), &good, 9000);
+    assert_eq!(st.printers(9000).0.len(), 1);
+    st.find_printers(9000);
+    for i in 0..50 {
+        let m = printer_answer(st.mdns.id, "many", 1 + i, "");
+        st.mdns_in((near(9), 5353), &m, 9001);
+    }
+    assert_eq!(st.printers(9001).0.len(), mdns::FOUND);
+}
+
+#[test]
+fn broken_answers_of_printers_are_no_harm() {
+    let good = printer_answer(7, "a", 631, "ipp/print");
+    let mut n = 0;
+    mdns::printers(&good, [1, 2, 3, 4], |p| n += (p.uri() == "ipp://1.2.3.4:631/ipp/print") as u32);
+    assert_eq!(n, 1);
+    // No spaces, no lines, no port 0.
+    for bad in [printer_answer(7, "a", 631, "a b"), printer_answer(7, "a", 631, "x\r\nHost: y"), printer_answer(7, "a", 0, "x")] {
+        mdns::printers(&bad, [1, 2, 3, 4], |p| panic!("{p:?}"));
+    }
+    (0..good.len()).for_each(|n| mdns::printers(&good[..n], [1, 2, 3, 4], |_| {}));
+    let mut seed = 1u32;
+    for _ in 0..30_000 {
+        let mut m = good.clone();
+        for _ in 0..3 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let at = (seed >> 8) as usize % m.len();
+            m[at] = (seed >> 24) as u8;
+        }
+        let mut n = 0;
+        mdns::printers(&m, [1, 2, 3, 4], |p| n += crate::printers::place(p.uri()).is_some() as u32);
+        assert!(n <= 4);
+    }
 }

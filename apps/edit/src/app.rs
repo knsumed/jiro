@@ -277,6 +277,28 @@ impl<O: Os> Edit<O> {
         self.say(String::from(t!("saved")));
     }
 
+    /// Prints the text as it is now: the file, or what is not saved from one
+    /// that is deleted after.
+    fn print(&mut self) {
+        let done = if self.changed() || self.path.is_empty() {
+            let name = self.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("text");
+            let once = alloc::format!("/arcane/linux/tmp/{name}");
+            let b = self.bytes();
+            if !self.os.write(&once, &b) {
+                return self.fail(text!("not saved: {}", t!("the disk said no, or is full")));
+            }
+            let done = self.os.print(&once, true);
+            if !done {
+                self.os.delete(&once);
+            }
+            done
+        } else {
+            let path = self.path.clone();
+            self.os.print(&path, false)
+        };
+        if done { self.say(t!("printing").into()) } else { self.fail(t!("not printed: the name is too long").into()) }
+    }
+
     fn save_as(&mut self, path: String) {
         // Under its old name it was kept until now.
         let kept = self.kept_in.take();
@@ -417,8 +439,10 @@ impl<O: Os> Edit<O> {
         const SAVE: u32 = key::ctrl('s');
         const OPEN: u32 = key::ctrl('o');
         const FIND: u32 = key::ctrl('f');
+        const PRINT: u32 = key::ctrl('p');
         match k {
             SAVE => return self.act(Act::Save),
+            PRINT => return self.print(),
             OPEN => return self.act(Act::Open),
             FIND if self.ask != Some(Ask::Find) => return self.act(Act::Find),
             _ => {}
@@ -708,6 +732,7 @@ mod tests {
         clip: String,
         now: u64,
         shift: bool,
+        printed: Vec<(String, bool)>,
     }
 
     impl Os for Fake {
@@ -740,9 +765,28 @@ mod tests {
         fn time_ms(&mut self) -> u64 {
             self.now
         }
+        fn print(&mut self, path: &str, once: bool) -> bool {
+            self.printed.push((path.into(), once));
+            path.len() < 200
+        }
         fn shift(&mut self) -> bool {
             self.shift
         }
+    }
+
+    #[test]
+    fn a_text_is_printed_as_it_is_now() {
+        let mut e = open(&[("/arcane/home/a.txt", "one")], "/arcane/home/a.txt");
+        e.ctrl('p');
+        e.keys("x");
+        e.ctrl('p');
+        let printed = [("/arcane/home/a.txt".into(), false), ("/arcane/linux/tmp/a.txt".into(), true)];
+        assert_eq!(e.os.printed, printed);
+        assert_eq!(e.os.files["/arcane/linux/tmp/a.txt"], b"xone");
+        assert!(e.changed() && !e.message.1);
+        e.path = "n".repeat(200);
+        e.ctrl('p');
+        assert!(e.message.1 && e.os.files.len() == 2, "what cannot be printed is not left there");
     }
 
     fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {

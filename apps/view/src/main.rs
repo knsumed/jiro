@@ -258,6 +258,8 @@ impl View {
     }
 }
 
+const PRINT: u32 = key::ctrl('p');
+
 impl jui::App for View {
     fn event(&mut self, e: Event) -> Next {
         let step = 80;
@@ -272,6 +274,12 @@ impl jui::App for View {
             },
             Event::Key(key::LEFT | key::PAGE_UP | key::BACKSPACE) => self.act(Act::Back),
             Event::Key(key::RIGHT | key::PAGE_DOWN) => self.act(Act::Next),
+            Event::Key(PRINT) => {
+                if let Some(name) = self.names.get(self.at) {
+                    jrt::sys::print_file(&alloc::format!("{}/{}", self.folder, name), false);
+                }
+                return Next::Same;
+            }
             Event::Key(k) => match char::from_u32(k) {
                 Some(' ') => self.act(Act::Next),
                 Some('+' | '=') => self.act(Act::More),

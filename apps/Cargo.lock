@@ -12,6 +12,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera"
+version = "0.1.0"
+dependencies = [
+ "jinxed",
+ "jrt",
+ "jui",
+ "lang",
+]
+
+[[package]]
 name = "choose"
 version = "0.1.0"
 dependencies = [
@@ -128,6 +138,16 @@ dependencies = [
  "jrt",
  "jui",
  "lang",
+]
+
+[[package]]
+name = "print"
+version = "0.1.0"
+dependencies = [
+ "jinxed",
+ "jrt",
+ "lang",
+ "tabi",
 ]
 
 [[package]]

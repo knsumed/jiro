@@ -23,11 +23,11 @@ use crate::wifi::{self, known::Network};
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 47] = [
+pub const COMMANDS: [&str; 48] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
     "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "report", "suspend", "clear", "about", "jfetch", "history",
-    "notify", "firewall", "bluetooth", "wifi",
+    "notify", "firewall", "bluetooth", "wifi", "print",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -763,12 +763,12 @@ impl Shell {
         let windows = WINDOWS.contains(&low);
         // Lines whose text is taken as typed: only the words before it
         // count.
-        let raw = matches!(cmd, "write" | "add" | "run" | "go");
+        let raw = matches!(cmd, "write" | "add" | "run" | "go" | "print");
         if over && !raw {
             let _ = bad!(out, "{}: too many words", typed);
             return Effect::None;
         }
-        if all[..if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
+        if all[..if raw && cmd != "print" { n.min(2) } else { n }].iter().any(|w| w.glued) {
             let _ = bad!(out, "{}: quotes go around a whole name", typed);
             return Effect::None;
         }
@@ -886,6 +886,16 @@ impl Shell {
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
                 Err(RunError::NotAProgram) => bad!(out, "{}: not a program: {}", cmd, p),
                 Err(RunError::Linux(e)) => bad!(out, "{}: {}: {}", cmd, p, e.message()),
+            },
+            // A program of its own, which says what it does with no file.
+            ("print", ..) => match find_program(&self.cwd, crate::printers::PRINT, vol) {
+                Ok(mut program) => {
+                    if program.set_args(rest(0)) {
+                        return Effect::Run(program);
+                    }
+                    bad!(out, "{}: arguments too long ({} characters at most)", cmd, MAX_ARGS)
+                }
+                Err(_) => bad!(out, "{}: not a program: {}", cmd, crate::printers::PRINT),
             },
             ("tasks", ..) => return Effect::Tasks,
             ("stop", None, _) => bad!(out, "usage: stop <task|service>"),

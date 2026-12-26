@@ -38,6 +38,10 @@ fn sound(metadata: &str) -> bool {
     has(context(metadata, "sockets"), "pulseaudio") || has(context(metadata, "devices"), "all")
 }
 
+fn camera(metadata: &str) -> bool {
+    has(context(metadata, "devices"), "all")
+}
+
 fn pads(metadata: &str) -> bool {
     has(context(metadata, "devices"), "all") || has(context(metadata, "devices"), "input")
 }
@@ -60,7 +64,7 @@ pub fn given(metadata: &str) -> Vec<String> {
 pub fn more(old: &str, new: &str) -> Vec<String> {
     let had = files(old);
     let mut out = Vec::new();
-    for (has, what) in [(network as fn(&str) -> bool, t!("use the network and the internet")), (sound, t!("play sounds and listen to the microphone")), (pads, t!("use the game controllers"))] {
+    for (has, what) in [(network as fn(&str) -> bool, t!("use the network and the internet")), (sound, t!("play sounds and listen to the microphone")), (camera, t!("ask to see through the camera")), (pads, t!("use the game controllers"))] {
         if has(new) && !has(old) {
             out.push(what.into());
         }

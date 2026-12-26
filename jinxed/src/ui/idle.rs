@@ -60,7 +60,7 @@ pub fn keep(task: u32, on: bool) -> bool {
         }
         _ => {}
     }
-    ui().is_some_and(|ui| matches!(ui.gate, Some(Gate::Login(..))))
+    locked()
 }
 
 /// For how long, in ms, nobody has touched the keys or the mouse; None while

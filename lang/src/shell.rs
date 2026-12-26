@@ -46,6 +46,7 @@ pub const HELP: Row = [
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
   firewall [what]      who can reach us: allow <port>, close <port>, on, off
+  print <file>         a text or a picture, to the printer of the settings
   bluetooth            the wireless keyboards and mice (scan, pair, forget...)
   wifi                 the Wi-Fi networks; wifi join <name> [password], on, off,
                        leave, forget <name>, hidden <name> [password]
@@ -113,6 +114,7 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
   firewall [quoi]      qui nous joint : allow <port>, close <port>, on, off
+  print <fichier>      un texte ou une image, à l’imprimante des réglages
   bluetooth            claviers et souris sans fil (scan, pair, forget...)
   wifi                 le Wi-Fi ; wifi join <nom> [mot de passe], on, off,
                        leave, forget <nom>, hidden <nom> [mot de passe]
@@ -180,6 +182,7 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
   firewall [qué]       quién entra: allow <puerto>, close <puerto>, on, off
+  print <archivo>      un texto o una imagen, a la impresora de los ajustes
   bluetooth            teclados y ratones sin cable (scan, pair, forget...)
   wifi                 el wifi; wifi join <nombre> [contraseña], on, off,
                        leave, forget <nombre>, hidden <nombre> [contraseña]
@@ -248,6 +251,7 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
   firewall [was]       wer uns erreicht: allow <Port>, close <Port>, on, off
+  print <Datei>        Text oder Bild, zum Drucker der Einstellungen
   bluetooth            Tastaturen und Mäuse ohne Kabel (scan, pair, forget...)
   wifi                 die WLAN-Netze; wifi join <Name> [Passwort], on, off,
                        leave, forget <Name>, hidden <Name> [Passwort]

@@ -25,6 +25,7 @@ mod ip;
 pub mod ntp;
 mod six;
 mod tcp;
+pub mod mdns;
 mod udp;
 pub mod wall;
 pub mod wire;
@@ -143,6 +144,7 @@ pub struct Stack {
     /// The socket that sends first next time, so that none starves.
     turn: usize,
     /// UDP ports programs hold (0: free), and datagrams in and out.
+    mdns: mdns::Mdns,
     udp_ports: [u16; udp::PORTS],
     /// Whether others may send to them unasked, and whom they sent to.
     udp_let_in: [bool; udp::PORTS],
@@ -294,6 +296,9 @@ impl Stack {
         if let Some(n) = self.dns_out(now, out) {
             return Some(n);
         }
+        if let Some(n) = self.mdns_out(now, out) {
+            return Some(n);
+        }
         if let Some(n) = self.udp_out(now, out) {
             return Some(n);
         }
@@ -337,7 +342,7 @@ impl Stack {
     }
 
     fn port_used(&self, p: u16) -> bool {
-        self.socks.iter().any(|t| t.uses(p)) || self.listeners.iter().any(|l| l.port == p) || self.lookups.iter().any(|l| l.uses(p)) || self.udp_uses(p)
+        self.socks.iter().any(|t| t.uses(p)) || self.listeners.iter().any(|l| l.port == p) || self.lookups.iter().any(|l| l.uses(p)) || self.udp_uses(p) || self.mdns_uses(p)
     }
 
     /// True if `a` can be one machine's: not zero, multicast or a broadcast

@@ -1,7 +1,7 @@
 # arcane's programs written in Rust: tools/build-apps.sh builds each member
 # and turns it into /arcane/system/programs/<name>.jx.
 [workspace]
-members = ["calc", "edit", "files", "flat", "desk", "choose", "monitor", "music", "paint", "rhello", "store", "tabi", "view"]
+members = ["calc", "camera", "edit", "files", "flat", "desk", "choose", "monitor", "music", "paint", "print", "rhello", "store", "tabi", "view"]
 resolver = "2"
 
 [profile.release]
