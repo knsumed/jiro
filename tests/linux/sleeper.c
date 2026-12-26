@@ -42,13 +42,15 @@ int main(void) {
     }
     if (slept < 1) { printf("sleeper: the machine did not sleep\n"); return 1; }
     int b = rang(both), a = rang(awake);
+    double age = at(CLOCK_MONOTONIC) - set;
     double off = (at(CLOCK_REALTIME) - real) - (at(CLOCK_BOOTTIME) - boot);
     char text[32] = {0};
     if (sum != (i - 1) * 0.5) { printf("sleeper: floating point %f\n", sum); return 1; }
     /* Both real times, and how long it slept, are known to a second. */
     if (off < -2.5 || off > 2.5) { printf("sleeper: the real time is off by %.1f s\n", off); return 1; }
     if (slept >= 2 && !b) { printf("sleeper: the boot clock's timer did not ring\n"); return 1; }
-    if (a) { printf("sleeper: the other timer rang, set %.1f s before\n", at(CLOCK_MONOTONIC) - set); return 1; }
+    /* (With much else to run, 2 s awake may have passed.) */
+    if (a && age < 2) { printf("sleeper: the other timer rang after %.1f s\n", age); return 1; }
     if (write(f, "after\n", 6) != 6 || fsync(f) || pread(f, text, 31, 0) != 13 || strcmp(text, "before\nafter\n")) { printf("sleeper: the file\n"); return 1; }
     printf("sleeper: ok, for %.0f s (the real time is off by %.2f s)\n", slept, off);
     return 0;
