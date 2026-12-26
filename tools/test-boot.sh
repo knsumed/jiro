@@ -2808,7 +2808,7 @@ cp build/jinxed.bin build/big-root/arcane/system/boot/jinxed.bin
 cp build/esp/EFI/BOOT/BOOTX64.EFI build/big-root/arcane/system/boot/bootx64.efi
 jfs/target/release/mkjfs build/big-disk.img build/big-root >/dev/null
 python3 tools/make-iso.py build/big.iso build/esp/EFI/BOOT/BOOTX64.EFI build/jinxed.bin build/big-disk.img
-rm -rf build/big-root build/target-big.img && truncate -s 80M build/target-big.img
+rm -rf build/big-root build/target-big.img && truncate -s 160M build/target-big.img
 BOOT_VGA=std boot build/arcane-big.img big-jinxed until:ready
 BOOT_MENU="down ret" boot build/arcane-big.img big-jinxed-text until:ready pause1 h e l p ret
 big_disk() { echo "-drive format=raw,file=build/$1.img,if=ide,index=1"; }
