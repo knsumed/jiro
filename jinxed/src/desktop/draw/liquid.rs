@@ -240,9 +240,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
             row(c, l.bell);
         }
         crate::control::button(c, l.control, s.control, true);
-        if let Some(r) = l.camera {
-            crate::taskbar::camera_sign(c, r);
-        }
+        crate::taskbar::draw_signs(c, &l.signs);
         super::bar::desks(c, d, l.desks, WHITE, 0x8fa3c8, 0x3d5078);
         if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
             crate::battery::draw(c, a, r, false, s);

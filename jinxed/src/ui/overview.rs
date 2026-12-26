@@ -245,8 +245,6 @@ pub(super) fn draw(c: &mut Canvas, d: &Desktop) {
             c.frame(r.inset(-i), draw::accent());
         }
     }
-    // The bar is not there to say that the camera is on.
-    if let Some(r) = d.layout().camera {
-        jinxed::taskbar::camera_sign(c, r);
-    }
+    // The bar is not there to say that something records.
+    jinxed::taskbar::draw_signs(c, &d.layout().signs);
 }

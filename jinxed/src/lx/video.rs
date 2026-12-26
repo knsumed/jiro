@@ -148,10 +148,11 @@ fn buffer(a: &mut Arg, i: usize) -> Option<()> {
 }
 
 /// Waits until the user said whether the program may see.
-fn allowed(lx: &mut Lx) -> Result<(), i64> {
+/// Waits for the user's answer, whether it may through `door`.
+pub fn allowed(lx: &mut Lx, door: u16) -> Result<(), i64> {
     let until = sched::now_ms() + PATIENCE;
     loop {
-        match camera::may(&lx.exe) {
+        match camera::may(door, &lx.exe) {
             Answer::Yes => return Ok(()),
             Answer::Wait if sched::now_ms() < until => io::wait(Some(sched::now_ms() + LOOK))?,
             _ => return Err(-EACCES),
@@ -294,7 +295,7 @@ fn call(lx: &mut Lx, open: u32, nonblock: bool, nr: u8, a: &mut Arg) -> Result<(
             if !mine {
                 return Err(-EINVAL);
             }
-            allowed(lx)?;
+            allowed(lx, camera::SEE)?;
             // Another thread may have given it back meanwhile.
             if camera::file() != Some(open) {
                 return Err(-EINVAL);

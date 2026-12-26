@@ -557,8 +557,8 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let n = services(&mut svc);
     let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
     let n_open = let_in(&mut ports);
-    let mut seers = [Name::EMPTY; MAX_SERVICES];
-    let n_seers = seers.iter_mut().zip(crate::camera::allowed()).map(|(s, path)| *s = end_of(path)).count();
+    let mut seers = [(Name::EMPTY, false); MAX_SERVICES];
+    let n_seers = seers.iter_mut().zip(crate::camera::allowed()).map(|(s, (door, path))| *s = (end_of(path), door == crate::camera::HEAR)).count();
     let bluetooth = crate::bluetooth::view();
     let p = &ui.prefs;
     wifi::with_air(|air| {

@@ -54,6 +54,7 @@ struct World {
     look: Look,
     bar: Config,
     pictures: Vec<Name>,
+    seers: Vec<(Name, bool)>,
     services: Vec<Service>,
     open: Vec<Open>,
     facts: Facts<'static>,
@@ -67,6 +68,7 @@ impl World {
             look: Look::new(),
             bar: Config::new(),
             pictures: vec![Name::new("sea.png"), Name::new("hills.jpg")],
+            seers: vec![(Name::new("camera.jx"), false), (Name::new("arecord"), true)],
             services: vec![svc("clock", true), svc("logger", false)],
             open: vec![Open { port: 22, to: Name::EMPTY }, Open { port: 8000, to: Name::new("/arcane/linux/usr/bin/python3.12") }],
             facts: facts(),
@@ -87,7 +89,7 @@ impl World {
             wall: true,
             open: &self.open,
             n_open: self.open.len(),
-            seers: &self.pictures,
+            seers: &self.seers,
             pictures: &self.pictures,
             services: &self.services,
             air: AIR,
@@ -383,14 +385,13 @@ fn the_accent_is_on_the_chosen_section() {
 }
 
 #[test]
-fn a_program_is_kept_from_the_camera() {
+fn a_program_is_kept_from_the_camera_and_the_microphone() {
     let (mut s, w) = (Settings::new(), World::new());
     s.open(Section::Privacy);
-    assert!(!w.pictures.is_empty());
-    for i in 0..w.pictures.len() {
+    for i in 0..w.seers.len() {
         assert_eq!(click(&mut s, &w, service_button(i)), Effect::Blind(i));
     }
-    assert_eq!(click(&mut s, &w, service_button(w.pictures.len())), Effect::None);
+    assert_eq!(click(&mut s, &w, service_button(w.seers.len())), Effect::None);
 }
 
 #[test]
@@ -466,8 +467,9 @@ fn every_page_fits_in_every_language() {
     w.open.clear();
     page(&w, &s, &|_| {});
     s.open(Section::Privacy);
-    page(&w, &s, &|v| v.seers = &[Name::EMPTY; 0]);
-    page(&w, &s, &|v| v.seers = const { &[Name::EMPTY; MAX_SERVICES] });
+    page(&w, &s, &|v| v.seers = &[]);
+    let all: &[_] = Box::leak(Box::new([(Name::new(&"W".repeat(NAME_MAX)), true); MAX_SERVICES]));
+    page(&w, &s, &|v| v.seers = all);
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});

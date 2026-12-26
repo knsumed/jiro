@@ -1255,19 +1255,20 @@ fn network(p: &mut Page, v: &View) {
 fn privacy(p: &mut Page, v: &View) {
     let n = v.seers.len().min(MAX_SERVICES);
     let t = Rect::new(PX, ROWS_Y, PR - PX, 26 + n.max(1) as i32 * 30);
-    p.table(t, &[(12, "may use the camera")]);
+    p.table(t, &[(12, "program"), (350, "may use")]);
     for (i, s) in v.seers.iter().take(n).enumerate() {
         let r = service_row(i);
         if p.mac && i > 0 {
             p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
         }
-        p.raw(r.x + 12, r.y + 7, s.as_str(), TEXT_BRIGHT);
+        p.raw(r.x + 12, r.y + 7, s.0.as_str(), TEXT_BRIGHT);
+        p.text(r.x + 350, r.y + 7, if s.1 { "the microphone" } else { "the camera" }, TEXT_BRIGHT);
         p.button(service_button(i), "forbid", false);
     }
     if n == 0 {
         p.text(t.x + 12, t.y + 32, "nothing: a program that wants to makes arcane ask you", GREY);
     }
-    p.foot("the camera is off while the screen is locked", "");
+    p.foot("while the screen is locked, the camera is off and no recording starts", "");
 }
 
 fn about(p: &mut Page, v: &View) {

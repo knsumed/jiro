@@ -3270,6 +3270,8 @@ for name, hz, rate, channels, size in [("a", 523, 44100, 2, 2), ("b", 700, 48000
 PY
 if python3 tools/linux-root.py tools/alsa.lock build/alsa-tools --flat >/dev/null 2>&1; then alsa=1; cp -r build/alsa-tools/. build/alsa-root/arcane/linux/
 else alsa=0; echo "SKIP [alsa] aplay, arecord: no packages (offline?)"; fi
+# Those of the later parts may listen (all are links to these).
+printf 'firewall 1\nwall on\nallow 2 /arcane/linux/usr/bin/%s\nallow 2 /arcane/linux/usr/bin/%s\nallow 2 /arcane/linux/usr/bin/%s\n' aplay arecord alsaloop > build/alsa-root/arcane/system/camera.txt
 jfs/target/release/mkjfs build/alsa.img build/alsa-root >/dev/null
 bin=/arcane/linux/usr/bin
 line=(); sounds="440:950-1050 440+660:950-1100 440:1950-2100"
@@ -3297,6 +3299,37 @@ if python3 tools/check-sound.py build/alsa.wav $sounds > build/alsa.check; then 
 else cat build/alsa.check; ok=0; fi
 if grep -q "jinxed panic\|snd: failed" build/alsa.serial; then echo "FAIL [alsa] a panic, or a check"; ok=0; fi
 
+# microphone: a program is asked for before it hears, and refused where there
+# is no bar; the bar says so as long as it hears, on the lock screen too, where
+# it goes on but no other starts; the settings take the leave back, and what
+# it hears ends.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/mic-root && cp -r build/root build/mic-root
+cp build/linux-tests/snd build/mic-root/arcane/home/
+printf 'style classic\n' > build/mic-root/arcane/system/appearance.txt
+python3 -c '
+import hashlib
+salt = bytes(16)
+print(f"arcane account 1\nname pao\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/mic-root/arcane/system/account.txt
+jfs/target/release/mkjfs build/mic.img build/mic-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/mic.img BOOT_EXTRA="-audiodev none,id=snd -device AC97,audiodev=snd" \
+  boot build/arcane.img microphone pause3 $(keys "pw") pause4 $(mouse $(keys "run ./snd listen") until:asks:to:hear pause2 shot:microphone-ask 1120,733 click until:snd:listening pause2 shot:microphone-on \
+  meta_l-l until:login:locked until:goes:on pause1 shot:microphone-locked $(keys "pw") until:may:again pause1 \
+  302,782 click pause3 264,600 click pause2 shot:microphone-privacy 1020,222 click pause4 shot:microphone-off)
+for l in "microphone: /arcane/home/snd asks to hear" "snd may hear" "snd hears" "snd: another one may not" "snd: the first goes on" "snd: another one may again"; do serial_has microphone "$l"; done
+count microphone -eq "$(grep -ac "asks to hear" build/microphone.serial)" 2 "questions, the second once the leave was taken back"
+count microphone -ge "$(grep -ac "snd: a break" build/microphone.serial)" 1 "breaks (it may fall behind too)"
+for s in on locked; do colours_in microphone-$s 1000 768 104 28 ff4d4d; done
+if same_box microphone-on microphone-off 1000 768 104 28 not | grep -q PASS; then echo "PASS [microphone] the sign goes"; else echo "FAIL [microphone] the sign stays"; ok=0; fi
+rm build/mic-root/arcane/system/account.txt
+jfs/target/release/mkjfs build/mic.img build/mic-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_DISK=build/mic.img BOOT_EXTRA="-audiodev none,id=snd -device AC97,audiodev=snd" boot build/arcane.img microphone-text $(keys "run ./snd listen") pause3 $(keys "echo still here") pause1
+serial_has microphone-text "snd: failed: the first one hears (errno 13)"
+for n in microphone microphone-text; do serial_lacks $n "jinxed panic"; done
+rm -rf build/mic-root build/mic.img
+
 # record: the microphone of an AC'97, then the line input and the microphone
 # of an HD Audio card, hear 600 Hz: arecord writes it (through alsa-lib, at
 # 8 kHz too, and mapped), and aplay plays it on a USB card.
@@ -3309,7 +3342,7 @@ if [ -x build/alsa-tools/usr/bin/arecord ] && command -v pulseaudio >/dev/null; 
     n=record-${card%% *}
     rm -f "build/$n.wav"; cp build/alsa.img build/record.img
     # shellcheck disable=SC2046
-    BOOT_TIMEOUT=150 BOOT_WAIT=2 BOOT_DISK=build/record.img BOOT_EXTRA="-audiodev pa,id=pa,$pa ${card#* }audiodev=pa -device qemu-xhci,id=xhci -audiodev wav,id=snd2,path=build/$n.wav -device usb-audio,bus=xhci.0,audiodev=snd2" \
+    BOOT_TIMEOUT=150 BOOT_WAIT=2 BOOT_VGA=std BOOT_DISK=build/record.img BOOT_EXTRA="-audiodev pa,id=pa,$pa ${card#* }audiodev=pa -device qemu-xhci,id=xhci -audiodev wav,id=snd2,path=build/$n.wav -device usb-audio,bus=xhci.0,audiodev=snd2" \
       boot build/arcane.img "$n" $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 $(keys "run $bin/arecord -d 1 -f S16_LE 2.wav") pause2 \
       $(keys "run $bin/arecord -M -D hw:0 -f S16_LE -r 48000 -c 2 -d 1 3.wav") pause2 $(keys "run $bin/aplay 1.wav 2.wav") pause4 $(keys "run $bin/aplay 3.wav") pause1
     if python3 tools/check-sound.py "build/$n.wav" 600:2900-3300 600:950-1050 > build/record.check; then sed "s/\[sound\]/[$n]/" build/record.check
@@ -3331,7 +3364,7 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
     cp build/alsa.img build/headset.img
     PYTHONUNBUFFERED=1 python3 tests/usb/headset.py $kind build/headset.sock "build/$n.wav" > "build/$n.log" & headset=$!
     # shellcheck disable=SC2046
-    BOOT_WAIT=3 BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -device usb-redir,bus=xhci.0,chardev=c,id=hs" \
+    BOOT_WAIT=3 BOOT_VGA=std BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -device usb-redir,bus=xhci.0,chardev=c,id=hs" \
       boot build/arcane.img "$n" pause1 $(keys "run $bin/aplay b.wav") pause2 $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 \
       $(keys "volume 50" "run $bin/aplay 1.wav") pause3 $(keys "run $bin/arecord -d 4 -f S16_LE -r 48000 -c 2 2.wav") pause1 mon:device_del:hs pause5 $(keys "where")
     wait $headset
@@ -3357,7 +3390,7 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
   PYTHONUNBUFFERED=1 python3 tests/usb/headset.py mic build/headset.sock build/headset-mic.wav > build/$n.log & headset=$!
   again=(); for _ in 1 2 3 4 5; do again+=(mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 mon:device_del:u1 pause1); done
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -audiodev wav,id=snd2,path=build/$n-a.wav -audiodev wav,id=snd3,path=build/$n-b.wav" \
+  BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_VGA=std BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -audiodev wav,id=snd2,path=build/$n-a.wav -audiodev wav,id=snd3,path=build/$n-b.wav" \
     boot build/arcane.img "$n" mon:device_add:usb-redir,bus=xhci.0,port=1,chardev=c,id=hs pause4 "${again[@]}" \
     mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 $(keys "run $bin/aplay b.wav") pause2 $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 $(keys "run $bin/aplay 1.wav") pause3 \
     mon:device_add:usb-audio,bus=xhci.0,port=3,audiodev=snd3,id=u2 pause2 $(keys "run beep 880 500") pause1 mon:device_del:u2 pause2 $(keys "run beep 300 500") pause1

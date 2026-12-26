@@ -548,7 +548,7 @@ pub fn poll() {
         }
     }
     install_step(ui);
-    if jinxed::taskbar::say_camera(crate::camera::seen()) {
+    if jinxed::taskbar::say_records(crate::camera::seen()) {
         // The bar may come out of hiding for it, over whatever is there.
         ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
     }
@@ -792,6 +792,8 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
     match &ui.gate {
         Some(Gate::Login(l, _)) => {
             login::draw(back, &ui.assets, l);
+            // One that recorded before it was locked goes on.
+            jinxed::taskbar::draw_signs(back, &ui.desktop.layout().signs);
             return;
         }
         Some(Gate::Installer(i, _)) => {

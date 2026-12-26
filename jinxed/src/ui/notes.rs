@@ -18,7 +18,7 @@ const VIEW: &str = "/arcane/system/programs/view.jx";
 const WINDOW: &str = "window ";
 /// What answers a question of the firewall's, its number after it.
 const WALL: &str = "firewall ";
-/// The same for who may see through the camera.
+/// The same for who may see through the camera, or hear by the microphone.
 const CAMERA: &str = "camera ";
 /// How often the USB sticks, and the room on the disk, are looked at.
 const LOOK_MS: u64 = 1000;
@@ -141,10 +141,13 @@ pub fn firewall_waits(id: u32) -> bool {
     notes().of_own(numbered(WALL, id).as_str()).is_some()
 }
 
-/// The program at `path` wants to see through the camera: question `id`.
-pub fn camera_asks(id: u32, path: &str) {
-    let _ = writeln!(crate::serial::Echo, "camera: {} asks to see", path);
-    notes().own(t!("let it see through the camera?"), path, t!("allow"), numbered(CAMERA, id).as_str(), rtc::now().time(), sched::now_ms());
+/// The program at `path` wants to see through the camera, or to `hear`:
+/// question `id`.
+pub fn camera_asks(id: u32, path: &str, hear: bool) {
+    let (what, does) = if hear { ("microphone", "hear") } else { ("camera", "see") };
+    let _ = writeln!(crate::serial::Echo, "{}: {} asks to {}", what, path, does);
+    let text = if hear { t!("let it listen to the microphone?") } else { t!("let it see through the camera?") };
+    notes().own(text, path, t!("allow"), numbered(CAMERA, id).as_str(), rtc::now().time(), sched::now_ms());
     changed();
 }
 
@@ -317,7 +320,7 @@ fn open(ui: &mut Ui, path: &Line<96>) {
     }
     if let Some(id) = path.as_str().strip_prefix(CAMERA) {
         if let Err(why) = crate::camera::answered(id.parse().unwrap_or(0)) {
-            own(key!("camera"), why, "");
+            own(key!("privacy"), why, "");
         }
         return;
     }

@@ -19,6 +19,7 @@ use crate::appearance::glass;
 use crate::desktop::{Item, APPS, MORE, TITLE_MAX};
 use crate::gfx::{self, Canvas, Color, Rect};
 use crate::launchers;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use lang::tr;
 
 #[cfg(test)]
@@ -341,8 +342,9 @@ pub struct Layout {
     pub show_desktop: Option<Rect>,
     pub bell: Rect,
     pub control: Rect,
-    /// There as long as a program sees through the camera.
-    pub camera: Option<Rect>,
+    /// There as long as a program sees through the camera, and as long as one
+    /// hears by the microphone.
+    pub signs: [Option<Rect>; 2],
     /// The sign of which desktop is shown.
     pub desks: Rect,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
@@ -369,21 +371,34 @@ pub const GROW: i32 = 10;
 /// The name over an icon: its height, and the room for the longest.
 pub const TIP_H: i32 = 26;
 
-static CAMERA: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Whether the camera is on, and the microphone.
+static RECORDS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
 
-/// Does the taskbar say that the camera is on?
-pub fn camera_on() -> bool {
-    CAMERA.load(core::sync::atomic::Ordering::Relaxed)
+/// Does the taskbar say that the camera is on, and the microphone?
+pub fn records() -> [bool; 2] {
+    [0, 1].map(|i| RECORDS[i].load(Relaxed))
 }
 
 /// True if that is news.
-pub fn say_camera(on: bool) -> bool {
-    CAMERA.swap(on, core::sync::atomic::Ordering::Relaxed) != on
+pub fn say_records(on: [bool; 2]) -> bool {
+    [0, 1].map(|i| RECORDS[i].swap(on[i], Relaxed)) != on
 }
 
-/// The sign for it in `r`: a camera, in the red of what records.
-pub fn camera_sign(c: &mut Canvas, r: Rect) {
+/// The signs for them, a camera and a microphone, in the red of what records.
+pub fn draw_signs(c: &mut Canvas, signs: &[Option<Rect>; 2]) {
     const RED: Color = 0xff4d4d;
+    if let Some(r) = signs[1] {
+        let (x, y) = (r.x + (r.w - 11) / 2, r.y + (r.h - 14) / 2);
+        c.round(Rect::new(x + 3, y, 5, 9), 2, RED, 255);
+        c.fill(Rect::new(x, y + 5, 1, 4), RED);
+        c.fill(Rect::new(x + 10, y + 5, 1, 4), RED);
+        c.fill(Rect::new(x + 1, y + 9, 1, 1), RED);
+        c.fill(Rect::new(x + 9, y + 9, 1, 1), RED);
+        c.fill(Rect::new(x + 2, y + 10, 7, 1), RED);
+        c.fill(Rect::new(x + 5, y + 11, 1, 2), RED);
+        c.fill(Rect::new(x + 3, y + 13, 5, 1), RED);
+    }
+    let Some(r) = signs[0] else { return };
     let (x, y) = (r.x + (r.w - 17) / 2, r.y + (r.h - 10) / 2);
     c.round(Rect::new(x, y, 12, 10), 2, RED, 255);
     for i in 0..4 {
@@ -415,7 +430,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let volume = take(c.volume, VOLUME_W);
     let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
     let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
-    let camera = take(camera_on(), CONTROL);
+    let signs = records().map(|on| take(on, CONTROL));
     let desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
@@ -438,7 +453,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         show_desktop,
         bell,
         control,
-        camera,
+        signs,
         desks,
         top: Rect::new(0, 0, w, TOP_H),
         work,
@@ -464,7 +479,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         screen: (w, h),
         bar,
         // Hidden, it could not say so.
-        shown: shown || c.visibility == Visibility::Always || camera_on(),
+        shown: shown || c.visibility == Visibility::Always || records() != [false; 2],
         arcane: Rect::EMPTY,
         volume: None,
         battery: None,
@@ -473,7 +488,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         top: Rect::EMPTY,
         bell: Rect::EMPTY,
         control: Rect::EMPTY,
-        camera: None,
+        signs: [None; 2],
         desks: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
@@ -499,7 +514,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
-        l.camera = take(camera_on(), CONTROL);
+        l.signs = records().map(|on| take(on, CONTROL));
         l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
@@ -521,7 +536,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_W);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
-        l.camera = take(camera_on(), CONTROL);
+        l.signs = records().map(|on| take(on, CONTROL));
         l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;

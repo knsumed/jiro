@@ -2,7 +2,9 @@
  * is told of it, and calls with nonsense in them. "snd play": only a tone of
  * 440 Hz for 1 s, through the mapped ring; "snd two": 660 Hz with it, from a
  * child; "snd busy": 440 Hz while three programs never rest, each period asked
- * of a chain of four processes as Firefox does, with 40 ms in the ring. Built
+ * of a chain of four processes as Firefox does, with 40 ms in the ring; "snd
+ * listen": records until it is stopped, and tries every second whether another
+ * stream of its may start, as none may while the screen is locked. Built
  * for i386 too (snd32), whose shapes are smaller. MIT. */
 #include <errno.h>
 #include <fcntl.h>
@@ -41,6 +43,7 @@ _Static_assert(sizeof(struct hw) == SIZE(608, 604) && sizeof(struct sync) == SIZ
 #define START _IO('A', 0x42)
 #define DROP _IO('A', 0x43)
 #define DRAIN _IO('A', 0x44)
+#define READI _IOR('A', 0x51, struct xfer)
 #define WRITEI _IOW('A', 0x50, struct xfer)
 #define ELEM_READ _IOWR('U', 0x12, struct value)
 #define ELEM_WRITE _IOWR('U', 0x13, struct value)
@@ -56,9 +59,9 @@ static void any(struct hw *h) {
 }
 
 /* A stream with a ring of 4 periods of `period` frames. */
-static int stream(int mapped, int period) {
+static int stream_of(const char *dev, int mapped, int period) {
     struct hw h;
-    int fd = open("/dev/snd/pcmC0D0p", O_RDWR);
+    int fd = open(dev, O_RDWR);
     if (fd < 0) return -1;
     any(&h);
     memset(h.masks[0], 0, 32);
@@ -68,6 +71,8 @@ static int stream(int mapped, int period) {
     if (ioctl(fd, HW_PARAMS, &h) || ioctl(fd, PREPARE)) return -1;
     return h.iv[9].min == 4 * period && h.iv[9].max == 4 * period ? fd : -1;
 }
+
+static int stream(int mapped, int period) { return stream_of("/dev/snd/pcmC0D0p", mapped, period); }
 
 /* A tone without a table of sines: a parabola each half turn. */
 static int16_t tone(int i, int hz) {
@@ -148,6 +153,34 @@ static int busy(void) {
     for (int i = 0; i < 3; i++) kill(hogs[i], SIGKILL);
     printf("snd: busy: late %d times\n", late);
     return 0;
+}
+
+/* 10 ms of what the microphone hears. */
+static int heard(int fd) {
+    struct xfer x = { 0, period, 480 };
+    return ioctl(fd, READI, &x) ? errno : 0;
+}
+
+static int listens(void) {
+    const char *mic = "/dev/snd/pcmC0D0c";
+    int fd = stream_of(mic, 0, 480), last = 0, e;
+    CHECK(fd >= 0, "stream");
+    for (int n = 1;; n++) {
+        if ((e = heard(fd)) == EPIPE) {
+            printf("snd: a break\n");
+            CHECK(!ioctl(fd, PREPARE), "prepare");
+        } else CHECK(!e, "the first one hears");
+        if (n == 1) printf("snd: listening\n");
+        if (n % 100) continue;
+        int other = stream_of(mic, 0, 480);
+        CHECK(other >= 0, "another stream");
+        e = heard(other);
+        close(other);
+        CHECK(!e || e == EACCES, "another one hears or may not");
+        if (e != last) printf("snd: another one %s\n", e ? "may not" : "may again");
+        else if (e) printf("snd: the first goes on\n");
+        last = e;
+    }
 }
 
 static int volume(void) {
@@ -260,7 +293,9 @@ static int hostile(void) {
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, 0, _IOLBF, 0);
     if (argc > 1 && !strcmp(argv[1], "busy")) return busy();
+    if (argc > 1 && !strcmp(argv[1], "listen")) return listens();
     if (argc > 1) return play(!strcmp(argv[1], "two") && !fork() ? 660 : 440);
     return volume() || hostile();
 }

@@ -274,6 +274,20 @@ mod tests {
     }
 
     #[test]
+    fn the_doors_of_one_program_are_apart() {
+        // As the camera and the microphone have it (`camera`).
+        let mut r = Rules::parse(b"firewall 1\nwall on\nallow 1 /a\nallow 2 /b\n");
+        let of = |r: &Rules, p: &str| [1, 2].map(|door| r.lets_in(who(p), door));
+        assert_eq!((of(&r, "/a"), of(&r, "/b")), ([true, false], [false, true]));
+        assert!(r.allow(2, "/a") && r.remove(0));
+        assert_eq!((of(&r, "/a"), of(&r, "/b")), ([false, true], [false, true]));
+        let mut q = Questions::new();
+        let a = Path::from_str("/a").unwrap();
+        let (see, hear) = (q.ask(&a, 1 << 8 | 1, |_| true).unwrap(), q.ask(&a, 2 << 8 | 1, |_| true).unwrap());
+        assert_eq!((q.take(hear), q.take(hear), q.take(see)), (Some((a, 2 << 8 | 1)), None, Some((a, 1 << 8 | 1))));
+    }
+
+    #[test]
     fn a_bad_file_lets_nothing_in() {
         for bad in ["wall off\nallow 1", "firewall 2\nwall off\nallow 1", "firewall 1 \nwall off"] {
             let r = Rules::parse(bad.as_bytes());

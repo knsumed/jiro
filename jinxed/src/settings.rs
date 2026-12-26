@@ -74,7 +74,7 @@ pub const SECTIONS: [(Section, &str, &str); 15] = [
     (Section::Services, "services", "what hajime runs"),
     (Section::About, "about", "this arcane"),
     (Section::Network, "network", "who can reach this arcane"),
-    (Section::Privacy, "privacy", "who can see through the camera"),
+    (Section::Privacy, "privacy", "who can see and hear you"),
 ];
 
 pub const MAX_PICTURES: usize = 6;
@@ -189,8 +189,9 @@ pub struct View<'a> {
     pub wall: bool,
     pub open: &'a [Open],
     pub n_open: usize,
-    /// The programs that may use the camera, the first of them.
-    pub seers: &'a [Name],
+    /// The programs that may use the camera, or (true) the microphone, the
+    /// first of them.
+    pub seers: &'a [(Name, bool)],
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub air: wifi::Air<'a>,
@@ -232,7 +233,7 @@ pub enum Effect {
     Wall(bool),
     /// It lets nobody in by `View::open[i]` any more.
     Forbid(usize),
-    /// `View::seers[i]` may not use the camera any more.
+    /// `View::seers[i]` may not use it any more.
     Blind(usize),
     /// Wi-Fi, on or off.
     Air(bool),

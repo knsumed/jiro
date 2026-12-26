@@ -3,6 +3,8 @@
 //! while that program wants pictures, the user let it (once for a program,
 //! by its path, as the firewall does with ports) and the screen is not
 //! locked; the taskbar says so as long as it does, and a little longer.
+//! Who may listen to the microphone (`lx::snd`) is asked, kept and shown the
+//! same way.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
@@ -13,13 +15,14 @@ use jinxed::net::wall::{who, Questions, Rules, FILE_MAX};
 use jinxed::settings::draw::Buf;
 use jinxed::usb::video::{Kind, Mode, Part};
 
-use crate::lx::memfd;
+use crate::lx::{memfd, snd};
 use crate::xhci::video as usb;
 use crate::{disk, process, sched, ui};
 
 const PATH: &str = "/arcane/system/camera.txt";
-/// The rules are the firewall's, whose form the file has: all for this door.
-const DOOR: u16 = 1;
+/// The rules are the firewall's, whose form the file has: a door for each.
+pub const SEE: u16 = 1;
+pub const HEAR: u16 = 2;
 /// How often one program may ask, until the next start.
 const ASKS: u16 = 4;
 pub const BUFS: usize = 8;
@@ -32,8 +35,10 @@ const SIGN_MS: u64 = 2000;
 
 static mut RULES: Rules = Rules::new();
 static mut QUESTIONS: Questions = Questions::new();
-/// The question that waits, and whose it is.
-static mut ASKED: Option<(u32, u64)> = None;
+/// For each door, the question that waits, and whose it is.
+static mut ASKED: [Option<(u32, u64)>; 2] = [None; 2];
+/// The microphone's sign is seen until then, at least.
+static mut HEARD: u64 = 0;
 
 fn rules_now() -> &'static mut Rules {
     // SAFETY: jinxed is never interrupted by a task in kernel code, the timer
@@ -46,9 +51,9 @@ fn questions() -> &'static mut Questions {
     unsafe { &mut *addr_of_mut!(QUESTIONS) }
 }
 
-fn asked() -> &'static mut Option<(u32, u64)> {
+fn asked(door: u16) -> &'static mut Option<(u32, u64)> {
     // SAFETY: as above.
-    unsafe { &mut *addr_of_mut!(ASKED) }
+    unsafe { &mut (*addr_of_mut!(ASKED))[(door == HEAR) as usize] }
 }
 
 pub fn init() {
@@ -59,9 +64,13 @@ pub fn init() {
     rules_now().on = true;
 }
 
-/// The programs that may see.
-pub fn allowed() -> impl Iterator<Item = &'static str> {
-    rules_now().each().filter(|(door, path)| *door == DOOR && !path.is_empty()).map(|(_, path)| path)
+/// The programs that may see or listen, each with its door.
+pub fn allowed() -> impl Iterator<Item = (u16, &'static str)> {
+    rules_now().each().filter(is_ours)
+}
+
+fn is_ours((door, path): &(u16, &str)) -> bool {
+    matches!(*door, SEE | HEAR) && !path.is_empty()
 }
 
 fn save() -> bool {
@@ -70,12 +79,14 @@ fn save() -> bool {
     disk::files().write(PATH, text.as_str().as_bytes()).is_ok()
 }
 
-/// The user takes it back from program `i` of `allowed`: what it sees now
-/// ends too.
+/// The user takes it back from program `i` of `allowed`: what it sees or
+/// hears now ends too.
 pub fn forbid(i: usize) -> bool {
-    let Some(at) = rules_now().each().enumerate().filter(|(_, (door, path))| *door == DOOR && !path.is_empty()).nth(i).map(|x| x.0) else { return true };
+    let Some((at, (door, _))) = rules_now().each().enumerate().filter(|(_, r)| is_ours(r)).nth(i) else { return true };
     rules_now().remove(at);
-    if cam().wants {
+    if door == HEAR {
+        snd::silence();
+    } else if cam().wants {
         stop();
         cam().failed = true;
         wake();
@@ -85,11 +96,15 @@ pub fn forbid(i: usize) -> bool {
 
 /// The user pressed the button of question `id`.
 pub fn answered(id: u32) -> Result<(), &'static str> {
-    let Some((path, _)) = questions().take(id) else { return Ok(()) };
-    if !rules_now().allow(DOOR, path.as_str()) {
-        return Err(lang::key!("too many programs may see already: settings, privacy"));
+    let Some((path, n)) = questions().take(id) else { return Ok(()) };
+    let door = n >> 8;
+    if !rules_now().allow(door, path.as_str()) {
+        return Err(lang::key!("too many programs are allowed already: settings, privacy"));
     }
-    let _ = writeln!(crate::serial::Serial, "camera: {} may see", path.as_str());
+    // Should the leave be taken back, it may ask again.
+    *asked(door) = None;
+    let (what, does) = if door == HEAR { ("microphone", "hear") } else { ("camera", "see") };
+    let _ = writeln!(crate::serial::Serial, "{}: {} may {}", what, path.as_str(), does);
     if save() { Ok(()) } else { Err(lang::key!("not saved: the disk said no")) }
 }
 
@@ -101,30 +116,31 @@ pub enum Answer {
     No,
 }
 
-/// May the program at `path` see? If the user never said, they are asked now:
+/// May the program at `path` through `door`? If the user never said, they are asked now:
 /// one question at a time, and a few times for a program at most.
-pub fn may(path: &Path) -> Answer {
-    // With no taskbar there is no sign, and no question.
-    if !ui::has_bar() {
+pub fn may(door: u16, path: &Path) -> Answer {
+    // With no taskbar there is no sign, and no question. The camera waits
+    // for the screen to be unlocked; the microphone would not.
+    if !ui::has_bar() || door == HEAR && ui::locked() {
         return Answer::No;
     }
     let who = who(path.as_str());
-    if rules_now().lets_in(who, DOOR) {
+    if rules_now().lets_in(who, door) {
         return Answer::Yes;
     }
-    if let Some((id, whose)) = *asked() {
+    if let Some((id, whose)) = *asked(door) {
         if ui::notes::camera_waits(id) {
             return if whose == who { Answer::Wait } else { Answer::No };
         }
-        *asked() = None;
+        *asked(door) = None;
         if whose == who {
             return Answer::No;
         }
     }
-    match (1..=ASKS).find_map(|n| questions().ask(path, n, ui::notes::camera_waits)) {
+    match (1..=ASKS).find_map(|n| questions().ask(path, door << 8 | n, ui::notes::camera_waits)) {
         Some(id) => {
-            *asked() = Some((id, who));
-            ui::notes::camera_asks(id, path.as_str());
+            *asked(door) = Some((id, who));
+            ui::notes::camera_asks(id, path.as_str(), door == HEAR);
             Answer::Wait
         }
         None => Answer::No,
@@ -214,9 +230,18 @@ fn wake() {
     crate::lx::video::wake();
 }
 
-/// Does the camera send, or did it just now?
-pub fn seen() -> bool {
-    cam().runs || sched::now_ms() < cam().sign
+/// Does the camera send, does the microphone hear, or did they just now?
+pub fn seen() -> [bool; 2] {
+    let now = sched::now_ms();
+    // SAFETY: as above.
+    [cam().runs || now < cam().sign, snd::listening() || now < unsafe { HEARD }]
+}
+
+/// The program at `path` begins to listen.
+pub fn hears(path: &Path) {
+    let _ = writeln!(crate::serial::Serial, "microphone: {} hears", path.as_str());
+    // SAFETY: as above.
+    unsafe { HEARD = sched::now_ms() + SIGN_MS };
 }
 
 pub fn there() -> bool {
@@ -446,7 +471,7 @@ pub fn call(what: u64, a: u64, buf: Option<&mut [u8]>) -> u64 {
             if !free_for(who) {
                 return BUSY;
             }
-            match may(&path) {
+            match may(SEE, &path) {
                 Answer::Wait => return WAIT,
                 Answer::No => return NO,
                 Answer::Yes => {}
