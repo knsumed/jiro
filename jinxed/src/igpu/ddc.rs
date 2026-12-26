@@ -44,7 +44,8 @@ fn gmbus_read<R: Regs>(r: R, pin: u8, at: u8, into: &mut [u8]) -> bool {
         ok = r.until(10_000, || r.r32(status) & ACTIVE == 0);
     }
     if !ok {
-        // It lets go of the wires.
+        // It lets go of the wires; not while it still uses them.
+        r.until(10_000, || r.r32(status) & ACTIVE == 0);
         r.w32(command, 1 << 31);
         r.w32(command, 0);
     }

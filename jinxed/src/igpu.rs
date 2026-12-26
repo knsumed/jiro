@@ -141,13 +141,34 @@ impl<R: Regs> Chip<R> {
         Some(Chip { r, family, id, reference, half })
     }
 
+    /// It has another south bridge than Jasper Lake.
+    fn is_elkhart(&self) -> bool {
+        self.id >> 8 == 0x45
+    }
+
+    /// The EDID behind a pair of pins or an AUX channel.
+    pub fn edid(&self, way: ddc::Way, into: &mut [u8; ddc::EDID]) -> Option<usize> {
+        // Display WA #0868: else a Skylake's unit loses its clock meanwhile.
+        const AWAKE: u32 = 1 << 31;
+        let sky = self.family.is_skylake();
+        if sky {
+            rmw(self.r, SOUTH_CLOCKS, 0, AWAKE);
+        }
+        let n = ddc::edid(self.r, way, into);
+        if sky {
+            rmw(self.r, SOUTH_CLOCKS, AWAKE, 0);
+        }
+        n
+    }
+
     /// The outputs whose sockets have a screen in them, a bit for each port.
     pub fn plugged(&self) -> u16 {
         let s = self.r.r32(0xC_4000);
         let bit = |port: u32| match self.family {
             Family::Skylake => 1 << [24, 21, 22, 23][port as usize & 3],
-            Family::AlderLakeS if port >= 3 => 1 << (21 + port),
-            Family::RocketLake if port >= 3 => 1 << (15 + port),
+            // Those that the south bridge counts as Type-C.
+            Family::AlderLakeS | Family::RocketLake if port >= 3 => 1 << (21 + port),
+            Family::JasperLake if port == 2 && self.is_elkhart() => 1 << 24,
             _ => 1 << (16 + port),
         };
         (0..8).filter(|p| self.family.drives(*p) && s & bit(*p as u32) != 0).fold(0, |all, p| all | 1 << p)
@@ -160,11 +181,14 @@ impl<R: Regs> Chip<R> {
         // The other bits are cleared by writing them.
         let keep = if self.family.is_skylake() { !0x0303_0303 } else { !0x3333 };
         self.r.w32(SOCKETS, self.r.r32(SOCKETS) & keep | on);
-        if self.family == Family::AlderLakeS {
+        if matches!(self.family, Family::AlderLakeS | Family::RocketLake) || self.is_elkhart() {
             self.r.w32(SOCKETS + 4, self.r.r32(SOCKETS + 4) & !0x3333 | 0x8888);
         }
     }
 }
+
+/// Which units of the south bridge may stop their clocks.
+const SOUTH_CLOCKS: u64 = 0xC_2020;
 
 fn rmw<R: Regs>(r: R, at: u64, clear: u32, set: u32) {
     r.w32(at, r.r32(at) & !clear | set);

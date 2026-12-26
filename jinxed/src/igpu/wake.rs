@@ -242,19 +242,18 @@ impl<R: Regs> Chip<R> {
         rmw(r, at + 4 * 5, 0, 1 << 4);
     }
 
-    /// The wells pipe `pipe` needs, besides the first.
+    /// The wells pipe `pipe` needs, besides the first, and those behind
+    /// which all ports and AUX channels are but the panel's.
     pub fn pipe_power(&self, pipe: u8) -> bool {
-        let fuse = |pg: u32| wait(self.r, 1000, 0x4_2000, 1 << (27 - pg), 1 << (27 - pg));
+        // The well, and that its fuse is there: the first's is 26.
+        let on = |n: u8, fuse: u8| self.well(WELLS, n) && wait(self.r, 1000, 0x4_2000, 1 << fuse, 1 << fuse);
         match self.family {
-            Family::Skylake => pipe == 0 || self.well(WELLS, 15) && fuse(2),
+            Family::Skylake => on(15, 25),
             // A well for each pipe, behind one for all.
-            Family::AlderLakeP => self.well(WELLS, 1) && self.well(WELLS, 5 + pipe),
-            Family::RocketLake => (0..pipe).all(|p| self.well(WELLS, 2 + p) && fuse(3 + p as u32)),
-            // Ice Lake has its transcoders behind the third.
-            f => {
-                let last = if f <= Family::JasperLake { pipe.max(1) } else { pipe };
-                (0..=last).all(|p| self.well(WELLS, 1 + p) && fuse(2 + p as u32))
-            }
+            Family::AlderLakeP => on(1, 25) && on(5 + pipe, 21 - pipe),
+            // It has no second.
+            Family::RocketLake => (2..=pipe.max(1) + 1).all(|n| on(n, 26 - n)),
+            _ => (1..=pipe.max(1) + 1).all(|n| on(n, 26 - n)),
         }
     }
 
@@ -269,9 +268,14 @@ impl<R: Regs> Chip<R> {
         }
         rmw(r, 0x4_6408, 0, 1 << 4);
         for p in 0..self.phys() {
-            if r.r32(phy::combo(p) + 0x100) >> 31 == 0 {
+            let off = self.has_misc(p) && r.r32(0x6_4C00 + 4 * p as u64) & 1 << 23 != 0;
+            if off || r.r32(phy::combo(p) + 0x100) >> 31 == 0 {
                 self.phy_on(p, k.phy[p as usize]);
             }
+        }
+        if self.family == Family::AlderLakeP {
+            // Intel's workaround 16013190616.
+            rmw(r, 0x4_6430, 0, 1 << 15);
         }
         wait(r, 1000, 0x4_2000, 1 << 27, 1 << 27);
         let first = if self.family.is_skylake() { self.well(WELLS, 14) && self.well(WELLS, 0) } else { self.well(WELLS, 0) };

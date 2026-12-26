@@ -2,7 +2,7 @@
 //! power, and how both ends of a DisplayPort link learn to hear each other.
 
 use super::ddc::Aux;
-use super::{phy, rmw, wait, Chip, Family};
+use super::{phy, rmw, wait, Chip, Family, SOUTH_CLOCKS};
 use crate::device::Regs;
 
 pub const BUF: u64 = 0x6_4000;
@@ -16,6 +16,9 @@ const PANEL_STATUS: u64 = 0xC_7200;
 pub const PANEL: u64 = 0xC_7204;
 const PANEL_ON: u32 = 1 << 0 | 1 << 1;
 const PANEL_LIGHT: u32 = 1 << 2;
+/// On or off, on its way, and how far.
+const PANEL_STATE: u32 = 1 << 31 | 3 << 28 | 0xF;
+const PANEL_IS_ON: u32 = 1 << 31 | 8;
 
 /// What goes over the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +39,8 @@ pub struct Dp {
     pub enhanced: bool,
     /// The levels of each lane, as the screen was told them.
     pub levels: [u8; 4],
+    /// More current for a Skylake's output, if the maker says so.
+    pub boost: u8,
 }
 
 /// The registers of the signals' strength, as they were.
@@ -86,17 +91,24 @@ impl<R: Regs> Chip<R> {
         wait(self.r, 1000, at, 1 << (2 * n), 1 << (2 * n))
     }
 
-    /// The power of the port's pins and of its AUX channel.
-    pub fn port_power(&self, port: u8, aux: Option<u8>) -> bool {
+    /// The power of the port's pins and of its AUX channel; `panel`: a
+    /// laptop's is behind it.
+    pub fn port_power(&self, port: u8, aux: Option<u8>, panel: bool) -> bool {
         if self.family.is_skylake() {
             return self.well(0x4_5404, 1 + port);
         }
         let aux = aux.is_none_or(|ch| {
             rmw(self.r, 0x4_5444, 0, 2 << (2 * ch));
-            if let Some(phy) = self.family.phy(ch) {
+            let phy = self.family.phy(ch).filter(|_| self.family == Family::IceLake);
+            if let Some(phy) = phy {
                 rmw(self.r, phy::combo(phy) + 4 * 12, 0, 1);
             }
-            wait(self.r, 1000, 0x4_5444, 1 << (2 * ch), 1 << (2 * ch))
+            let ok = wait(self.r, 1000, 0x4_5444, 1 << (2 * ch), 1 << (2 * ch));
+            if let Some(phy) = phy.filter(|_| !panel) {
+                // Display WA #1178.
+                rmw(self.r, phy::combo(phy) + 0x380 + 4 * 6, 0, 1 << 7 | 1);
+            }
+            ok
         });
         aux && self.well(0x4_5454, port)
     }
@@ -115,10 +127,18 @@ impl<R: Regs> Chip<R> {
     /// The PLL that drives a port; None if it is not known.
     pub fn pll_of(&self, port: u8) -> Option<u8> {
         if self.family.is_skylake() {
-            return Some((self.r.r32(0x6_C05C) >> (3 * port + 1) & 3) as u8);
+            // Without the first bit, the chip chooses by itself.
+            let v = self.r.r32(0x6_C05C) >> (3 * port);
+            return (v & 1 != 0).then_some((v >> 1 & 3) as u8);
         }
         let (at, shift, _) = self.gate(self.family.phy(port)?);
         Some((self.r.r32(at) >> shift & 3) as u8)
+    }
+
+    /// Another port than `port` sends with the clock of `pll`: the firmware
+    /// gives two screens of the same kind only one.
+    pub fn shares(&self, port: u8, pll: u8) -> bool {
+        (0..5).any(|p| p != port && self.r.r32(self.buf(p)) & BUF_ON != 0 && self.pll_of(p) == Some(pll))
     }
 
     /// Gives a port the clock of a PLL, or none.
@@ -157,7 +177,7 @@ impl<R: Regs> Chip<R> {
             for (i, v) in s[..19].iter_mut().enumerate() {
                 *v = self.r.r32(0x6_4E00 + 0x60 * port as u64 + 4 * i as u64);
             }
-            s[19] = self.r.r32(0x6_C00C);
+            s[19] = self.r.r32(phy::BOOST);
         }
         s
     }
@@ -169,7 +189,9 @@ impl<R: Regs> Chip<R> {
             for (i, v) in s[..19].iter().enumerate() {
                 r.w32(0x6_4E00 + 0x60 * port as u64 + 4 * i as u64, *v);
             }
-            r.w32(0x6_C00C, s[19]);
+            // The other ports' are there too.
+            let mine = phy::boosts(port, r.r32(BUF) & 1 << 4 != 0);
+            rmw(r, phy::BOOST, mine, s[19] & mine);
             return;
         };
         r.w32(phy::common(p, true), s[13]);
@@ -227,29 +249,56 @@ impl<R: Regs> Chip<R> {
         }
     }
 
+    /// Whether a panel's power is where arcane looks for it, with the times
+    /// that protect it: a panel is not switched off without them.
+    pub fn knows_panel(&self) -> bool {
+        let (last, cycle) = (self.r.r32(0xC_720C) >> 16 & 0x1FFF, self.r.r32(0xC_7210));
+        // Before Cannon Lake's south bridge it has a register of its own.
+        let old = if self.family.is_skylake() && cycle != !0 { cycle & 0x1F } else { 0 };
+        let cycle = (self.r.r32(PANEL) >> 4 & 0x1F).max(old);
+        self.r.r32(PANEL_STATUS) & PANEL_STATE == PANEL_IS_ON && last != 0 && cycle > 1
+    }
+
     /// The power of a laptop's panel. It takes as long as the panel's maker
     /// says, some tenths of a second.
     pub fn panel_on(&self) -> bool {
+        let is = |mask: u32, v: u32| wait(self.r, 5_000_000, PANEL_STATUS, mask, v);
+        if self.r.r32(PANEL_STATUS) & PANEL_STATE == PANEL_IS_ON {
+            return true;
+        }
         // The time it must have been off.
-        wait(self.r, 1_000_000, PANEL_STATUS, 1 << 27, 0);
+        if !is(PANEL_STATE | 1 << 27, 0) {
+            return false;
+        }
+        // Intel's workaround 22019252566.
+        let gate = if self.family == Family::AlderLakeP { 1 << 29 } else { 0 };
+        rmw(self.r, SOUTH_CLOCKS, 0, gate);
         rmw(self.r, PANEL, 0, PANEL_ON);
-        wait(self.r, 1_000_000, PANEL_STATUS, 1 << 31 | 3 << 28 | 0xF, 1 << 31 | 8)
+        let on = is(PANEL_STATE, PANEL_IS_ON);
+        rmw(self.r, SOUTH_CLOCKS, gate, 0);
+        on
     }
 
     pub fn panel_off(&self) {
         rmw(self.r, PANEL, PANEL_ON | PANEL_LIGHT | 1 << 3, 0);
-        wait(self.r, 1_000_000, PANEL_STATUS, 1 << 31 | 3 << 28 | 0xF, 0);
+        wait(self.r, 5_000_000, PANEL_STATUS, 1 << 31 | 3 << 28, 0);
     }
 
     /// Lets the panel's light shine, once there is a picture.
     pub fn panel_light(&self) {
         let tenths = self.r.r32(0xC_7208) & 0x1FFF;
-        self.r.delay((tenths * 100).clamp(50_000, 250_000));
+        self.r.delay((tenths * 100).max(50_000));
         rmw(self.r, PANEL, 0, PANEL_LIGHT);
     }
 
+    /// The light goes off, some time before the picture may.
     pub fn panel_dark(&self) {
+        if self.r.r32(PANEL) & PANEL_LIGHT == 0 {
+            return;
+        }
         rmw(self.r, PANEL, PANEL_LIGHT, 0);
+        let tenths = self.r.r32(0xC_720C) & 0x1FFF;
+        self.r.delay((tenths * 100).max(50_000));
     }
 
     fn levels(&self, port: u8, dp: &Dp, rate: u32, asked: &[u8; 4], fresh: bool, how: &mut u32) {
@@ -260,6 +309,7 @@ impl<R: Regs> Chip<R> {
         match self.family.phy(port) {
             Some(p) => phy::set(self.r, (self.family, self.id), p, false, rate, dp.lanes, rows),
             None => {
+                phy::boost(self.r, self.id, port, false, rows[0], dp.boost);
                 *how = *how & !(0xF << 24) | (rows[0] as u32) << 24;
                 if self.r.r32(self.buf(port)) & BUF_ON != 0 {
                     rmw(self.r, self.buf(port), 0xF << 24, (rows[0] as u32) << 24);
@@ -286,6 +336,11 @@ impl<R: Regs> Chip<R> {
         aux.write(0x600, &[1]);
         r.delay(1000);
         let third = can[2] & 1 << 6 != 0;
+        // How long it takes to hear the clock; newer ones are quick.
+        let wait_first = match can[14] & 0x7F {
+            n if can[0] < 0x14 && n != 0 => 4000 * n.min(4) as u32,
+            _ => 200,
+        };
         let wait_between = match can[14] & 0x7F {
             0 => 400,
             n => 4000 * n.min(4) as u32,
@@ -338,7 +393,7 @@ impl<R: Regs> Chip<R> {
         }
         let (mut heard, mut same) = (false, 0);
         for _ in 0..20 {
-            r.delay(200);
+            r.delay(wait_first);
             let mut s = [0; 6];
             if !aux.read(0x202, &mut s) {
                 return None;
@@ -347,9 +402,10 @@ impl<R: Regs> Chip<R> {
             if heard {
                 break;
             }
-            let next = wants(&s);
+            // Kept levels stay, but it may need more than one look.
+            let next = if fresh { wants(&s) } else { asked };
             same = if next == asked { same + 1 } else { 0 };
-            if !fresh || same == 5 {
+            if same == 5 {
                 break;
             }
             asked = next;
@@ -374,8 +430,11 @@ impl<R: Regs> Chip<R> {
                 return None;
             }
             good = s[2] & 1 != 0 && (0..lanes).all(|l| lane(&s, l) & 7 == 7);
-            if good || !fresh {
+            if good {
                 break;
+            }
+            if !fresh {
+                continue;
             }
             asked = wants(&s);
             self.levels(port, dp, rate, &asked, fresh, &mut how);

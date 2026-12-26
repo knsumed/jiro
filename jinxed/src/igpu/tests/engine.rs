@@ -25,8 +25,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::super::ddc::{edid, Aux, Way, EDID};
-use super::super::mode::{window, Mode};
-use super::super::screens::Screens;
+use super::super::mode::{hdmi_most, window, Mode};
+use super::super::screens::{scales, Screens};
 use super::super::vbt::{outputs, Output, OUTPUTS};
 use super::super::*;
 
@@ -41,13 +41,15 @@ struct Sink {
     /// The swing and the emphasis it needs, and the fastest its cable can.
     needs: (u8, u8),
     fastest: u8,
+    /// How often it is asked before it says that it hears.
+    slow: u8,
 }
 
 impl Sink {
     fn new(edid: &'static [u8], speed: u8, lanes: u8) -> Sink {
         let mut dpcd = vec![0; 0x700];
         dpcd[..4].copy_from_slice(&[0x12, speed, 0x80 | lanes | if speed == 0x14 { 0x40 } else { 0 }, 1]);
-        Sink { dpcd, edid, at: 0, needs: (1, 1), fastest: 0x1E }
+        Sink { dpcd, edid, at: 0, needs: (1, 1), fastest: 0x1E, slow: 0 }
     }
 }
 
@@ -62,6 +64,11 @@ struct Engine {
     ddc: (usize, usize),
     faults: Vec<String>,
     writes: usize,
+    /// When the panel's light went off, and its power.
+    dark_at: u64,
+    off_at: u64,
+    /// The bits of workaround 1143 went up, and where.
+    pulse: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +99,24 @@ impl Engine {
             (_, 0) => self.well(0),
             (_, p) => (1 + p) as usize <= 3 && self.well(1 + p),
         }
+    }
+
+    /// All ports and AUX channels but A's are behind a well (i915:
+    /// skl_pwdoms_pw_2, icl_, tgl_ and rkl_pwdoms_pw_3, xelpd_pwdoms_pw_2).
+    fn behind(&self, port: u8) -> bool {
+        port == 0
+            || self.well(match self.family {
+                Family::Skylake => 15,
+                Family::AlderLakeP => 1,
+                _ => 2,
+            })
+    }
+
+    /// The times of the panel, in microseconds: the light before the
+    /// picture's end, and without power.
+    fn times(&self) -> (u64, u64) {
+        let cycle = if self.family == Family::Skylake { self.get(0xC_7210) & 0x1F } else { self.get(0xC_7204) >> 4 & 0x1F };
+        ((self.get(0xC_720C) & 0x1FFF) as u64 * 100, cycle.saturating_sub(1) as u64 * 100_000)
     }
 
     fn trans(&self, t: u8) -> u64 {
@@ -126,7 +151,7 @@ impl Engine {
             let phy = port.min(1);
             (self.get(0x4_5454) & 2 << (2 * port) != 0, (c >> (2 * phy) & 3) as u8, c >> (10 + phy) & 1)
         };
-        power && off == 0 && self.get(self.pll_enable(clock)) & ON != 0
+        power && self.behind(port) && off == 0 && self.get(self.pll_enable(clock)) & ON != 0
     }
 
     fn tick(&mut self, us: u64) {
@@ -166,7 +191,8 @@ impl Engine {
             0x6_C060 => (0..4).filter(|p| self.get(self.pll_enable(*p)) & ON != 0).fold(0, |s, p| s | 1 << (8 * p)),
             0x7_0008 | 0x7_1008 | 0x7_2008 | 0x7_F008 => follows(30),
             0x6_4000..=0x6_44FF if at & 0xFF == 0 => v & !(1 << 7) | ((v >> 31) ^ 1) << 7,
-            0xC_7200 => if self.get(0xC_7204) & 1 != 0 { ON | 8 } else { 0 },
+            0xC_7200 if self.get(0xC_7204) & 1 != 0 => ON | 8,
+            0xC_7200 => ((self.now - self.off_at < self.times().1) as u32) << 27,
             0x13_8124 => 0,
             0x13_8128 => 1,
             0xC_5108 => {
@@ -200,7 +226,28 @@ impl Engine {
                     }
                 }
             }
+            0xC_7204 => {
+                if old & !v & 4 != 0 {
+                    self.dark_at = self.now;
+                }
+                if old & !v & 1 != 0 {
+                    self.off_at = self.now;
+                }
+                if v & !old & 1 != 0 && self.off_at != 0 && self.now - self.off_at < self.times().1 {
+                    self.fault("the panel's power is back too early".into());
+                }
+            }
+            0x6_4000 if old & !v & ON != 0 && self.get(0xC_7204) & 1 != 0 && (self.get(0xC_7204) & 4 != 0 || self.now - self.dark_at < self.times().0) => {
+                self.fault("the panel's light was on a moment ago".into());
+            }
+            0x4_20C0..=0x4_20CC if v & 3 << 18 == 3 << 18 => self.pulse = at,
+            0x6_4100 if rises && self.family == Family::Skylake && matches!(self.get(0x6_1400) >> 24 & 0x87, 0x80 | 0x81) && self.pulse != 0x4_20C0 => {
+                self.fault("HDMI without workaround 1143".into());
+            }
             0xC_5104 => {
+                if self.family == Family::Skylake && self.get(0xC_2020) & ON == 0 {
+                    self.fault("DDC without workaround 0868".into());
+                }
                 self.ddc = match v >> 25 & 7 {
                     3 if self.pins.contains_key(&((self.get(0xC_5100) & 0xFF) as u8)) => ((v >> 8 & 0xFF) as usize, 1),
                     4 => self.ddc,
@@ -242,7 +289,7 @@ impl Engine {
         let ch = (ctl >> 8 & 0xF) as u8;
         let n = (v >> 20 & 0x1F) as usize;
         let m: Vec<u8> = (0..5).flat_map(|i| self.get(ctl + 4 + 4 * i).to_be_bytes()).take(n).collect();
-        let power = if self.family == Family::Skylake { self.well(1 + ch) && self.well(0) } else { self.get(0x4_5444) & 2 << (2 * ch) != 0 };
+        let power = self.behind(ch) && if self.family == Family::Skylake { self.well(1 + ch) && self.well(0) } else { self.get(0x4_5444) & 2 << (2 * ch) != 0 };
         let sending = self.port_runs(ch) && self.get(0x6_4000 + 0x100 * ch as u64) & ON != 0;
         let Some(s) = self.sinks.get_mut(&ch).filter(|_| power) else {
             self.regs.insert(ctl, v & !ON | 1 << 28);
@@ -260,6 +307,10 @@ impl Engine {
             }
             9 => {
                 s.judge(sending);
+                if at == 0x202 && s.slow > 0 {
+                    s.slow -= 1;
+                    s.dpcd[0x202..0x205].fill(0);
+                }
                 back.extend_from_slice(&s.dpcd[at..at + len]);
             }
             4 => s.at = m[4] as usize,
@@ -323,6 +374,16 @@ impl Regs for Card {
     fn delay(&self, us: u32) {
         self.0.borrow_mut().tick(us as u64)
     }
+    fn until(&self, us: u32, mut done: impl FnMut() -> bool) -> bool {
+        // Seconds in larger steps, for the tests' sake.
+        let step = 1 + us / 10_000;
+        (0..us / step).any(|_| {
+            done() || {
+                self.delay(step);
+                false
+            }
+        }) || done()
+    }
 }
 
 const SIZE: (u32, u32) = (1920, 1200);
@@ -344,6 +405,9 @@ fn started(id: u16) -> Card {
         ddc: (0, 0),
         faults: vec![],
         writes: 0,
+        dark_at: 0,
+        off_at: 0,
+        pulse: 0,
     };
     let mut panel = Sink::new(DELL, 0x0A, 2);
     panel.dpcd[0x100..0x105].copy_from_slice(&[0x0A, 0x82, 0, 9, 9]);
@@ -394,12 +458,17 @@ fn started(id: u16) -> Card {
     set(0x7_0180, ON | 4 << 24);
     set(0x7_0188, PITCH / 64);
     set(0x7_0190, 1919 | 1199 << 16);
-    set(0xC_7204, 7);
+    // The panel's times: 50 ms and 200 around its light, 50 before its power
+    // goes, 500 without.
+    set(0xC_7204, 7 | if family == Family::Skylake { 0 } else { 6 << 4 });
+    set(0xC_7208, 2000 << 16 | 500);
+    set(0xC_720C, 500 << 16 | 2000);
+    set(0xC_7210, if family == Family::Skylake { 6 } else { 0 });
     Card(Box::leak(Box::new(RefCell::new(e))))
 }
 
 fn out(port: u8, dp: bool) -> Output {
-    Output { port, panel: port == 0, dp, hdmi: !dp, pins: if dp { 0 } else { 5 }, aux: port, level: 3, boost: (0, 0) }
+    Output { port, panel: port == 0, dp, hdmi: !dp, pins: if dp { 0 } else { 5 }, aux: port, level: 3, boost: (0, 0), most: 340_000 }
 }
 
 fn screens(c: Card, id: u16) -> Screens<Card> {
@@ -451,7 +520,7 @@ fn takes_over_what_the_firmware_lit() {
         c.delay(17_000);
         assert!(s.flipped());
         s.pointer(Some((-3, 700)));
-        assert_eq!((c.r32(0x7_0080), c.r32(0x7_0088)), (0x27, 0x8003 | 700 << 16));
+        assert_eq!((c.r32(0x7_0080) & 0xFFFF, c.r32(0x7_0088)), (0x27, 0x8003 | 700 << 16));
         assert_eq!(faults(c), [""; 0], "{id:x}");
     }
 }
@@ -469,6 +538,7 @@ fn leaves_what_it_does_not_understand() {
         (0x6_B400, ON, "a DSI panel"),
         (0x6_0800, ON, "a panel that refreshes itself"),
         (0x7_0008, 0, "no screen is lit, or too many"),
+        (0x6_0420, ON, "pictures that come when they like"),
     ] {
         let c = started(id);
         c.0.borrow_mut().regs.insert(at, v);
@@ -476,6 +546,76 @@ fn leaves_what_it_does_not_understand() {
         assert_eq!(got.err(), Some(why));
         assert_eq!(c.0.borrow().writes, 0, "{why}");
     }
+    // Panels whose power is not what it is taken for stay on: not the one
+    // that is on, no time before it goes, none without it.
+    for (at, v) in [(0xC_7204, 6 << 4), (0xC_720C, 2000), (0xC_7204, 7), (0xC_7204, 1 << 4 | 7)] {
+        let c = started(id);
+        c.0.borrow_mut().regs.insert(at, v);
+        assert!(!screens(c, id).comes_back(), "{at:x} {v:x}");
+    }
+    // A Skylake's port whose PLL the chip chose. A pipe without power.
+    let c = started(0x5916);
+    c.0.borrow_mut().regs.extend([(0x6_C05C, 0), (0x6_1400, !0), (0x7_1008, !0)]);
+    let s = screens(c, 0x5916);
+    assert_eq!((s.lit().count(), s.comes_back()), (1, false));
+}
+
+/// i915's icl_ddi_enable_clock: each port chooses, and two may choose one.
+#[test]
+fn a_clock_for_two_ports() {
+    for id in [0x5916, 0x9A49] {
+        let c = started(id);
+        let (at, both, power) = if id == 0x5916 { (0x4_6040, 1 | 2 << 1 | 1 << 3 | 2 << 4, 0x4_5404) } else { (0x4_6010, 0, 0x4_5454) };
+        {
+            let mut e = c.0.borrow_mut();
+            let wells = e.get(power) | if id == 0x5916 { 2 << 4 | 2 << 30 } else { 2 << 2 };
+            let more = e.get(0x4_5404) | if id == 0x5916 { 0 } else { 2 << 2 | 2 << 4 };
+            e.regs.extend([(0x4_5404, more), (at, ON | 1 << 27), (if id == 0x5916 { 0x6_C05C } else { 0x16_4280 }, both), (0x6_4100, ON)]);
+            e.regs.insert(power, wells);
+        }
+        let s = screens(c, id);
+        let h = s.heads[0].unwrap();
+        s.chip.off(&h);
+        assert_eq!((c.r32(at) & ON, faults(c)), (ON, vec![]), "{id:x}");
+        assert!(s.chip.on(&h, false), "{id:x}");
+        c.w32(0x6_4100, 0);
+        s.chip.off(&h);
+        assert_eq!((c.r32(at) & ON, faults(c)), (0, vec![]), "{id:x}");
+    }
+}
+
+/// i915's tables of hotplug pins: hpd_spt, hpd_icp with icl_, tgl_, rkl_ and
+/// ehl_hpd_pin.
+#[test]
+fn the_sockets_of_each_chip() {
+    for (id, port, bit, typec) in [(0x5916, 1, 21, false), (0x4E55, 2, 18, false), (0x4541, 2, 24, true), (0x4C8A, 3, 24, true), (0x4C8A, 4, 25, true), (0x4680, 3, 24, true), (0x46A6, 1, 17, false)] {
+        let c = started(id);
+        let chip = Chip::new(c, id).unwrap();
+        c.0.borrow_mut().regs.insert(0xC_4000, 1 << bit);
+        assert_eq!(chip.plugged(), 1 << port, "{id:x} {port}");
+        chip.watch_plugs();
+        assert_eq!(c.r32(0xC_4034), if typec { 0x8888 } else { 0 }, "{id:x}");
+    }
+}
+
+/// A monitor on the first pipe, but not on port A.
+#[test]
+fn the_wells_of_the_first_pipe() {
+    for id in ALL {
+        let c = started(id);
+        assert!(Chip::new(c, id).unwrap().pipe_power(0) && c.0.borrow().behind(1), "{id:x}");
+    }
+}
+
+/// skl_scaler.c's sizes, and its 0x20000 - 1 for the ratio.
+#[test]
+fn what_a_scaler_can() {
+    use Family::*;
+    assert!(scales(Skylake, (1920, 1200), (1920, 1200)) && scales(Skylake, (5120, 2880), (5120, 2880)));
+    assert!(!scales(Skylake, (3840, 2400), (1920, 1200)) && scales(Skylake, (3200, 2000), (1920, 1200)));
+    assert!(!scales(Skylake, (1920, 1080), (5120, 2880)) && scales(IceLake, (1920, 1080), (5120, 2880)));
+    // The picture is in the middle: it is made smaller by more than it seems.
+    assert!(!scales(Skylake, (1920, 1080), (1024, 540)));
 }
 
 #[test]
@@ -494,6 +634,14 @@ fn a_second_screen_by_displayport() {
         assert_eq!((sink.dpcd[0x100], sink.dpcd[0x101], sink.dpcd[0x102], sink.dpcd[0x202]), (0x14, 0x84, 0, 0x77), "{id:x}");
         // What it asked for: "one more" of both, on every lane.
         assert_eq!(sink.dpcd[0x103] & 0x1B, 9);
+        // kbl_u_trans_dp's row for these levels has a boost of 3. Workarounds
+        // of icl_set_pipe_chicken, 22012358565 and 1178.
+        let one = |at: u64| engine.get(at);
+        match engine.family {
+            Family::Skylake => assert_eq!(one(0x6_C00C) >> 11 & 7, 3),
+            Family::AlderLakeP => assert_eq!((one(0x7_1038), one(0x7_1028), one(0x7_1180) >> 28 & 7), (1 << 30 | 1 << 15 | 1 << 7, 1 << 13, 1)),
+            f => assert_eq!((one(0x7_1038), one(0x6_C398)), (1 << 15 | 1 << 7, if f == Family::IceLake { 0x81 } else { 0 }), "{id:x}"),
+        }
         // The parts of the buffer do not overlap, the pictures are the same.
         let part = |p: u64| (engine.get(0x7_027C + p) & 0xFFF, engine.get(0x7_017C + p) >> 16 & 0xFFF);
         let (a, b) = (part(0), part(0x1000));
@@ -530,6 +678,8 @@ fn a_television_by_hdmi() {
         let c = started(id);
         c.0.borrow_mut().pins.insert(5, PHILIPS);
         let mut s = screens(c, id);
+        // A maker whose wires are not good for more.
+        assert_eq!(s.plug(&Output { most: 25_000, ..out(second(id), false) }), Err("no mode of it is possible"));
         let m = s.plug(&out(second(id), false)).unwrap_or_else(|e| panic!("{id:x}: {e} {:?}", faults(c)));
         assert_eq!((m.size(), m.clock), ((1920, 1080), 148_500), "{id:x}");
         // As DVI; its pulses go up; the picture is a little smaller.
@@ -552,11 +702,16 @@ fn dark_and_light_again() {
         let mut s = screens(c, id);
         s.show(SIZE, PITCH, 0, 0);
         s.dark();
+        // A panel that needs a second look, with nothing to change.
+        c.0.borrow_mut().sinks.get_mut(&0).unwrap().slow = 1;
         assert_eq!((c.r32(0xC_7204) & 5, c.r32(0x6_4000) & ON, c.r32(0x7_0180)), (0, 0, 0), "{id:x}");
         // What is drawn meanwhile waits for nothing.
         s.flip(0x10_0000);
         assert!(s.flipped());
+        let off = c.0.borrow().off_at;
         assert!(s.light(), "{id:x}");
+        // Without a second time of no power.
+        assert_eq!((c.0.borrow().off_at, c.0.borrow().sinks[&0].slow), (off, 0), "{id:x}");
         c.delay(17_000);
         assert_eq!((c.r32(0xC_7204) & 5, s.flipped(), c.r32(0x7_019C)), (5, true, 0x10_0000), "{id:x}");
         assert_eq!(faults(c), [""; 0], "{id:x}");
@@ -608,6 +763,8 @@ fn edids_of_real_screens() {
     // HDMI of 340 MHz: 60 pictures a second, if smaller.
     let m = Mode::best(LENOVO, |m| m.clock <= 340_000).unwrap();
     assert_eq!((m.hz() >= 50, m.clock <= 340_000), (true, true), "{m:?}");
+    // The block of HDMI's own: 0x44 and 0x3C times 5 MHz; DVI has none.
+    assert_eq!([LENOVO, PHILIPS, DELL].map(hdmi_most), [340_000, 300_000, 165_000]);
     // Any bytes: no panic.
     let mut bad = LENOVO.to_vec();
     for i in 0..bad.len() {
@@ -662,6 +819,18 @@ fn the_makers_table() {
     assert_eq!(o[0].map(|o| (o.port, o.panel, o.dp, o.hdmi, o.aux)), Some((0, true, true, false, 0)));
     assert_eq!(o[1].map(|o| (o.port, o.panel, o.hdmi, o.pins, o.level)), Some((2, false, true, 3, 6)));
     assert_eq!(o[2], None);
+    // Too old for a level or a boost (i915: 158, 196); a clock's end (204).
+    let version = 48 + 16;
+    (t[version], t[48 + 30 + 7]) = (157, 6);
+    let first = 48 + 30;
+    (t[first + 23], t[first + 37]) = (8, 0x22);
+    let one = |t: &[u8], f| outputs(t, f, false)[0].map(|o| (o.level, o.boost, o.most, o.hdmi)).unwrap();
+    assert_eq!((one(&t, Family::Skylake), one(&t, Family::TigerLake)), ((8, (0, 0), 300_000, false), (6, (0, 0), 340_000, false)));
+    (t[version], t[first + 7]) = (204, 2 << 5 | 1);
+    assert_eq!(one(&t, Family::Skylake), (1, (7, 7), 165_000, false));
+    // Port A as HDMI: from Tiger Lake on.
+    t[first + 2..first + 4].copy_from_slice(&0x60D2u16.to_le_bytes());
+    assert!(outputs(&t, Family::IceLake, false)[0].is_some_and(|o| o.port == 2) && one(&t, Family::TigerLake).3);
     for i in 0..t.len() {
         assert!(outputs(&t[..i], Family::Skylake, true)[0].is_none() || i > 100);
         let was = core::mem::replace(&mut t[i], 0xFF);
@@ -677,6 +846,7 @@ fn a_monitor_that_was_away() {
     let c = started(id);
     let mut all = [None; OUTPUTS];
     all[0] = Some(Output { panel: false, ..out(0, true) });
+    c.0.borrow_mut().regs.insert(0xC_7204, 0);
     let mut s = Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, all).unwrap();
     s.learn().unwrap();
     c.0.borrow_mut().sinks.get_mut(&0).unwrap().dpcd[0x100..].fill(0);
@@ -686,7 +856,7 @@ fn a_monitor_that_was_away() {
     // Its sockets.
     s.chip.watch_plugs();
     assert_eq!(c.r32(0xC_4030), 0x8888);
-    c.0.borrow_mut().regs.insert(0xC_4000, 1 << 16 | 1 << 18);
+    c.0.borrow_mut().regs.insert(0xC_4000, 1 << 16 | 1 << 24);
     assert_eq!(s.chip.plugged(), 1 | 1 << 3);
 }
 

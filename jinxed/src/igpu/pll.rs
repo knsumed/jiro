@@ -61,9 +61,13 @@ pub fn is_on<R: Regs>(r: R, family: Family, pll: u8) -> bool {
     r.r32(family.enable(pll)) & ENABLE != 0
 }
 
-/// Switches it on; it must be off. False if it does not hold the frequency.
+/// Switches it on, if it does not run for another port already. False if it
+/// does not hold the frequency.
 pub fn on<R: Regs>(r: R, family: Family, pll: u8, set: &Set) -> bool {
     let enable = family.enable(pll);
+    if is_on(r, family, pll) && !(family.is_skylake() && pll == 0) {
+        return read(r, family, pll) == *set;
+    }
     if family.is_skylake() {
         // The first one runs since the display engine does.
         if pll == 0 {

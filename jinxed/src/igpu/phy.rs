@@ -133,9 +133,7 @@ pub fn most_swing(family: Family) -> u8 {
     }
 }
 
-/// Fills a Skylake's port's table for DisplayPort or one row for HDMI, and
-/// sets the boost of `row`.
-pub fn skylake<R: Regs>(r: R, id: u16, port: u8, hdmi: bool, row: usize, boost: u8) {
+fn pairs(id: u16, hdmi: bool) -> &'static [Pair] {
     let old = id >> 8 == 0x19;
     let dp: &[Pair] = match (kind(id), old) {
         (Kind::Usual, true) => &SKYLAKE_DP,
@@ -145,11 +143,17 @@ pub fn skylake<R: Regs>(r: R, id: u16, port: u8, hdmi: bool, row: usize, boost: 
         (Kind::U, false) => &KABY_U_DP,
         (Kind::Y, false) => &KABY_Y_DP,
     };
-    let table: &[Pair] = match (hdmi, kind(id)) {
+    match (hdmi, kind(id)) {
         (false, _) => dp,
         (true, Kind::Y) => &SKYLAKE_Y_HDMI,
         (true, _) => &SKYLAKE_HDMI,
-    };
+    }
+}
+
+/// Fills a Skylake's port's table for DisplayPort or one row for HDMI, and
+/// sets the boost of `row`: the maker's, or the table's.
+pub fn skylake<R: Regs>(r: R, id: u16, port: u8, hdmi: bool, row: usize, boost: u8) {
+    let table = pairs(id, hdmi);
     let row = row.min(table.len() - 1);
     let more = if boost != 0 { 1 << 31 } else { 0 };
     let at = 0x6_4E00 + 0x60 * port as u64;
@@ -162,10 +166,25 @@ pub fn skylake<R: Regs>(r: R, id: u16, port: u8, hdmi: bool, row: usize, boost: 
     } else {
         table.iter().enumerate().for_each(|(i, p)| put(i, p));
     }
-    // The boost of each port: three bits, and one that says "none".
-    let boost = if boost != 0 { boost } else { table[row].2 } as u32;
-    let (field, none) = (8 + 3 * port as u32, 1 << (23 + port as u32));
-    rmw(r, 0x6_C00C, 7 << field | none, if boost != 0 { boost << field } else { none });
+    self::boost(r, id, port, hdmi, row, boost);
+}
+
+pub const BOOST: u64 = 0x6_C00C;
+
+/// The bits of a port's boost: three, and one that says "none". Port A has
+/// those of E too, with E's lanes.
+pub fn boosts(port: u8, wide: bool) -> u32 {
+    let of = |p: u32| 7 << (8 + 3 * p) | 1 << (23 + p);
+    of(port as u32) | if port == 0 && wide { of(4) } else { 0 }
+}
+
+/// The boost of `row`, which each step of the training sets again.
+pub fn boost<R: Regs>(r: R, id: u16, port: u8, hdmi: bool, row: usize, boost: u8) {
+    let table = pairs(id, hdmi);
+    let boost = if boost != 0 { boost } else { table[row.min(table.len() - 1)].2 };
+    let of = if boost != 0 { 0x12_4900 * boost as u32 } else { 0x1F << 23 };
+    let mine = boosts(port, r.r32(super::port::BUF) & 1 << 4 != 0);
+    rmw(r, BOOST, mine, of & mine);
 }
 
 /// Where the registers of a combo PHY are.

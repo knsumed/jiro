@@ -3,7 +3,7 @@
 
 use super::ddc::{self, Aux, Way};
 use super::head::{Blocks, Head, Shadow, Shown};
-use super::mode::Mode;
+use super::mode::{hdmi_most, window, Mode};
 use super::pll;
 use super::port::{Dp, Link};
 use super::vbt::{Output, OUTPUTS};
@@ -23,8 +23,18 @@ pub struct Screens<R> {
     dark: bool,
 }
 
-/// How many times smaller a picture may be made for a screen.
-const SMALLER: u32 = 2;
+/// Whether the pipe's scaler can make a picture of size `src` fit a screen
+/// of size `dst`.
+pub fn scales(family: Family, src: (u32, u32), dst: (u32, u32)) -> bool {
+    let most = match family {
+        Family::Skylake => (4096, 4096),
+        Family::IceLake | Family::JasperLake => (5120, 4096),
+        _ => (8192, 8192),
+    };
+    let [_, _, w, h] = window(src, dst);
+    // A Skylake stops short of half as large; later ones go further.
+    src == dst || src.0 < 2 * w && src.1 < 2 * h && w <= most.0 && h <= most.1 && src.1 <= most.1
+}
 
 impl<R: Regs> Screens<R> {
     /// The screens lit now, which must all show `size` pixels from graphics
@@ -43,7 +53,7 @@ impl<R: Regs> Screens<R> {
             head.panel |= table.is_some_and(|o| o.panel);
             // Whether it is a panel is not known, and that says how it is
             // switched off.
-            head.whole &= table.is_some();
+            head.whole &= table.is_some() && (!head.panel || chip.knows_panel());
             blocks[i] = chip.blocks(head.pipe);
             heads[i] = Some(head);
         }
@@ -61,7 +71,10 @@ impl<R: Regs> Screens<R> {
     pub fn learn(&mut self) -> Result<(), &'static str> {
         for (head, blocks) in self.heads.iter_mut().zip(self.blocks) {
             let Some(head) = head else { continue };
-            let aux = self.outputs.iter().flatten().find(|o| o.port == head.port).map_or(head.port, |o| o.aux);
+            let (aux, boost) = self.outputs.iter().flatten().find(|o| o.port == head.port).map_or((head.port, 0), |o| (o.aux, o.boost.1));
+            if let Link::Dp(dp) = &mut head.link {
+                dp.boost = boost;
+            }
             self.chip.learn(head, aux);
             if head.clock() == 0 {
                 // Not known: taken for the most HDMI has.
@@ -90,7 +103,7 @@ impl<R: Regs> Screens<R> {
             Link::Dp(dp) => Way::Aux(dp.aux),
             Link::Hdmi => Way::Pins(self.outputs.iter().flatten().find(|o| o.port == h.port)?.pins),
         };
-        ddc::edid(self.chip.r, way, into)
+        self.chip.edid(way, into)
     }
 
     /// Whether every screen can show a picture of this size.
@@ -99,16 +112,15 @@ impl<R: Regs> Screens<R> {
     }
 
     fn fits(&self, m: &Mode, size: (u32, u32), blocks: Blocks) -> bool {
-        let native = m.size();
+        let [_, _, w, h] = window(size, m.size());
         // The pixels it reads a second: more, if the picture gets smaller.
-        let more = |s: u32, n: u32| (s as u64 * 1000 / n.max(1) as u64).max(1000);
-        let rate = m.clock as u64 * more(size.0, native.0) * more(size.1, native.1) / 1_000_000;
+        let more = |s: u32, n: u32| (s as u64 * 1000).div_ceil(n.max(1) as u64).max(1000);
+        let rate = m.clock as u64 * more(size.0, w) * more(size.1, h) / 1_000_000;
         let clocks = if self.chip.family.is_skylake() { 1 } else { 2 };
         let widest = if self.chip.family.is_skylake() { 4096 } else { 5120 };
         rate <= self.chip.cdclk() as u64 * clocks
             && size.0 <= widest
-            && size.0 <= native.0 * SMALLER
-            && size.1 <= native.1 * SMALLER
+            && scales(self.chip.family, size, m.size())
             && self.chip.enough(blocks, size.0, m)
     }
 
@@ -145,18 +157,17 @@ impl<R: Regs> Screens<R> {
         if self.dark {
             self.light();
         }
-        for i in 0..HEADS {
-            let Some(h) = self.heads[i] else { continue };
-            match was.iter().flatten().find(|w| w.0 == h.pipe) {
-                Some((pipe, regs)) => {
-                    // Off for a picture: its parts change one by one.
-                    self.chip.hide(&h);
-                    self.chip.replace(*pipe, regs);
-                }
-                None => {
-                    self.chip.off(&h);
-                    self.heads[i] = None;
-                }
+        // First the others: theirs is a part of the buffer that goes back.
+        for h in &mut self.heads {
+            if let Some(gone) = h.take_if(|h| !was.iter().flatten().any(|w| w.0 == h.pipe)) {
+                self.chip.off(&gone);
+            }
+        }
+        for h in self.heads.iter().flatten() {
+            if let Some((pipe, regs)) = was.iter().flatten().find(|w| w.0 == h.pipe) {
+                // Off for a picture: its parts change one by one.
+                self.chip.hide(h);
+                self.chip.replace(*pipe, regs);
             }
         }
     }
@@ -288,7 +299,11 @@ impl<R: Regs> Screens<R> {
         }
         let used = |p: u8| p == first.pll || pll::is_on(c.r, c.family, p);
         let pll = c.family.plls().find(|p| !used(*p)).ok_or("no free PLL")?;
-        if !c.port_power(o.port, o.dp.then_some(o.aux)) {
+        // The pipe's wells first: the port and its AUX channel are behind.
+        if !c.pipe_power(pipe) {
+            return Err("its pipe has no power");
+        }
+        if !c.port_power(o.port, o.dp.then_some(o.aux), false) {
             return Err("its port has no power");
         }
 
@@ -300,9 +315,9 @@ impl<R: Regs> Screens<R> {
         if !dp && (!o.hdmi || o.pins == 0) {
             return Err("its screen does not answer");
         }
-        let n = ddc::edid(c.r, way, &mut edid).ok_or("its screen says nothing of itself")?;
-        if !(0..parts).all(|i| c.dbuf_on(i)) || !c.pipe_power(pipe) {
-            return Err("its pipe has no power");
+        let n = c.edid(way, &mut edid).ok_or("its screen says nothing of itself")?;
+        if !(0..parts).all(|i| c.dbuf_on(i)) {
+            return Err("its part of the buffer has no power");
         }
         if c.family >= Family::IceLake {
             // As the first one shares the memory, and draws its pixels.
@@ -331,8 +346,7 @@ impl<R: Regs> Screens<R> {
 
     fn make_hdmi(&self, pipe: u8, pll: u8, o: &Output, edid: &[u8]) -> Result<Head, &'static str> {
         let c = &self.chip;
-        // What HDMI 1.4 can do; faster ones scramble their bits.
-        let most = if c.family.is_skylake() { 300_000 } else { 340_000 };
+        let most = o.most.min(hdmi_most(edid));
         let can = |m: &Mode| m.clock <= most && self.fits(m, self.shown.size, self.blocks[1]);
         let mode = Mode::best(edid, can).ok_or("no mode of it is possible")?;
         let mut head = c.plan(pipe, o.port, pll, &mode, Link::Hdmi, mode.clock).ok_or("no PLL makes that clock")?;
@@ -362,7 +376,7 @@ impl<R: Regs> Screens<R> {
             let room = rate as u64 * lanes as u64;
             let can = |m: &Mode| m.clock as u64 * 3 <= room && self.fits(m, self.shown.size, self.blocks[1]);
             let Some(mode) = Mode::best(edid, can) else { continue };
-            let link = Link::Dp(Dp { aux: o.aux, lanes, speed: [speed, 0], enhanced: caps[2] >> 7 != 0, levels: [0; 4] });
+            let link = Link::Dp(Dp { aux: o.aux, lanes, speed: [speed, 0], enhanced: caps[2] >> 7 != 0, levels: [0; 4], boost: o.boost.1 });
             let Some(mut head) = c.plan(pipe, o.port, pll, &mode, link, rate) else { continue };
             if c.on(&head, true) {
                 c.keep_signals(&mut head);

@@ -12,6 +12,8 @@ use crate::device::Regs;
 pub const PANEL_TRANS: u8 = 4;
 /// Blocks of the display buffer the pointer is given.
 const POINTER_BLOCKS: u32 = 32;
+/// In place of a PLL that is not known.
+const UNKNOWN: u8 = 0xFF;
 /// The pointer's picture is this many pixels wide and high.
 pub const POINTER: usize = 64;
 
@@ -70,7 +72,8 @@ impl Head {
     pub fn clock(&self) -> u32 {
         match self.link {
             Link::Hdmi => self.rate,
-            Link::Dp(_) => (self.rate as u64 * self.ratio[2] as u64 / self.ratio[3].max(1) as u64) as u32,
+            // Twice what any of these chips can, if the registers say more.
+            Link::Dp(_) => (self.rate as u64 * self.ratio[2] as u64 / self.ratio[3].max(1) as u64).min(2_000_000) as u32,
         }
     }
 
@@ -129,8 +132,12 @@ impl<R: Regs> Chip<R> {
             let at = trans_at(trans);
             let func = self.r(at + 0x400);
             let conf = self.r(at + 0x1_0008);
-            if func >> 31 == 0 || conf >> 31 == 0 {
+            // All ones: no power there.
+            if func >> 31 == 0 || conf >> 31 == 0 || func == !0 || conf == !0 {
                 continue;
+            }
+            if new && self.r(at + 0x420) >> 31 != 0 {
+                return Err("pictures that come when they like");
             }
             // A panel that shows what it has kept, when nothing changes.
             if self.r(at + 0x800) >> 31 != 0 || self.r(at + 0x900) >> 31 != 0 {
@@ -159,7 +166,7 @@ impl<R: Regs> Chip<R> {
             let timing = core::array::from_fn(|i| self.r(at + 4 * i as u64));
             let ratio = [0x30, 0x34, 0x40, 0x44].map(|o| self.r(at + o));
             let known = self.family.drives(port);
-            let pll = if known { self.pll_of(port).unwrap_or(0) } else { 0xFF };
+            let pll = if known { self.pll_of(port) } else { None }.unwrap_or(UNKNOWN);
             // Compressed pictures are not set up again.
             let squeezed = match pipe {
                 0 if new => self.r(0x7_8004) >> 31 != 0,
@@ -168,7 +175,7 @@ impl<R: Regs> Chip<R> {
             };
             // On Ice Lake and later, a PLL past the first two has its
             // registers elsewhere.
-            let whole = known && !squeezed && (self.family.is_skylake() || pll < 2);
+            let whole = !squeezed && pll < if self.family.is_skylake() { 4 } else { 2 };
             let head = Head {
                 pipe,
                 trans,
@@ -297,9 +304,15 @@ impl<R: Regs> Chip<R> {
         self.w(p(0x7_01A4), 0);
         // On, 32 bits a pixel, blue first, no table of colours of its own.
         let plain = if self.family.is_skylake() { 1 << 13 } else { 0 };
-        self.w(p(0x7_0180), 1 << 31 | 4 << 24 | plain);
+        self.w(p(0x7_0180), 1 << 31 | 4 << 24 | plain | self.turns());
         self.w(p(0x7_019C), s.at);
         self.pointer(head.pipe, None, s.pointer);
+    }
+
+    /// How often a plane's turn comes (Intel's workaround 22012358565; it
+    /// counts where `light` says so).
+    fn turns(&self) -> u32 {
+        if self.family == Family::AlderLakeP { 1 << 28 } else { 0 }
     }
 
     pub fn hide(&self, head: &Head) {
@@ -352,7 +365,7 @@ impl<R: Regs> Chip<R> {
     pub fn pointer(&self, pipe: u8, at: Option<(i32, i32)>, picture: u32) {
         let p = |o| self.pipe(pipe, o);
         // 64 pixels wide, with what shows through.
-        self.w(p(0x7_0080), if at.is_some() { 0x27 } else { 0 });
+        self.w(p(0x7_0080), if at.is_some() { 0x27 | self.turns() } else { 0 });
         let half = |v: i32| v.unsigned_abs().min(0x3FFF) | ((v < 0) as u32) << 15;
         let (x, y) = at.unwrap_or((0, 0));
         self.w(p(0x7_0088), half(x) | half(y) << 16);
@@ -371,8 +384,9 @@ impl<R: Regs> Chip<R> {
             rmw(self.r, at + 0x1_0008, 1 << 31, 0);
             wait(self.r, 100_000, at + 0x1_0008, 1 << 30, 0);
         }
-        // Not the port's number yet: it sends until its buffer is off.
-        rmw(self.r, at + 0x400, 1 << 31, 0);
+        // With the port's number and the kind of link.
+        let port = if self.family >= Family::TigerLake { 0xF << 27 } else { 7 << 28 };
+        rmw(self.r, at + 0x400, 1 << 31 | port | 7 << 24, 0);
         if self.family >= Family::IceLake {
             self.w(at + 0x404, 0);
         }
@@ -395,7 +409,9 @@ impl<R: Regs> Chip<R> {
             self.panel_off();
         }
         self.clock(head.port, None);
-        pll::off(self.r, self.family, head.pll);
+        if head.pll != UNKNOWN && !self.shares(head.port, head.pll) {
+            pll::off(self.r, self.family, head.pll);
+        }
     }
 
     /// The clock of a transcoder comes from a port.
@@ -427,7 +443,7 @@ impl<R: Regs> Chip<R> {
             Link::Dp(dp) => Some(dp.aux),
             Link::Hdmi => None,
         };
-        if !self.port_power(port, aux) || !pll::on(r, self.family, head.pll, &head.set) {
+        if !self.port_power(port, aux, head.panel) || !pll::on(r, self.family, head.pll, &head.set) {
             return false;
         }
         if head.panel && !self.panel_on() {
@@ -445,7 +461,7 @@ impl<R: Regs> Chip<R> {
                 self.w(at + 0x400, head.func & !(1 << 31));
             }
             if fresh && self.family.is_skylake() {
-                super::phy::skylake(r, self.id, port, false, 0, 0);
+                super::phy::skylake(r, self.id, port, false, 0, dp.boost);
             }
             if self.train(port, head.trans, &dp, head.rate, fresh, how).is_none() {
                 return false;
@@ -465,6 +481,13 @@ impl<R: Regs> Chip<R> {
         if self.family >= Family::AlderLakeP {
             // The blank starts with the last line shown.
             self.w(at + 0x7C, 0);
+            rmw(r, self.pipe(head.pipe, 0x7_0028), 0, 1 << 13);
+        }
+        if self.family >= Family::IceLake {
+            // The pixels as they are drawn (Intel's workarounds 1153 and
+            // 1605353570); no way back by itself from a lack of them.
+            let back = if self.family == Family::AlderLakeP { 1 << 30 } else { 0 };
+            rmw(r, self.pipe(head.pipe, 0x7_0038), 0, 1 << 7 | 1 << 15 | back);
         }
         if head.trans != PANEL_TRANS {
             self.w(at + 0x2C, 0);
@@ -487,6 +510,14 @@ impl<R: Regs> Chip<R> {
             return false;
         }
         if head.link == Link::Hdmi {
+            if self.family.is_skylake() {
+                // Display WA #1143; port A's bits are with the panel's
+                // transcoder, the others' one further than theirs.
+                let (chicken, bits) = ([0x4_20CC, 0x4_20C0, 0x4_20C4, 0x4_20C8][port as usize & 3], 3 << 18);
+                rmw(r, chicken, 0, bits);
+                r.delay(1);
+                rmw(r, chicken, bits, 0);
+            }
             self.power_lanes(port, 4);
             self.buf_on(port, how | if self.family >= Family::TigerLake { 0 } else { 3 << 1 });
         }
