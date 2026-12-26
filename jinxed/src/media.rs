@@ -685,7 +685,13 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
             Rename(inner, to)
         }
     };
-    let (f, _) = named(name)?;
+    write_to(named(name)?.0, c)
+}
+
+/// On its own: its many buffers must not be on the stack while `named`
+/// opens a stick.
+#[inline(never)]
+fn write_to(f: &mut Volume, c: fat::Change) -> Result<(), jfs::Error> {
     let now = now_stamp();
     let r = match f {
         Volume::Fat(f) => {

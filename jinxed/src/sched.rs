@@ -33,9 +33,10 @@ use crate::hajime;
 
 /// Kernel stack of each task (jsh uses the boot stack). Its lowest page is
 /// a guard, left unmapped: a call chain too deep faults (a double fault, on
-/// a stack of its own) instead of writing over the next task's stack. Socket
-/// calls alone use about 33 KiB.
-const KSTACK_PAGES: u64 = 16;
+/// a stack of its own) instead of writing over the next task's stack. The
+/// deepest calls (one that opens a stick just plugged in) take about 55 KiB,
+/// and the disk's driver comes under them.
+const KSTACK_PAGES: u64 = 20;
 const KSTACK_SIZE: u64 = KSTACK_PAGES * jinxed::memory::PAGE;
 const MS_PER_TICK: u64 = 1000 / pit::HZ;
 
