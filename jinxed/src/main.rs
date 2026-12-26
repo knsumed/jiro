@@ -51,6 +51,7 @@ mod i2cbus;
 mod kept;
 mod media;
 mod r8169;
+mod rtw;
 mod rng;
 mod e1000;
 mod virtio_net;

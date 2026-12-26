@@ -1,9 +1,11 @@
 //! Wi-Fi for the rest of jinxed, whichever adapter is there: the station
 //! (`jinxed::wifi::station`), the networks the user knows, and what the
 //! settings, jsh and `netdev` ask. The adapters' own drivers only move bytes:
-//! `xhci::wifi` those on USB. One adapter at a time.
+//! `xhci::wifi` those on USB, `rtw` Realtek's cards. One adapter at a time.
 
 use core::fmt::Write;
+use core::future::Future;
+use core::pin::Pin;
 use core::ptr::{addr_of_mut, NonNull};
 
 use jinxed::crypto::wipe;
@@ -18,7 +20,7 @@ use lang::key;
 use crate::serial::Echo;
 use crate::usbbus::next_gen;
 use crate::xhci::wifi as usb;
-use crate::{disk, pci, sched};
+use crate::{disk, pci, rtw, sched};
 
 const PAGE: u64 = 4096;
 
@@ -61,6 +63,11 @@ fn make() -> Option<()> {
     Some(())
 }
 
+/// Whether there is an adapter with a driver.
+fn there() -> bool {
+    usb::there() || rtw::there()
+}
+
 /// The adapter is gone, is broken, or starts again.
 pub fn off() {
     if let Some(k) = kept() {
@@ -87,6 +94,17 @@ pub fn work<R: Radio>(id: (u16, u16), driver: &'static str, mac: Mac, now: u64, 
         k.gen = next_gen();
     }
     changed
+}
+
+/// A driver's life, polled by it, in frames of its own at `at`.
+pub fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> Pin<&'static mut dyn Future<Output = ()>> {
+    let at = at as *mut F;
+    // SAFETY: the caller's frames, big enough, and nothing else is in them;
+    // it stays there until it is dropped.
+    unsafe {
+        at.write(f);
+        Pin::new_unchecked(&mut *at)
+    }
 }
 
 pub fn trouble(t: Trouble) {
@@ -160,13 +178,22 @@ impl core::fmt::Display for Hex {
 /// The adapter at work: its driver's time, once a tick at least. `deliver`
 /// gets the Ethernet frames that came.
 pub fn step(mut deliver: impl FnMut(&[u8])) {
-    if !usb::there() {
+    if !there() {
         return;
     }
     // The disk may be on the adapter's controller, whose events for it are
     // only kept while it is in its place: read before, written after.
     known();
-    if usb::step(&mut deliver) {
+    // An adapter on USB goes before the card that is in the PC.
+    let changed = if usb::there() {
+        if rtw::runs() {
+            rtw::stop();
+        }
+        usb::step(&mut deliver)
+    } else {
+        rtw::step(&mut deliver)
+    };
+    if changed {
         save();
     }
 }
@@ -174,16 +201,19 @@ pub fn step(mut deliver: impl FnMut(&[u8])) {
 /// The adapter and its station, for what the user asks.
 fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
     let (mut f, mut r) = (Some(f), None);
-    usb::with(&mut |radio| {
-        r = kept().and_then(|k| k.station.as_mut()).zip(f.take()).map(|(s, f)| f(s, radio));
-    });
+    let mut ask = |radio: &mut dyn Radio| r = kept().and_then(|k| k.station.as_mut()).zip(f.take()).map(|(s, f)| f(s, radio));
+    if usb::there() {
+        usb::with(&mut ask);
+    } else {
+        rtw::with(&mut ask);
+    }
     r
 }
 
 /// The card, for `netdev`: which one, and on which network, of all since
 /// boot, and its address.
 pub fn card() -> Option<(u32, Mac)> {
-    let k = kept().filter(|_| usb::runs())?;
+    let k = kept().filter(|_| usb::runs() || !usb::there() && rtw::runs())?;
     Some((k.gen, k.station.as_ref()?.mac))
 }
 
@@ -240,7 +270,7 @@ pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
 
 /// Why no network can be joined, and what that is about.
 fn lack(what: &mut Buf<64>) -> &'static str {
-    if usb::there() {
+    if there() {
         return match unsafe { *addr_of_mut!(TROUBLE) } {
             Trouble::None => key!("the Wi-Fi adapter is starting"),
             Trouble::NoProgram(path) => {

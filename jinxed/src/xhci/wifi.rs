@@ -555,20 +555,7 @@ fn begin(k: &mut Kept, w: &Wifi, now: u64) {
 fn live<F: Future<Output = ()> + 'static>(k: &mut Kept, life: F) {
     let need = (size_of_val(&life) as u64).div_ceil(PAGE);
     k.room = k.room.filter(|r| r.1 >= need).or_else(|| Some((crate::process::frames().alloc_contiguous(need)?, need)));
-    k.task = k.room.map(|(at, _)| {
-        let at = put(at, life);
-        // SAFETY: it stays there until it is dropped.
-        unsafe { Pin::new_unchecked(at) }
-    });
-}
-
-fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> &'static mut dyn Future<Output = ()> {
-    let at = at as *mut F;
-    // SAFETY: the caller's frames, big enough, and nothing else is in them.
-    unsafe {
-        at.write(f);
-        &mut *at
-    }
+    k.task = k.room.map(|(at, _)| air::put(at, life));
 }
 
 /// Lets the chip's life go on; false when it is over.

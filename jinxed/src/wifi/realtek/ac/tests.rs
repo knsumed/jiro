@@ -89,7 +89,7 @@ impl Chip3081 {
         if self.model == Model::R22c { [0x1808, 0x4108] } else { [0xC90, 0xE90] }
     }
 
-    fn put(&mut self, r: u16, b: &[u8]) {
+    pub fn put(&mut self, r: u16, b: &[u8]) {
         let at = r as usize;
         let on = |c: &Chip3081| c.m[0x1D] & 1 != 0 && c.m[3] & 4 != 0;
         let ran = on(self);
@@ -161,7 +161,7 @@ impl Chip3081 {
         }
     }
 
-    fn bulk(&mut self, b: &[u8]) {
+    pub fn bulk(&mut self, b: &[u8]) {
         assert!(b.len() % 512 != 0);
         let whole = if self.model == Model::R22c { 48 } else { 32 };
         assert_eq!(b[..whole].chunks(2).fold(0, |s, p| s ^ u16::from_le_bytes([p[0], p[1]])), 0);

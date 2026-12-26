@@ -11,6 +11,7 @@
 
 pub mod ac;
 mod n;
+pub mod pci;
 #[cfg(test)]
 mod tests;
 
