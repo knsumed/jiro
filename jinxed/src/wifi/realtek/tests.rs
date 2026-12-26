@@ -196,6 +196,30 @@ fn each_starts_and_joins() {
     }
 }
 
+/// rtw88xxa_read_usb_type: how many radios an RTL8812AU has is in bytes 1019
+/// and 1018 of its memory, bits 5 to 7 and 1 to 3, the first that is not 0.
+#[test]
+fn radios_of_an_rtl8812au() {
+    for (bytes, paths) in [([0xFF, 0xFF], 0x33), ([0x20, 0x40], 0x11), ([0x02, 0], 0x11), ([0x42, 0], 0x33), ([0x11, 0x20], 0x11), ([0, 0], 0x33)] {
+        let b = Bus::new(Model::R12a, Wires::Usb { outs: 3, mps: 512 });
+        let mut air = Air::new(Model::R12a);
+        (air.fuse[1019], air.fuse[1018]) = (bytes[0], bytes[1]);
+        let (mut life, mut now) = (pin!(run(&b)), 0);
+        assert!(air.go(&b, &mut life, &mut now, 3000));
+        b.tune(6, None);
+        assert!(air.go(&b, &mut life, &mut now, 50) && b.ready());
+        assert_eq!(air.m[0x808], paths, "{bytes:?}");
+        assert_eq!(air.rf[1][0x18] & 0xFF, if paths == 0x33 { 6 } else { 0 });
+        // rtw88xxa_tx_power_training: from the power of the fastest rate of
+        // 802.11n down by 10, by 8 more and by 6 more, not below 2.
+        for i in 0..if paths == 0x33 { 2 } else { 1 } {
+            let last = air.m[0xC33 + 0x200 * i] as i32;
+            assert!(last > 20);
+            assert_eq!(air.m[0xC54 + 0x200 * i..][..3], [10, 18, 24].map(|l| (last - l).max(2) as u8), "{last}");
+        }
+    }
+}
+
 /// Wherever it stops to answer, there is one fault and no more questions.
 #[test]
 fn one_that_falls_silent() {

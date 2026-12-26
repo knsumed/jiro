@@ -26,5 +26,10 @@ done < <(grep -v '^#' tools/wifi.lock)
 sed -n '/^License: binary-redist-Realtek-restrictive/,/^$/p' $out/realtek.txt > $out/realtek.part
 test -s $out/realtek.part
 { echo "The files rtl*.bin and rtw*.bin beside this one: programs that run in Realtek's Wi-Fi chips."
-  echo "Copyright: 2009-2010, Realtek Semiconductor Corporation"; cat $out/realtek.part; } > $out/realtek.txt
+  echo "Copyright: 2009-2010, Realtek Semiconductor Corporation"; cat $out/realtek.part
+  # The licence of rtw88 asks for its text with the compiled driver too.
+  echo; echo "jinxed's driver for the chips of the rtw*.bin follows Linux' rtw88:"; echo
+  echo "Copyright(c) 2024 Realtek Corporation (rtw88xxa.c, rtw8812a.c, rtw8821a.c)"
+  sed -n '/^\/\/! Copyright(c) 2018/,/POSSIBILITY OF SUCH DAMAGE/s,^//! \{0\,1\},,p' jinxed/src/wifi/realtek/ac.rs; } > $out/realtek.txt
+grep -q 'POSSIBILITY OF SUCH DAMAGE' $out/realtek.txt
 rm $out/realtek.part

@@ -121,8 +121,20 @@ impl Chip {
         b.m32(0x034, 0x300, 0).await;
         let mut rom = [0; 512];
         b.fuses(512, true, &mut rom).await;
-        b.w8(0x0CF, 0).await;
         let big = self.model == Model::R12a;
+        if big {
+            // Its number does not tell how many radios it has, but these do:
+            // the first that is not 0, or two radios.
+            let mut antennas = 0;
+            for at in [1019, 1018] {
+                let v = b.fuse(at).await;
+                for n in [v >> 5, v >> 1 & 7] {
+                    antennas = if antennas == 0 { n } else { antennas };
+                }
+            }
+            (self.radios, self.antennas) = if antennas == 1 { (1, 1) } else { (2, 3) };
+        }
+        b.w8(0x0CF, 0).await;
         let at = if big { 0xD7 } else { 0x107 };
         self.mac.copy_from_slice(&rom[at..at + 6]);
         for i in 0..2 {
@@ -340,9 +352,10 @@ impl Chip {
         }
         self.set_powers(b, channel).await;
         for i in 0..self.radios {
-            // How loud it begins a frame of 802.11n, in three steps.
+            // How loud it begins a frame of 802.11n, in three steps: 10 less,
+            // then 8 and 6 less than the one before.
             let last = self.loud(i, 19, channel);
-            let v = [10, 8, 6].map(|less| (last - less).max(2) as u32);
+            let v = [10, 18, 24].map(|less| (last - less).max(2) as u32);
             b.field(0xC54 + 0x200 * i as u16, 0xFF_FFFF, v[0] | v[1] << 8 | v[2] << 16).await;
         }
     }

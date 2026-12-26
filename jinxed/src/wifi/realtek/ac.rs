@@ -230,7 +230,8 @@ impl Chip {
         c.baseband(b).await;
         b.at("the radio's table");
         for i in 0..c.radios {
-            c.table(b, RADIO + i).await;
+            // The 8822C's second radio is first, as in rtw88's list of them.
+            c.table(b, RADIO + if c.c() { c.radios - 1 - i } else { i }).await;
         }
         c.paths(b).await;
         if c.c() {
@@ -440,8 +441,8 @@ impl Chip {
     async fn read_rom(&mut self, b: &Bus) -> bool {
         // What the program found.
         if b.until(C2HEVT, 1, 0xFF, 0x19, 200).await {
-            let feature = b.r32(C2HEVT + 6).await;
-            if self.radios == 2 && feature >> 21 & 7 == 1 {
+            // Bits 21 to 23 of a word that is not at a multiple of four.
+            if self.radios == 2 && b.r8(C2HEVT + 8).await >> 5 == 1 {
                 self.antennas = 1;
             }
         }
@@ -751,10 +752,16 @@ impl Chip {
 
     async fn rf_write(&self, b: &Bus, radio: usize, reg: u32, v: u32) {
         let v = v & 0xF_FFFF;
-        if self.c() && reg != 0 {
+        let direct = self.c() && reg != 0;
+        if direct {
             b.w32([0x3C00, 0x4C00][radio] + 4 * reg as u16, v).await;
         } else {
             b.w32(if self.c() { [0x1808, 0x4108] } else { [0xC90, 0xE90] }[radio], reg << 20 | v).await;
+        }
+        // The three wires to the radio are slower than PCI Express; a request
+        // on USB takes longer than that.
+        if b.wires == Wires::Pci {
+            b.wait(if direct { 1 } else { 13 }).await;
         }
     }
 
@@ -1537,8 +1544,16 @@ impl Chip {
                 self.set_gain(b, gain).await;
             }
         }
-        let warm = self.rf_read(b, 0, 0x42).await >> 10 & 0x3F;
-        self.rf_field(b, 0, 0x42, 0x3_0000, 3).await;
+        // What was measured since the last time, and the next one.
+        let warm = self.rf_read(b, 0, 0x42).await;
+        let warm = if self.c() { warm >> 1 } else { warm >> 10 } & 0x3F;
+        if self.c() {
+            for v in [1, 0, 1] {
+                self.rf_field(b, 0, 0x42, 1 << 19, v).await;
+            }
+        } else {
+            self.rf_field(b, 0, 0x42, 0x3_0000, 3).await;
+        }
         if self.warm == 0 {
             self.warm = warm;
         } else if warm != 0 && warm.abs_diff(self.warm) >= 8 {
