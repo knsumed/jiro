@@ -1540,3 +1540,62 @@ fn the_clock_of_the_ax411() {
     let (_, b) = m.commands.iter().find(|c| c.0 == SOC).unwrap();
     assert_eq!(b[4..], 12_000u32.to_le_bytes());
 }
+
+/// As tools/make-wifi-intel.sh packs them, in stored blocks (RFC 1950 and
+/// 1951): the length, the head of the stream, the blocks.
+fn pack(f: &[u8]) -> Vec<u8> {
+    let mut z = [&(f.len() as u32).to_le_bytes()[..], &[0x78, 0x01]].concat();
+    let n = f.len().div_ceil(0xFFFF);
+    for (i, b) in f.chunks(0xFFFF).enumerate() {
+        z.push((i + 1 == n) as u8);
+        z.extend((b.len() as u16).to_le_bytes());
+        z.extend((!(b.len() as u16)).to_le_bytes());
+        z.extend(b);
+    }
+    z.extend([0; 4]);
+    z
+}
+
+#[test]
+fn a_packed_file() {
+    let after = |which, name: &'static str, packed: &'static str, change: &dyn Fn(&mut Vec<u8>)| {
+        let m = model(which);
+        let f = m.0.borrow_mut().files.remove(name).unwrap();
+        let mut z = pack(&f);
+        change(&mut z);
+        m.0.borrow_mut().files.insert(packed, z);
+        let mut pc = Pc::new(m);
+        pc.step(1500);
+        pc.card.state()
+    };
+    for (which, name, packed) in [
+        (AX200, "iwlwifi-cc-a0-77.ucode", "iwlwifi-cc-a0-77.ucode.z"),
+        (AX210, "iwlwifi-ty-a0-gf-a0-77.ucode", "iwlwifi-ty-a0-gf-a0-77.ucode.z"),
+        (AC8265, "iwlwifi-8265-36.ucode", "iwlwifi-8265-36.ucode.z"),
+    ] {
+        assert_eq!(after(which, name, packed, &|_| ()), State::Works);
+        // Cut, or a length that is not the stream's.
+        for n in [0, 3, 4, 6, 500, 1028, 70_000] {
+            assert_eq!(after(which, name, packed, &|z| z.truncate(n)), State::Broken("its file is damaged"), "{n}");
+        }
+        for len in [0, 1, 100_000, 1 << 23, u32::MAX] {
+            assert_eq!(after(which, name, packed, &|z| z[..4].copy_from_slice(&len.to_le_bytes())), State::Broken("its file is damaged"), "{len}");
+        }
+    }
+}
+
+/// Intel's own files, when tools/make-wifi-intel.sh got them: each is what
+/// it was once unpacked.
+#[test]
+fn intels_files_unpack() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../build/wifi-intel");
+    let Ok(all) = std::fs::read_dir(folder) else { return };
+    for f in all.map(|f| f.unwrap().path()).filter(|f| f.extension().is_some_and(|e| e == "ucode")) {
+        let name = f.file_name().unwrap().to_str().unwrap();
+        let (f, z) = (std::fs::read(&f).unwrap(), std::fs::read(format!("{folder}-packed/{name}.z")).unwrap());
+        let mut out = vec![0; f.len()];
+        assert_eq!(z[..4], (f.len() as u32).to_le_bytes());
+        assert_eq!(crate::image::inflate::zlib(z[4..].iter().copied(), &mut out), Ok(f.len()));
+        assert!(out == f, "{name}");
+    }
+}

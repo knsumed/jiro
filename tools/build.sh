@@ -66,7 +66,7 @@ fi
 # And those of Intel's cards (tools/wifi-intel.lock).
 if tools/make-wifi-intel.sh >/dev/null 2>&1; then
   mkdir -p build/root/arcane/system/firmware
-  cp build/wifi-intel/* build/root/arcane/system/firmware/
+  cp build/wifi-intel-packed/* build/root/arcane/system/firmware/
 else
   echo "build: no firmware for Intel's Wi-Fi (tools/make-wifi-intel.sh failed)" >&2
 fi

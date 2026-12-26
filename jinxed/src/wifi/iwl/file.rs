@@ -3,6 +3,8 @@
 //! itself, once told where they lie.
 
 use super::*;
+use crate::image::inflate::zlib;
+use core::fmt::Write;
 
 /// What a file says of the card, and its parts are in place.
 #[derive(Clone, Copy)]
@@ -76,16 +78,68 @@ const VERSIONS: [(u16, u8, u8); 25] = [
 const PIECES: u64 = 64;
 
 impl<H: Host> Card<H> {
+    /// As `Host::file`, or from the file that was unpacked.
+    fn read(&self, name: &str, at: u32, to: &mut [u8]) -> Option<usize> {
+        let (own, len) = self.unpacked.get();
+        if own != name {
+            return self.h.file(name, at, to);
+        }
+        // SAFETY: `unpack` filled as much of the driver's own pages.
+        let all = unsafe { core::slice::from_raw_parts(self.room[2].get().0 as *const u8, len as usize) };
+        let b = all.get(at as usize..).unwrap_or(&[]);
+        let n = b.len().min(to.len());
+        to[..n].copy_from_slice(&b[..n]);
+        Some(n)
+    }
+
+    /// The file as tools/make-wifi-intel.sh packs it, if it is there: its
+    /// length, then a zlib stream.
+    /// shortcut: the pages stay the driver's (2.4 MiB at most), give them
+    /// back once `Host` can.
+    fn unpack(&self, name: &'static str) -> Did {
+        self.unpacked.set(("", 0));
+        let mut z = crate::settings::draw::Buf::<64>::new();
+        let _ = write!(z, "{}.z", name);
+        let packed = z.as_str();
+        let mut b = [0; 1024];
+        match self.h.file(packed, 0, &mut b[..4]) {
+            None => return Ok(()),
+            Some(4) => {}
+            _ => return Err(DAMAGED),
+        }
+        let len = le32(&b, 0).unwrap_or(0);
+        if len == 0 || len > 1 << 23 {
+            return Err(DAMAGED);
+        }
+        let to = self.room(2, len as u64)?;
+        // SAFETY: the driver's own pages, which the card is never told of.
+        let out = unsafe { core::slice::from_raw_parts_mut(to as *mut u8, len as usize) };
+        let (mut at, mut n, mut i) = (4u32, 0, 0);
+        let bytes = core::iter::from_fn(|| {
+            if i == n {
+                n = self.h.file(packed, at, &mut b)?;
+                (at, i) = (at.checked_add(n as u32)?, 0);
+            }
+            i += 1;
+            b[..n].get(i - 1).copied()
+        });
+        if zlib(bytes, out) != Ok(len as usize) {
+            return Err(DAMAGED);
+        }
+        self.unpacked.set((name, len));
+        Ok(())
+    }
+
     /// All of `to`, from `at` on in the file.
     pub(super) fn exact(&self, name: &str, at: u32, to: &mut [u8]) -> Did {
-        if self.h.file(name, at, to) == Some(to.len()) { Ok(()) } else { Err(DAMAGED) }
+        if self.read(name, at, to) == Some(to.len()) { Ok(()) } else { Err(DAMAGED) }
     }
 
     /// The part at `at`: its kind, where its text starts, and its length.
     /// None at the end.
     pub(super) fn part(&self, name: &str, at: u32) -> Did<Option<(u32, u32, u32)>> {
         let mut b = [0; 8];
-        match self.h.file(name, at, &mut b) {
+        match self.read(name, at, &mut b) {
             Some(8) => {}
             Some(0) => return Ok(None),
             _ => return Err(DAMAGED),
@@ -115,8 +169,9 @@ impl<H: Host> Card<H> {
 
     /// Whether it is there, and one of Intel's programs.
     pub(super) fn opens(&self, name: &'static str) -> Did {
+        self.unpack(name)?;
         let mut b = [0; 88];
-        match self.h.file(name, 0, &mut b) {
+        match self.read(name, 0, &mut b) {
             None => Err(Stop::NoFile(name)),
             Some(88) if b[..8] == [0, 0, 0, 0, 0x49, 0x57, 0x4C, 0x0A] => Ok(()),
             _ => Err(DAMAGED),

@@ -296,8 +296,11 @@ pub struct Card<H> {
     /// Its program runs, or is on its way.
     awake: Cell<bool>,
     mem: Cell<u64>,
-    /// Where its program lies, and the data for its radio: pages.
-    room: [Cell<(u64, u64)>; 2],
+    /// Where its program lies, the data for its radio, and the unpacked
+    /// file: pages.
+    room: [Cell<(u64, u64)>; 3],
+    /// The file unpacked there: its name and length.
+    unpacked: Cell<(&'static str, u32)>,
     mac: Cell<Mac>,
     fault: Cell<Option<&'static str>>,
     came: Cell<u32>,
@@ -421,7 +424,8 @@ impl<H: Host> Card<H> {
             chip: Cell::new(None),
             awake: Cell::new(false),
             mem: Cell::new(0),
-            room: [const { Cell::new((0, 0)) }; 2],
+            room: [const { Cell::new((0, 0)) }; 3],
+            unpacked: Cell::new(("", 0)),
             mac: Cell::new([0; 6]),
             fault: Cell::new(None),
             came: Cell::new(0),
