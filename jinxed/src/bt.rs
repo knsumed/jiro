@@ -9,6 +9,7 @@
 //! and no old PIN; and an input device is heard only once its link is
 //! encrypted with a key both have.
 //!
+//! - `firmware`: what most adapters need before anything else
 //! - `hci`: what the adapter is told and says
 //! - `l2cap`: the channels of a link, classic and LE
 //! - `smp`: pairing over LE; `toolbox`: its functions
@@ -22,14 +23,18 @@ pub mod a2dp;
 pub mod avdtp;
 pub mod avrcp;
 pub mod bonds;
+pub mod firmware;
 pub mod gatt;
+pub mod hfp;
 pub mod hci;
 pub mod host;
 pub mod l2cap;
+pub mod rfcomm;
 pub mod sbc;
 pub mod sdp;
 pub mod smp;
 pub mod toolbox;
+pub mod voice;
 
 /// The longest report descriptor kept.
 pub const DESC_MAX: usize = 1024;

@@ -526,7 +526,7 @@ fn every_page_fits_in_every_language() {
     // The table's rows, but for those that are said otherwise.
     for row in lang::bluetooth::ROWS.iter().filter(|r| r[0].len() > 12 && !r[0].contains(['{', '(']) && !r[0].starts_with([' ', 'u'])) {
         // What is not about a device comes with no name.
-        w.bluetooth.as_mut().unwrap().note = Some((if ["adapter", "random"].iter().any(|w| row[0].contains(w)) { Name::EMPTY } else { who }, row[0]));
+        w.bluetooth.as_mut().unwrap().note = Some((if ["adapter", "random"].iter().any(|w| row[0].contains(w)) { Name::EMPTY } else if row[0].contains("firmware") { Name::new("ibt-hw-37.8.10-fw-22.50.19.14.f.bseq") } else { who }, row[0]));
         page(&w, &s, &|_| {});
         page(&w, &s, &|v| v.note = Some(row[0]));
     }

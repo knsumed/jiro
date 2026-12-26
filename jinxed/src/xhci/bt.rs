@@ -1,8 +1,12 @@
 //! A Bluetooth adapter on USB: commands on endpoint 0, events and data a
 //! packet a transfer. What they say is in `crate::bluetooth`.
 
+use jinxed::bt::firmware::{Id, OUT};
 use jinxed::bt::host::ACL_MAX;
-use jinxed::usb::bt::{Found, PACKET_MAX};
+use jinxed::bt::voice::{Packets, PACKET};
+use jinxed::usb::audio::Endpoint;
+use jinxed::usb::bt::{Found, Voice, MAKERS, PACKET_MAX};
+use jinxed::usb::iso::IsoRing;
 
 use super::*;
 use crate::bluetooth;
@@ -17,6 +21,11 @@ const TX: usize = 4;
 const PART: u64 = PAGE / 2;
 /// How long (ms) the adapter may take none of them.
 const STUCK_MS: u64 = 5_000;
+/// Packets of voice queued each way, a millisecond each; and how long (ms)
+/// none may move.
+const VOICE: usize = 32;
+const SILENT_MS: u64 = 1_000;
+const _: () = assert!(2 * VOICE * PACKET <= PAGE as usize);
 const _: () = assert!(ACL_MAX as u64 <= PART);
 
 /// An endpoint in, and its transfers: where each is in the ring, and for
@@ -29,9 +38,40 @@ struct In {
     head: usize,
 }
 
+/// The interface for voice, and what goes on there: `call`.
+struct Calls {
+    v: Voice,
+    at: At,
+    input: u64,
+    /// Into the PC, and out of it: the endpoints' index, their rings, and
+    /// one page for the packets of both.
+    dci: [u32; 2],
+    rings: [IsoRing; 2],
+    page: u64,
+    call: Option<Call>,
+    /// The link that got nowhere: it is not tried again.
+    bad: Option<u16>,
+}
+
+struct Call {
+    link: u16,
+    wide: bool,
+    /// The setting's packet size.
+    mps: u16,
+    packets: Packets,
+    /// Bytes of each packet that came, and packets used.
+    got: [u16; VOICE],
+    read: usize,
+    moved: u64,
+}
+
 pub struct Radio {
     pub slot: u32,
-    ep0: Ring,
+    /// The last endpoint there is without voice.
+    keys: u32,
+    calls: Option<Calls>,
+    /// Out while it is asked for another setting.
+    ep0: Option<Ring>,
     events: In,
     data: In,
     dci_out: u32,
@@ -42,8 +82,11 @@ pub struct Radio {
     /// For the packets out, and a command.
     out: [u64; TX / 2],
     command: u64,
-    /// The last part of the command the adapter has not taken yet.
-    sent: Option<u64>,
+    /// The request the adapter has not taken yet: where its parts are, and
+    /// how much it asks for.
+    sent: Option<([u64; 3], usize)>,
+    /// How that ended.
+    done: Option<u32>,
     /// Since when it takes no packet.
     full: Option<u64>,
     started: bool,
@@ -71,7 +114,23 @@ impl Radio {
             return;
         }
         if t.endpoint() == 1 {
-            self.sent.take_if(|at| *at == t.param);
+            let good = t.code() == 1 || t.code() == 13;
+            // Refused, it ends at any of its parts.
+            if self.sent.is_some_and(|(at, _)| at[2] == t.param || at.contains(&t.param) && !good) {
+                self.done = Some(t.code());
+            }
+            return;
+        } else if let Some((k, c)) = self.calls.as_mut().and_then(|c| Some((c.dci.iter().position(|&d| d == t.endpoint())?, c))) {
+            // Voice that is lost is lost: it goes on.
+            let Some(n) = c.rings[k].ends(t.param) else { return };
+            let ok = t.code() == 1 || t.code() == 13;
+            if let Some(call) = c.call.as_mut().filter(|_| k == 0) {
+                call.got[n % VOICE] = if ok { (call.mps as u32).saturating_sub(t.status & 0xFF_FFFF) as u16 } else { 0 };
+                if call.got[n % VOICE] > 0 {
+                    call.moved = sched::now_ms();
+                }
+            }
+            return;
         } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
@@ -97,7 +156,10 @@ impl Xhci {
             return None;
         }
         // SAFETY: the device's page.
-        let id = unsafe { read_volatile((buf + 8) as *const [u8; 4]) };
+        let id = Id::of(unsafe { &read_volatile(buf as *const [u8; 18]) });
+        if f.own && !MAKERS.contains(&id.vendor) {
+            return None;
+        }
         let mut ring = || self.state.page_for(frames, slot).map(|m| unsafe { Ring::new(m as *mut Trb, m) });
         let (ring_event, ring_in, ring_out) = (ring()?, ring()?, ring()?);
         let mut pages = [0; PAGES];
@@ -117,12 +179,31 @@ impl Xhci {
         if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
             return None;
         }
-        if !bluetooth::plugged(id) {
+        let keys = pipes.iter().map(|p| p.dci).fold(1, u32::max);
+        let calls = f.voice.and_then(|v| {
+            let mut page = || self.state.page_for(frames, slot);
+            let rings = [[page()?, page()?], [page()?, page()?]];
+            Some(Calls {
+                v,
+                at,
+                input,
+                dci: [v.into as u32 * 2 + 1, v.out as u32 * 2],
+                // SAFETY: pages just taken, zeroed, of this slot.
+                rings: rings.map(|r| unsafe { IsoRing::new(r) }),
+                page: page()?,
+                call: None,
+                bad: None,
+            })
+        });
+        let can = |wide| calls.as_ref().is_some_and(|c| c.v.road(wide).is_some());
+        if !bluetooth::plugged(id, (can(false), can(true))) {
             return None;
         }
         let radio = Radio {
             slot,
-            ep0,
+            keys,
+            calls,
+            ep0: Some(ep0),
             events,
             data,
             dci_out,
@@ -132,6 +213,7 @@ impl Xhci {
             out,
             command: buf,
             sent: None,
+            done: None,
             full: None,
             started: false,
             dead: false,
@@ -166,7 +248,10 @@ impl Xhci {
                 r.listen(db, k, i);
             }
         }
+        self.asked();
         bluetooth::tick(now);
+        self.voice(now);
+        let Some(r) = self.radio.as_mut() else { return };
         for i in 0..TX {
             if r.tx[i] != 0 {
                 continue;
@@ -184,12 +269,145 @@ impl Xhci {
             r.dead = true;
         }
         // Nothing waits for it here: `handle` hears that it was taken.
-        let Some(c) = r.sent.is_none().then(bluetooth::next_command).flatten() else { return };
-        // SAFETY: a page of the device's, which it is not reading.
-        unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.command as *mut u8, c.len()) };
-        r.ep0.push(Trb::new(ring::TYPE_SETUP, setup(0x20, 0, 0, 0, c.len() as u16), 8, 1 << 6 | 2 << 16));
-        r.ep0.push(Trb::new(ring::TYPE_DATA, r.command, c.len() as u32, 0));
-        r.sent = Some(r.ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | 1 << 16)));
+        // SAFETY: a page of the device's, which it does not use now.
+        let page = unsafe { &mut *(r.command as *mut [u8; OUT]) };
+        let Some(ep0) = r.ep0.as_mut() else { return };
+        let Some(packet) = r.sent.is_none().then(|| bluetooth::next_request(page)).flatten() else { return };
+        let (into, len) = (packet & 0x80 != 0, (packet >> 48) as usize);
+        if into {
+            // Less than it was asked for may come.
+            clear(r.command, OUT);
+        }
+        let first = ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | if len == 0 { 0 } else { 2 + into as u32 } << 16));
+        let data = if len == 0 { first } else { ep0.push(Trb::new(ring::TYPE_DATA, r.command, len.min(OUT) as u32, (into as u32) << 16)) };
+        let last = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | ((len == 0 || !into) as u32) << 16));
+        r.sent = Some(([first, data, last], if into { len.min(OUT) } else { 0 }));
         wr(db + 4 * r.slot as u64, 1);
     }
+
+    /// Chooses setting `n` of the interface for voice, and tells the
+    /// controller of its endpoints, or that they are gone (`mps` = 0).
+    fn voice_setting(&mut self, n: u8, mps: u16) -> bool {
+        let Some(r) = self.radio.as_mut() else { return false };
+        let (slot, keys) = (r.slot, r.keys);
+        let Some(c) = r.calls.as_mut() else { return false };
+        let (at, input, dci) = (c.at, c.input, c.dci);
+        c.rings.iter_mut().for_each(|r| r.drop_all());
+        let next = [c.rings[0].next(), c.rings[1].next()];
+        self.net_from = self.total;
+        if mps == 0 {
+            for d in dci {
+                let _ = self.command(Trb::new(ring::TYPE_STOP_ENDPOINT, 0, 0, slot << 24 | d << 16));
+            }
+            let _ = self.isochronous(at, slot, keys, 1 << dci[0] | 1 << dci[1], input, &[]);
+        } else {
+            let one = |k: usize| {
+                let every = if at.speed >= hub::HIGH { 3 } else { 0 };
+                Some((dci[k], Endpoint { number: (dci[k] / 2) as u8, mps: mps as u32, every }, next[k]))
+            };
+            if self.isochronous(at, slot, keys, 0, input, &[one(0), one(1)]).is_none() {
+                return false;
+            }
+        }
+        let Some(mut ep0) = self.radio.as_mut().and_then(|r| r.ep0.take()) else { return false };
+        let good = self.ask(&mut ep0, slot, setup(1, 11, n as u16, 1, 0), None);
+        if let Some(r) = self.radio.as_mut() {
+            r.ep0 = Some(ep0);
+        }
+        good
+    }
+
+    /// From the timer: voice both ways while there is a link for it. The
+    /// setting is changed between two requests.
+    fn voice(&mut self, now: u64) {
+        let link = bluetooth::voice();
+        let Some(r) = self.radio.as_mut() else { return };
+        let idle = r.sent.is_none();
+        let Some(c) = r.calls.as_mut() else { return };
+        c.bad = c.bad.filter(|b| link.is_some_and(|l| l.0 == *b));
+        let same = |a: &Call| link == Some((a.link, a.wide));
+        if let Some(call) = c.call.as_ref().filter(|a| !same(a) || now.saturating_sub(a.moved) > SILENT_MS) {
+            if idle {
+                if same(call) {
+                    crate::serial::write_str("bluetooth: the adapter gives no voice\n");
+                    c.bad = link.map(|l| l.0);
+                }
+                c.call = None;
+                self.voice_setting(0, 0);
+            }
+            return;
+        }
+        if c.call.is_none() {
+            let Some(((link, wide), road)) = link.filter(|l| idle && c.bad != Some(l.0)).and_then(|l| Some((l, c.v.road(l.1)?))) else { return };
+            let mps = road.mps;
+            if !self.voice_setting(road.setting, mps) {
+                crate::serial::write_str("bluetooth: the adapter does not open its way for voice\n");
+                if let Some(c) = self.radio.as_mut().and_then(|r| r.calls.as_mut()) {
+                    c.bad = Some(link);
+                }
+                return;
+            }
+            let Some(c) = self.radio.as_mut().and_then(|r| r.calls.as_mut()) else { return };
+            c.call = Some(Call { link, wide, mps, packets: Packets::new(link, wide, mps as usize, road.payload), got: [0; VOICE], read: c.rings[0].queued(), moved: now });
+        }
+        let (Some(r), db) = (self.radio.as_mut(), self.db) else { return };
+        let slot = r.slot;
+        let Some(c) = r.calls.as_mut() else { return };
+        let (Some(call), [into, out]) = (c.call.as_mut(), &mut c.rings) else { return };
+        let buf = |k: usize, n: usize| c.page + ((k * VOICE + n % VOICE) * PACKET) as u64;
+        while call.read < into.done() {
+            let n = (call.got[call.read % VOICE] as usize).min(PACKET);
+            // SAFETY: a packet's own memory; the controller is done with it.
+            let b = unsafe { core::slice::from_raw_parts(buf(0, call.read) as *const u8, n) };
+            call.packets.came(b, bluetooth::heard_voice);
+            call.read += 1;
+        }
+        while into.waiting() < VOICE {
+            let n = into.queued();
+            call.got[n % VOICE] = 0;
+            into.push(Trb::new(ring::TYPE_ISOCH, buf(0, n), call.mps as u32, audio::SOON | 1 << 5 | 1 << 2));
+        }
+        while out.waiting() < VOICE {
+            let at = buf(1, out.queued());
+            // SAFETY: as above.
+            let n = call.packets.next(unsafe { &mut (&mut *(at as *mut [u8; PACKET]))[..call.mps as usize] }, bluetooth::next_voice);
+            out.push(Trb::new(ring::TYPE_ISOCH, at, n as u32, audio::SOON | 1 << 5));
+        }
+        c.dci.iter().for_each(|&d| wr(db + 4 * slot as u64, d));
+    }
+
+    /// Tells how the last request ended, if it did.
+    fn asked(&mut self) {
+        let Some(r) = self.radio.as_mut() else { return };
+        let Some(code) = r.done.take() else { return };
+        let Some((_, len)) = r.sent.take() else { return };
+        let good = code == 1 || code == 13;
+        // SAFETY: a page of the device's, which it does not write now.
+        r.dead |= !bluetooth::ended(good.then(|| unsafe { core::slice::from_raw_parts(r.command as *const u8, len) }));
+        let (slot, next) = (r.slot, r.ep0.as_ref().map_or(0, |e| e.next()));
+        if code == STALL {
+            self.go_on(slot, next);
+        } else if !good {
+            r.dead = true;
+        }
+    }
+
+    /// From the task that hands an adapter its firmware, between two ticks.
+    fn radio_now(&mut self, now: u64) {
+        if self.radio.is_none() {
+            return;
+        }
+        while let Some(t) = self.events.next() {
+            if self.handle(t, now) {
+                sched::wake_key();
+            }
+        }
+        wr64(self.ir + 0x18, self.events.dequeue());
+        self.radio_tick(now);
+    }
+}
+
+/// Goes on with the Bluetooth adapter, between two ticks.
+pub fn radio_pump(now: u64) {
+    all().for_each(|x| x.radio_now(now));
 }

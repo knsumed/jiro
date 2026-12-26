@@ -60,6 +60,7 @@ fn whole_len(room: &[u8]) -> usize {
 /// The services jinxed uses, by their number.
 pub mod psm {
     pub const SDP: u16 = 0x01;
+    pub const RFCOMM: u16 = 0x03;
     pub const HID_CONTROL: u16 = 0x11;
     pub const HID_INTERRUPT: u16 = 0x13;
     pub const AVCTP: u16 = 0x17;
@@ -95,9 +96,9 @@ pub struct Channel {
     pub by_them: bool,
 }
 
-/// Channels a classic link has at once: the signals, the sound and the
-/// buttons of headphones, what each side is, and one more.
-pub const CHANNELS: usize = 6;
+/// Channels a classic link has at once: the signals, the sound, the buttons
+/// and the serial line of headphones, what each side is, and two more.
+pub const CHANNELS: usize = 8;
 /// The first channel's number here.
 const FIRST: u16 = 0x40;
 

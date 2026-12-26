@@ -14,11 +14,12 @@ use super::bonds::{self, Bond, Descriptors};
 use super::hci::{self, Command, Told};
 use super::l2cap::{self, psm, Channels, Event, State as Channel, Welcome};
 use super::smp::{Act, Fault, Keys, Pairing, Port};
-use super::{avdtp, avrcp, bytes, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
+use super::{avdtp, avrcp, bytes, firmware, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
 use crate::settings::Name;
 use lang::key;
 
 mod sound;
+mod talk;
 pub use sound::Heard;
 
 /// Links at once.
@@ -343,7 +344,6 @@ pub struct Host {
     now: u64,
     /// The adapter's own address.
     us: Addr,
-    vendor: u16,
     /// It knows classic and LE links.
     does: (bool, bool),
     commands: [Command; 32],
@@ -355,6 +355,15 @@ pub struct Host {
     waits: Option<(u64, u64)>,
     /// The second half of the start is on its way.
     halfway: bool,
+    /// The microphone of a headset, while it is on; when a program last
+    /// listened, and when it is tried again.
+    talk: Option<talk::Talk>,
+    listened: Option<u64>,
+    not_before: u64,
+    /// What the driver can carry; and whether the adapter leaves voice alone
+    /// that is mSBC.
+    roads: talk::Roads,
+    clear: bool,
     out: Outbox,
     links: [Option<Link>; LINKS],
     /// The packets in `Room::early`: how long, and since when; first come,
@@ -381,9 +390,8 @@ pub struct Host {
 }
 
 impl Host {
-    /// `text`: the file of the paired devices; `vendor`: who made the
-    /// adapter, by its USB number.
-    pub fn new(room: &'static mut Room, text: &str, vendor: u16) -> Host {
+    /// `text`: the file of the paired devices.
+    pub fn new(room: &'static mut Room, text: &str) -> Host {
         let mut bonds = [None; bonds::MAX];
         let on = bonds::read(text, &mut bonds, &mut room.descriptors);
         let mut h = Host {
@@ -398,13 +406,17 @@ impl Host {
             credits: 1,
             waits: None,
             halfway: false,
+            talk: None,
+            listened: None,
+            not_before: 0,
+            roads: talk::Roads::default(),
+            clear: false,
             out: Outbox { all: [None; OUTS], pools: [Pool::default(); 2] },
             links: [const { None }; LINKS],
             early: [(0, 0); EARLY],
             earlies: 0,
             seen: [None; SEEN],
             bonds,
-            vendor,
             patience: [Patience::default(); bonds::MAX],
             last_id: 0,
             call: None,
@@ -523,6 +535,7 @@ impl Host {
         self.seen = [None; SEEN];
         self.changed = true;
         self.halfway = false;
+        (self.talk, self.not_before) = (None, 0);
         self.command(hci::RESET, &[]);
         self.state = State::Off;
         if on {
@@ -544,8 +557,9 @@ impl Host {
             self.command(hci::SECURE_CONNECTIONS_HOST, &[&[1]]);
             // Answers with a name and a strength.
             self.command(hci::INQUIRY_MODE, &[&[2]]);
-            // A computer, on a desk, with sound to give.
-            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x28]]);
+            // A computer, on a desk, with sound to give, and that one can
+            // talk to: some headsets only tell a phone of their microphone.
+            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x68]]);
             // Links may rest, and change who leads.
             self.command(hci::DEFAULT_LINK_POLICY, &[&[5, 0]]);
             self.listen();
@@ -580,14 +594,28 @@ impl Host {
         }
     }
 
-    /// Why an adapter does not start: those of these makers do nothing (or
-    /// not much) before they are given a file that arcane does not have.
-    fn no_answer(&self) -> &'static str {
-        // Intel, Realtek, MediaTek, Qualcomm, and the makers of modules.
-        match self.vendor {
-            0x8087 | 0x0BDA | 0x0E8D | 0x0CF3 | 0x13D3 | 0x0489 | 0x04CA => key!("this adapter needs a firmware arcane does not have"),
-            _ => key!("the adapter does not answer"),
+    /// It is being given its firmware (`firmware`): nothing is sent yet.
+    pub fn prepare(&mut self) {
+        self.state = State::Starting;
+        self.changed = true;
+    }
+
+    /// That did not work.
+    pub fn bare(&mut self, why: firmware::Fault, w: &mut dyn World) {
+        use firmware::{Fault::*, FileName};
+        let (name, why) = match why {
+            Missing(f) => (f, key!("this firmware file is missing")),
+            Damaged(f) => (f, key!("this firmware file is damaged")),
+            Refused => (FileName::default(), key!("the adapter refuses its firmware")),
+            Silent => (FileName::default(), key!("the adapter does not answer")),
+            Unknown => (FileName::default(), key!("this adapter needs a firmware arcane does not have")),
+        };
+        let name = Name::new(core::str::from_utf8(&name).unwrap_or(""));
+        if !name.as_str().is_empty() {
+            w.log(format_args!("bluetooth: no firmware {}", name.as_str()));
         }
+        self.die(why, w);
+        self.say(name, why);
     }
 
     fn say(&mut self, name: Name, what: &'static str) {
@@ -918,6 +946,7 @@ impl Host {
     fn gone(&mut self, i: usize, w: &mut dyn World) {
         let Some(l) = self.links[i].take() else { return };
         self.changed = true;
+        self.talk.take_if(|t| t.is_with(l.handle));
         if let Some(n) = l.input {
             w.detach(n);
         }
@@ -1122,7 +1151,7 @@ impl Host {
         self.waits = None;
         let begun = matches!(opcode, hci::RESET | hci::LOCAL_VERSION | hci::BD_ADDR | hci::LOCAL_FEATURES | hci::BUFFER_SIZE);
         if status != 0 && begun && self.state == State::Starting {
-            self.die(self.no_answer(), w);
+            self.die(key!("the adapter does not answer"), w);
             return None;
         }
         match opcode {
@@ -1132,12 +1161,14 @@ impl Host {
             hci::BD_ADDR if status == 0 => {
                 self.us = Addr { kind: Kind::Public, bytes: bytes(p, 4)? };
                 if self.us.bytes == [0; 6] {
-                    self.die(self.no_answer(), w);
+                    self.die(key!("this adapter needs a firmware arcane does not have"), w);
                 }
             }
             hci::LOCAL_FEATURES if status == 0 => {
                 let f: [u8; 8] = bytes(p, 4)?;
                 // Classic only with secure simple pairing (2.1, of 2007).
+                // Transparent data, and links that say again what was lost.
+                self.clear = f[2] & 0x08 != 0 && f[3] & 0x80 != 0;
                 self.does = (f[4] & 0x20 == 0 && f[6] & 0x08 != 0, f[4] & 0x40 != 0);
             }
             hci::BUFFER_SIZE if status == 0 => self.out.pools[0] = Pool { len: le16(p, 4)?, all: le16(p, 7)?, free: le16(p, 7)? },
@@ -1146,6 +1177,7 @@ impl Host {
             hci::CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| !c.addr.is_le()) => self.call_failed(),
             hci::LE_CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| c.addr.is_le()) => self.call_failed(),
             hci::INQUIRY if status != 0 => self.inquiry = false,
+            hci::SYNCHRONOUS_CONNECTION if status != 0 => self.link_refused(status, w),
             hci::REMOTE_NAME if status != 0 => self.naming = false,
             hci::KEY_SIZE => self.key_size(self.link(le16(p, 4)?)?, status == 0 && *p.get(6)? == 16, w),
             _ => {}
@@ -1204,6 +1236,8 @@ impl Host {
                     self.command(hci::REJECT_CONNECTION, &[&from, &[hci::REFUSED_ADDRESS]]);
                 }
             }
+            0x05 if *p.first()? == 0 && self.link_ended(le16(p, 1)?) => {}
+            0x2C => self.link_came(p, w)?,
             0x05 if *p.first()? == 0 => self.gone(self.link(le16(p, 1)?)?, w),
             0x06 => self.authenticated(*p.first()?, self.link(le16(p, 1)?)?),
             0x07 => {
@@ -1522,13 +1556,14 @@ impl Host {
 
     fn signals(&mut self, i: usize, packet: &[u8], w: &mut dyn World) {
         let Some(l) = self.links[i].as_mut() else { return };
-        let (secured, audio) = (l.secured, l.audio.is_some());
+        let (secured, audio, lines) = (l.secured, l.audio.is_some(), l.channels.of(psm::RFCOMM).is_some());
         // A device may open its own channels only, and nothing before the
         // link is safe.
         let welcome = |p| match p {
             psm::HID_CONTROL | psm::HID_INTERRUPT if audio => Welcome::No,
-            psm::SDP | psm::AVDTP | psm::AVCTP if !audio => Welcome::No,
-            psm::HID_CONTROL | psm::HID_INTERRUPT | psm::SDP | psm::AVDTP | psm::AVCTP => {
+            psm::SDP | psm::AVDTP | psm::AVCTP | psm::RFCOMM if !audio => Welcome::No,
+            psm::RFCOMM if lines => Welcome::No,
+            psm::HID_CONTROL | psm::HID_INTERRUPT | psm::SDP | psm::AVDTP | psm::AVCTP | psm::RFCOMM => {
                 if secured { Welcome::Yes } else { Welcome::Later }
             }
             _ => Welcome::No,
@@ -1556,7 +1591,11 @@ impl Host {
                 if psm == psm::SDP {
                     // One of theirs is for their questions.
                     if !by_them {
-                        l.sdp.start(if l.audio.is_some() { sdp::Want::Sink } else { sdp::Want::Descriptor }, &mut |p| send(theirs, p));
+                        l.sdp.start(match l.audio {
+                            Some(_) if l.stage == Stage::Ready => sdp::Want::Headset,
+                            Some(_) => sdp::Want::Sink,
+                            None => sdp::Want::Descriptor,
+                        }, &mut |p| send(theirs, p));
                     }
                     return;
                 }
@@ -1610,7 +1649,11 @@ impl Host {
                         version = v.to_be_bytes();
                         Some(&version[..])
                     }
-                    sdp::Got::Nothing => None,
+                    sdp::Got::Nothing if l.sdp.want != sdp::Want::Headset => None,
+                    sdp::Got::Headset(_) | sdp::Got::Nothing => {
+                        l.channels.close(c, &mut |cid, p| out.send(&mut room.out, handle, false, cid, p));
+                        return self.headset_found(i, if let sdp::Got::Headset(n) = got { Some(n) } else { None });
+                    }
                 };
                 match (kept, self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id))) {
                     (Some(kept), Some(b)) => {
@@ -1638,7 +1681,7 @@ impl Host {
         self.now = now;
         let deaf = self.waits.is_some_and(|(sent, heard)| now.saturating_sub(heard) > COMMAND_MS || now.saturating_sub(sent) > 6 * COMMAND_MS);
         if deaf && self.state != State::Dead {
-            return self.die(self.no_answer(), w);
+            return self.die(key!("the adapter does not answer"), w);
         }
         if self.state != State::On {
             return;
@@ -1766,7 +1809,7 @@ impl Host {
             }
         };
         let bonds = self.bonds.iter().flatten().map(|b| {
-            let percent = self.links.iter().flatten().find(|l| l.id == b.id && l.stage == Stage::Ready).and_then(|l| l.gatt.percent);
+            let percent = self.links.iter().flatten().find(|l| l.id == b.id && l.stage == Stage::Ready).and_then(|l| l.gatt.percent.or_else(|| l.audio.as_ref()?.headset.percent()));
             Device { id: b.id, name: self.shown(b.name, b.addr), class: b.class, status: status(b.id, Status::Paired), percent }
         });
         let seen = self.seen.iter().flatten().map(|s| Device {

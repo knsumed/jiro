@@ -8,8 +8,12 @@ A peer with odd["sound"] has them on its links. What it can be:
   volume=N         an absolute volume, N of 127 at first
   odd="caps"       it lies about the length of all it can do
   odd="mute"       it never answers a signal
+  hfp=dict(...)    a headset with a microphone, which hears 500 Hz, and a
+                   serial line (RFCOMM 1.2, HFP 1.7): wide=True: it knows
+                   mSBC, and calls the PC; else it waits to be called;
+                   refuse=N: of the ways the PC asks for a link, the first N
 """
-import struct, time, wave
+import struct, threading, time, wave
 import numpy as np
 
 # ---- SBC (A2DP, appendix B), 8 bands by loudness.
@@ -27,9 +31,8 @@ def crc8(bits):
     for b in bits: c = (c << 1 ^ (0x1D if (c >> 7) ^ b else 0)) & 0xFF
     return c
 
-def shares(scf, pool):
+def shares(scf, pool, loud=(-4, 0, 0, 0, 0, 0, 1, 2)):
     """12.6.3: the bits of each band of each side."""
-    loud = (-4, 0, 0, 0, 0, 0, 1, 2)
     need = [[-5 if s == 0 else (s - l) // 2 if s > l else s - l for s, l in zip(side, loud)] for side in scf]
     flat = [(b, c) for b in range(8) for c in range(len(scf))]
     top = max(map(max, need))
@@ -78,6 +81,47 @@ def frame(b):
     if sides == 1: s[1] = s[0]
     return size, rate, pool, s
 
+# mSBC (HFP 1.7, appendix A): one side at 16 kHz, 15 blocks, 26 bits each.
+LOUD16 = (-2, 0, 0, 0, 0, 0, 0, 1)
+
+def msbc(bands):
+    """Samples of the bands [15][8] as a frame of 57 bytes."""
+    most = np.abs(bands).max(axis=0)
+    scf = [next(s for s in range(16) if m < 2 ** (s + 1)) for m in most]
+    bits = lambda v, n: [v >> i & 1 for i in range(n - 1, -1, -1)]
+    head = [b for s in scf for b in bits(s, 4)]
+    share, body = shares([scf], 26, LOUD16)[0], []
+    for block in bands:
+        for v, s, n in zip(block, scf, share):
+            if n: body += bits(min(max(int((v / 2 ** (s + 1) + 1) * (2 ** n - 1) / 2), 0), 2 ** n - 2 + 1), n)
+    all = head + body
+    assert len(all) == 32 + 15 * 26
+    all += [0] * (-len(all) % 8)
+    return bytes([0xAD, 0, 0, crc8([0] * 16 + head)]) + bytes(int("".join(map(str, all[i:i + 8])), 2) for i in range(0, len(all), 8))
+
+def msbc_bands(b):
+    bits = [x >> i & 1 for x in b[4:57] for i in range(7, -1, -1)]
+    if b[0] != 0xAD or crc8([0] * 16 + bits[:32]) != b[3]: return None
+    value = lambda at, n: int("".join(map(str, bits[at:at + n])), 2)
+    scf = [value(4 * i, 4) for i in range(8)]
+    share, at, out = shares([scf], 26, LOUD16)[0], 32, np.zeros((15, 8))
+    for k in range(15):
+        for i, n in enumerate(share):
+            if n: out[k, i], at = 2.0 ** (scf[i] + 1) * ((2 * value(at, n) + 1) / (2 ** n - 1) - 1), at + n
+    return out
+
+M = np.cos((np.arange(8)[:, None] + 0.5) * (np.arange(16)[None] - 4) * np.pi / 8)
+
+def analysis(sound):
+    """Sound as bands [blocks][8] (12.5.1)."""
+    window = D.copy()
+    x = np.concatenate([np.zeros(72), sound])
+    out = []
+    for at in range(0, len(sound) - 7, 8):
+        z = x[at:at + 80][::-1] * window / -8
+        out.append(M @ z.reshape(5, 16).sum(axis=0))
+    return np.array(out)
+
 def synthesis(s):
     """The bands of a whole stream, [2][blocks][8], as sound."""
     v = np.concatenate([np.zeros((2, 10, 16)), s @ N.T], axis=1)
@@ -91,7 +135,8 @@ def synthesis(s):
 SOURCE, SIG = 1, b"\x00\x19\x58"
 
 class Headphones:
-    def __init__(self, link, rate=0, volume=None, odd=None):
+    def __init__(self, link, rate=0, volume=None, odd=None, hfp=None):
+        self.headset = Headset(self, **hfp) if hfp is not None else None
         self.link, self.rate, self.volume, self.odd = link, rate, volume, odd
         self.signals = self.media = self.buttons = None
         self.state, self.config, self.label, self.watch, self.pdus = "idle", None, 0, None, 0
@@ -110,6 +155,7 @@ class Headphones:
             # Is something playing? Told when that changes.
             self.command(3, 0x31, b"\1\0\0\0\0")
         elif psm == 1: self.say(cid, _find(0x110A))
+        elif psm == 3 and self.headset: self.headset.open(cid)
 
     def closed(self, cid):
         for n in ("signals", "media", "buttons"):
@@ -121,6 +167,7 @@ class Headphones:
             if self.state != "streaming": self.log("sound that nobody asked for")
             self.packets.append((time.monotonic(), p))
         elif cid == self.buttons: self.control(p)
+        elif self.headset and cid == self.headset.cid: self.headset.receive(p)
         elif self.link.channels[cid][0] == 1: self.log("the PC gives sound" if b"\x19\x11\x0a" in p and b"\x19\x00\x19\x09\x01\x03" in p else f"the PC is something else: {p.hex()}")
 
     def ask(self, signal, *b):
@@ -158,6 +205,7 @@ class Headphones:
         elif s == 6:
             self.state = "open"
             yes()
+            if self.headset: self.headset.soon()
             # 180 ms late.
             if b"\x08\0" == self.config[-2:]: self.ask(13, bytes([SOURCE << 2, 1800 >> 8, 1800 & 0xFF]))
         elif s == 7:
@@ -214,6 +262,133 @@ class Headphones:
                 self.say(cid, b"\xff" * n)
                 self.say(cid, bytes([n << 4 & 0xF0, n]) + bytes([4]) * n)
                 self.say(cid, bytes([n << 4 & 0xF0, 0x11, 0x0E, 1, 0x48, 0]) + SIG + bytes([0x10 + n, 0, 0xFF, 0xFF]) + b"\3" * n)
+
+def fcs(b):
+    c = 0xFF
+    for x in b:
+        c ^= x
+        for _ in range(8): c = c >> 1 ^ (0xE0 if c & 1 else 0)
+    return 0xFF - c
+
+class Headset:
+    """The hands-free side: its line, what it says there, and its voice."""
+    def __init__(self, phones, wide=False, refuse=0):
+        self.phones, self.wide, self.refuse, self.left = phones, wide, refuse, refuse
+        self.cid, self.first, self.dlci, self.credits, self.text, self.todo = None, False, None, 0, "", []
+        self.link = None                     # The voice: (handle, wide).
+        self.said, self.at, self.part, self.owed = [], 0, b"", b""
+        n = 15 * 8 * 40                      # 300 ms: 150 periods of 500 Hz.
+        tone = 9000 * np.sin(2 * np.pi * 500 * np.arange(3 * n) / 16000)
+        self.frames = [msbc(b) for b in analysis(tone)[2 * n // 8:].reshape(-1, 15, 8)] if wide else []
+
+    def log(self, text): self.phones.log(text)
+    def frame(self, dlci, kind, info=b"", asks=True, more=None):
+        head = bytes([dlci << 2 | (asks == self.first) << 1 | 1, kind | (0x10 if more is not None else 0)])
+        size = bytes([len(info) << 1 | 1])
+        body = head + size + (bytes([more]) if more else b"") + info
+        self.phones.say(self.cid, body + bytes([fcs(head if kind == 0xEF else head + size)]))
+
+    def soon(self):
+        """Its sound is there: it calls, if it is one that does."""
+        if self.wide: threading.Timer(0.5, lambda: self.phones.link.open(3) if self.cid is None else None).start()
+
+    def open(self, cid):
+        self.cid, self.first, self.text = cid, cid in self.phones.link.asked, ""
+        if self.first: self.frame(0, 0x2F, more=0)
+
+    def receive(self, p):
+        dlci, kind, asks = p[0] >> 2, p[1] & 0xEF, bool(p[0] >> 1 & 1) != self.first
+        n, at = (p[2] >> 1, 3) if p[2] & 1 else (p[2] >> 1 | p[3] << 7, 4)
+        if fcs(p[:2] if kind == 0xEF else p[:at]) != p[-1]: return self.log(f"a wrong check: {p.hex()}")
+        more = 0
+        if kind == 0xEF and p[1] & 0x10: more, at = p[at], at + 1
+        info = p[at:-1]
+        if len(info) != n: return self.log(f"a wrong length: {p.hex()}")
+        if kind == 0x2F:
+            self.frame(dlci, 0x63, asks=False, more=0)
+            if dlci: self.up(dlci)
+        elif kind == 0x63 and dlci == 0: self.frame(0, 0xEF, bytes([0x83, 0x11, 6, 0xF0, 7, 0, 100, 0, 0, 3]))
+        elif kind == 0x63: self.up(dlci)
+        elif kind == 0xEF and dlci == 0:
+            if info[0] == 0x81: self.frame(6, 0x2F, more=0)
+            elif info[0] == 0x83:
+                self.credits = info[9]
+                self.frame(0, 0xEF, bytes([0x81, 0x11, info[2], 0xE0, info[4], 0, 100, 0, 0, 3]))
+            elif info[0] & 2: self.frame(0, 0xEF, bytes([info[0] & ~2]) + info[1:])
+        elif kind == 0xEF:
+            self.credits += more
+            if info:
+                self.frame(dlci, 0xEF, more=1)
+                self.text += info.decode()
+                while "\r\n" in self.text:
+                    line, _, self.text = self.text.partition("\r\n")
+                    if line: self.heard(line)
+        elif kind == 0x0F: self.log("no line there")
+
+    def up(self, dlci):
+        if self.dlci is None or not self.todo:
+            self.dlci = dlci
+            self.frame(0, 0xEF, bytes([0xE3, 5, dlci << 2 | 3, 0x8D]))
+            self.todo = ["AT+BRSF=" + str(0x280 if self.wide else 8)] + (["AT+BAC=1,2"] if self.wide else []) + ["AT+CIND=?", "AT+CIND?", "AT+CMER=3, 0, 0, 1"]
+            self.todo += ["AT+BIND=1,2", "AT+BIEV=2,85"] if self.wide else ["AT+XAPL=1234-5678-0100,2", "AT+IPHONEACCEV=2,1,3,2,0"]
+            self.ask()
+
+    def ask(self):
+        if self.todo: self.command(self.todo[0])
+    def command(self, text): self.frame(self.dlci, 0xEF, text.encode() + b"\r")
+
+    def heard(self, line):
+        if line in ("OK", "ERROR"):
+            if line == "ERROR": self.log(f"refused: {self.todo[:1]}")
+            if self.todo: self.todo.pop(0)
+            if not self.todo: self.log("its questions are answered")
+            self.ask()
+        elif line.startswith("+BCS:"):
+            self.log(f"codec {line[5:].strip()}")
+            self.command("AT+BCS=" + line[5:].strip())
+        elif line.startswith("+"): self.log(line)
+
+    def call(self, wide):
+        """The PC asks for a link: is it taken?"""
+        if self.left:
+            self.left -= 1
+            return False
+        self.left, self.at, self.part, self.owed = self.refuse, 0, b"", b""
+        return True
+
+    def voice(self, n):
+        """What the microphone hears, `n` bytes."""
+        if not self.link[1]:
+            t = np.arange(self.at, self.at + n // 2)
+            self.at += n // 2
+            return (9000 * np.sin(2 * np.pi * 500 * t / 8000)).astype("<i2").tobytes()
+        while len(self.owed) < n:
+            f = self.frames[self.at % len(self.frames)]
+            self.owed += bytes([1, (0x08, 0x38, 0xC8, 0xF8)[self.at % 4]]) + f + b"\0"
+            self.at += 1
+        out, self.owed = self.owed[:n], self.owed[n:]
+        return out
+
+    def played(self, b):
+        self.said.append((self.link[1], b))
+
+    def write(self, path, log):
+        """The voice it was sent, as a WAV."""
+        if not self.said: return log("no voice was heard")
+        wide, b = self.said[-1][0], b"".join(b for w, b in self.said if w == self.said[-1][0])
+        if wide:
+            frames = [b[i:i + 60] for i in range(0, len(b) - 59, 60)]
+            bad = sum(f[0] != 1 or f[1] != (0x08, 0x38, 0xC8, 0xF8)[i % 4] for i, f in enumerate(frames))
+            bands = [msbc_bands(f[2:59]) for f in frames]
+            bad += sum(x is None for x in bands)
+            s = np.concatenate([np.zeros((15, 8)) if x is None else x for x in bands])[None]
+            sound = synthesis(np.concatenate([s, s]))[0]
+        else: sound, bad = np.frombuffer(b[:len(b) // 2 * 2], "<i2"), 0
+        log(f"{len(b)} bytes of voice ({'mSBC' if wide else 'CVSD'}), {bad} frames wrong")
+        with wave.open(path, "wb") as w:
+            w.setparams((1, 2, 16000 if wide else 8000, 0, "NONE", ""))
+            w.writeframes(np.clip(np.round(sound), -32768, 32767).astype("<i2").tobytes())
+        self.said.clear()
 
 def _find(uuid):
     """SDP: everything of the services with `uuid`."""

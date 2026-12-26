@@ -33,7 +33,7 @@ const RESTARTS: u32 = 3;
 /// headset, one more.
 pub const MAX: usize = 4;
 /// "As soon as possible", in the TRB of a packet.
-const SOON: u32 = 1 << 31;
+pub(super) const SOON: u32 = 1 << 31;
 
 /// The sound mixed and not yet in a packet, at the device's rate.
 static mut MIXED: Fifo = Fifo { all: [[0; 2]; FIFO], from: 0, n: 0 };
@@ -286,7 +286,7 @@ impl Xhci {
         if all[0].is_none() && all[1].is_none() {
             return None;
         }
-        self.isochronous(at, slot, keys, input, &all)?;
+        self.isochronous(at, slot, keys, 0, input, &all)?;
         let level = f.output.filter(|_| out.is_some()).and_then(|s| self.level(ep0, slot, buf, f, s.unit?));
         // What a microphone gives is not made louder than it is.
         if let Some(l) = f.input.filter(|_| mic.is_some()).and_then(|s| self.level(ep0, slot, buf, f, s.unit?)) {
@@ -315,14 +315,17 @@ impl Xhci {
 
     /// Tells the controller of the isochronous endpoints of the device at
     /// `at`: their context index, their packets, and where their ring is
-    /// (with its cycle bit). `keys`: the last one it has already.
-    fn isochronous(&mut self, at: At, slot: u32, keys: u32, input: u64, all: &[Option<(u32, Endpoint, u64)>]) -> Option<()> {
+    /// (with its cycle bit). `keys`: the last one it has already; `gone`:
+    /// those it has no more, a bit each.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn isochronous(&mut self, at: At, slot: u32, keys: u32, gone: u32, input: u64, all: &[Option<(u32, Endpoint, u64)>]) -> Option<()> {
         let c = self.ctx;
         let last = all.iter().flatten().fold(keys, |v, e| v.max(e.0));
         // SAFETY: the slot's input context, a page.
         unsafe {
             core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
             let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
+            w(0, gone);
             w(4, all.iter().flatten().fold(1, |v, e| v | 1 << e.0));
             w(c, at.route | at.speed << 20 | last << 27);
             w(c + 4, at.root << 16);

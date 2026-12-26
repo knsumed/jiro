@@ -27,6 +27,7 @@ use crate::{mmio, pci, sched};
 
 pub mod audio;
 mod bt;
+pub use bt::radio_pump;
 mod inputs;
 pub mod net;
 mod uas;
@@ -452,13 +453,17 @@ impl Xhci {
             own
         });
         if end.is_some_and(|t| t.code() == STALL) {
-            // Refused: the device takes the next request, the controller
-            // once told to go on after this one.
-            let target = slot << 24 | 1 << 16;
-            let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
-                && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target)).is_some();
+            self.go_on(slot, ep0.next());
         }
         end.is_some_and(|t| t.code() == 1 || t.code() == 13)
+    }
+
+    /// A request to `slot` was refused: the device takes the next one, the
+    /// controller once told to go on after this one, at `next`.
+    fn go_on(&mut self, slot: u32, next: u64) {
+        let target = slot << 24 | 1 << 16;
+        let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
+            && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, next, 0, target)).is_some();
     }
 
     fn command(&mut self, trb: Trb) -> Option<Trb> {
@@ -656,7 +661,7 @@ impl Xhci {
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         usbbus::met(&self.state, at, Some(desc));
-        if let Some(f) = usb::bt::find(desc) {
+        if let Some(f) = usb::bt::find(desc, speed == hub::HIGH) {
             self.radio(frames, at, slot, f, input, ep0, buf)?;
             found.radios += 1;
             return Some(());

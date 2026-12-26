@@ -16,6 +16,7 @@ use jinxed::usb::hid::{self, MAX_INTERFACES};
 use jinxed::usb::hub::{self, Class};
 use jinxed::usb::msc::Fault;
 use jinxed::usb::pipe::{self, End, Pipe, Transfer, EARS};
+use jinxed::bt::firmware::{Id, OUT};
 use jinxed::bt::host::ACL_MAX;
 use jinxed::usb::{self, hotplug, setup};
 
@@ -411,7 +412,7 @@ impl Old {
             return None;
         }
         usbbus::met(&self.state, at, Some(desc));
-        if let Some(f) = usb::bt::find(desc) {
+        if let Some(f) = usb::bt::find(desc, at.speed == hub::HIGH) {
             self.radio(frames, at, slot, ep0, buf, f)?;
             found.radios += 1;
             return Some(());
@@ -446,6 +447,8 @@ impl Old {
     }
 
     /// Bluetooth adapter `f` in `slot`: configured, and listened to.
+    /// shortcut: no microphone of headsets here, until these controllers
+    /// have isochronous transfers.
     fn radio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, mut ep0: Pipe, buf: u64, f: usb::bt::Found) -> Option<()> {
         // Each packet in goes to its own half of the page.
         const PART: u64 = PAGE / 2;
@@ -461,7 +464,8 @@ impl Old {
             return None;
         }
         // SAFETY: the device's page.
-        if !bluetooth::plugged(unsafe { ((page + 8) as *const [u8; 4]).read_volatile() }) {
+        let id = Id::of(unsafe { &(page as *const [u8; 18]).read_volatile() });
+        if f.own && !usb::bt::MAKERS.contains(&id.vendor) || !bluetooth::plugged(id, (false, false)) {
             return None;
         }
         let pipe = |(endpoint, mps, _): usb::bt::Endpoint, into| Pipe { endpoint, into, mps, ..ep0 };
@@ -488,10 +492,14 @@ impl Old {
         // Taken out: a wait may hear of the ears meanwhile.
         let Some(mut r) = self.radio.take() else { return };
         self.state.hot = true;
-        if let Some(c) = bluetooth::next_command() {
-            // SAFETY: the device's page.
-            unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.page as *mut u8, c.len()) };
-            r.dead = !self.control(&mut r.ep0, r.slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((r.page, c.len() as u16)));
+        // SAFETY: the device's page, here and below; it does not use it now.
+        if let Some(packet) = bluetooth::next_request(unsafe { &mut *(r.page as *mut [u8; OUT]) }) {
+            let (into, len) = (packet & 0x80 != 0, ((packet >> 48) as usize).min(OUT));
+            if into {
+                clear(r.page, OUT);
+            }
+            let good = self.control(&mut r.ep0, r.slot, packet, (len > 0).then_some((r.page, len as u16)));
+            r.dead = !bluetooth::ended(good.then(|| unsafe { core::slice::from_raw_parts(r.page as *const u8, if into { len } else { 0 }) }));
         }
         // SAFETY: as above; nothing is being sent from it.
         for _ in 0..3 {
@@ -679,6 +687,18 @@ pub fn tick(now: u64) {
         if any {
             sched::wake_key();
         }
+    }
+}
+
+/// Goes on with the Bluetooth adapter, between two ticks.
+pub fn radio_pump(now: u64) {
+    // SAFETY: as in `tick`.
+    for b in unsafe { &mut *addr_of_mut!(BUSES) }.iter_mut().flatten().filter(|b| b.radio.is_some()) {
+        if b.hear(now) {
+            sched::wake_key();
+        }
+        b.radio_tick(now);
+        b.c.rest();
     }
 }
 

@@ -21,6 +21,7 @@ pub const NO_PIN: u16 = 0x040E;
 pub const AUTHENTICATE: u16 = 0x0411;
 pub const ENCRYPT: u16 = 0x0413;
 pub const REMOTE_NAME: u16 = 0x0419;
+pub const SYNCHRONOUS_CONNECTION: u16 = 0x0428;
 pub const IO_CAPABILITY: u16 = 0x042B;
 pub const CONFIRM: u16 = 0x042C;
 pub const DO_NOT_CONFIRM: u16 = 0x042D;

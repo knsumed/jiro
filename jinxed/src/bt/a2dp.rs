@@ -214,7 +214,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bt::sbc::tests::Decoder;
+    use crate::bt::sbc::tests::Reference as Decoder;
     use crate::bt::sbc::{Format, Mode};
 
     fn config(rate: u32) -> Config {

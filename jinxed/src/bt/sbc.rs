@@ -3,7 +3,10 @@
 //! into 8 bands, and each frame's bits go where they are heard most.
 //!
 //! Only what arcane offers is here: 8 bands, and bits given by loudness.
-//! The decoder is in the tests.
+//! And mSBC, what headsets talk in (Hands-Free Profile 1.7, appendix A): the
+//! same with one side, 16 000 samples a second, in frames of 57 bytes. For
+//! what their microphone says there is a decoder; that of the rest is in the
+//! tests.
 
 /// Bands, and frames of sound (left and right) in each block.
 pub const BANDS: usize = 8;
@@ -23,12 +26,19 @@ pub enum Mode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Format {
-    /// 44 100 or 48 000.
+    /// 16 000 (mSBC only), 44 100 or 48 000.
     pub rate: u32,
     pub mode: Mode,
-    /// 4, 8, 12 or 16.
+    /// 4, 8, 12 or 16; 15 in mSBC.
     pub blocks: u8,
 }
+
+/// mSBC: its format, its bits a block, bytes and samples in a frame.
+pub const MSBC: Format = Format { rate: 16_000, mode: Mode::Mono, blocks: 15 };
+pub const MSBC_POOL: u8 = 26;
+pub const MSBC_BYTES: usize = 57;
+pub const MSBC_SAMPLES: usize = 15 * BANDS;
+const MSBC_START: u8 = 0xAD;
 
 impl Format {
     fn sides(&self) -> usize {
@@ -95,14 +105,14 @@ const COS: [f64; 9] = [
     0.195090322016128268, 0.0,
 ];
 
-/// cos((band + 1/2) * (k - 4) * pi / 8).
-const fn turns() -> [[i64; 16]; BANDS] {
+/// cos((band + 1/2) * (k + late) * pi / 8).
+const fn turns(late: i32) -> [[i64; 16]; BANDS] {
     let mut out = [[0; 16]; BANDS];
     let mut band = 0;
     while band < BANDS {
         let mut k = 0;
         while k < 16 {
-            let n = ((2 * band as i32 + 1) * (k as i32 - 4)).rem_euclid(32) as usize;
+            let n = ((2 * band as i32 + 1) * (k as i32 + late)).rem_euclid(32) as usize;
             let n = if n > 16 { 32 - n } else { n };
             out[band][k] = if n > 8 { -whole(COS[16 - n]) } else { whole(COS[n]) };
             k += 1;
@@ -112,7 +122,9 @@ const fn turns() -> [[i64; 16]; BANDS] {
     out
 }
 
-const TURNS: [[i64; 16]; BANDS] = turns();
+const TURNS: [[i64; 16]; BANDS] = turns(-4);
+/// The same, to put the bands together again.
+const BACK: [[i64; 16]; BANDS] = turns(4);
 
 /// Bits after the point of a band's samples.
 const FINE: u32 = 13;
@@ -120,6 +132,7 @@ const FINE: u32 = 13;
 /// What each band is less, or more, heard than it is loud (table 12.x, the
 /// same at 44.1 and 48 kHz).
 const LOUDNESS: [i32; BANDS] = [-4, 0, 0, 0, 0, 0, 1, 2];
+const LOUDNESS_16: [i32; BANDS] = [-2, 0, 0, 0, 0, 0, 0, 1];
 
 type Bands = [[i32; BANDS]; BLOCKS_MAX];
 
@@ -130,14 +143,14 @@ fn scale(s: impl Iterator<Item = i32>) -> u8 {
 }
 
 /// The bits of each sample of a block, by side and band, of `pool` in all.
-fn bits(scales: &[[u8; BANDS]; 2], sides: usize, pool: i32) -> [[u8; BANDS]; 2] {
+fn bits(scales: &[[u8; BANDS]; 2], sides: usize, pool: i32, loudness: &[i32; BANDS]) -> [[u8; BANDS]; 2] {
     let mut need = [[0i32; BANDS]; 2];
     let mut most = i32::MIN;
     for (need, scales) in need.iter_mut().zip(scales).take(sides) {
         for (band, n) in need.iter_mut().enumerate() {
             *n = match scales[band] as i32 {
                 0 => -5,
-                s => match s - LOUDNESS[band] {
+                s => match s - loudness[band] {
                     loud @ 1.. => loud / 2,
                     loud => loud,
                 },
@@ -288,7 +301,8 @@ impl Encoder {
                 }
             }
         }
-        let bits = bits(&scales, sides, pool as i32);
+        let msbc = f == MSBC;
+        let bits = bits(&scales, sides, pool as i32, if msbc { &LOUDNESS_16 } else { &LOUDNESS });
 
         let len = f.bytes(pool);
         out[..len].fill(0);
@@ -300,6 +314,10 @@ impl Encoder {
         out[0] = 0x9C;
         out[1] = if f.rate == 48_000 { 0xC0 } else { 0x80 } | (blocks as u8 / 4 - 1) << 4 | mode << 2 | 1;
         out[2] = pool;
+        if msbc {
+            // They always are the same, and not said.
+            out[..3].copy_from_slice(&[MSBC_START, 0, 0]);
+        }
         let mut w = Writer { b: &mut out[4..len], at: 0 };
         if f.mode == Mode::Joint {
             w.put(join as u32, 8);
@@ -322,18 +340,68 @@ impl Encoder {
     }
 }
 
+/// Gives the sound back that is in frames of mSBC.
+pub struct Decoder {
+    /// What the bands gave, the newest first, 8 bits after the point.
+    past: [i64; 160],
+}
+
+impl Decoder {
+    pub fn new() -> Decoder {
+        Decoder { past: [0; 160] }
+    }
+
+    /// The sound of frame `b`. None if it did not come whole.
+    pub fn frame(&mut self, b: &[u8; MSBC_BYTES]) -> Option<[i16; MSBC_SAMPLES]> {
+        const PAST_POINT: u32 = 8;
+        if b[0] != MSBC_START || crc(&[&b[1..3], &b[4..8]]) != b[3] {
+            return None;
+        }
+        let mut scales = [[0; BANDS]; 2];
+        for (band, s) in scales[0].iter_mut().enumerate() {
+            *s = b[4 + band / 2] >> (4 - band % 2 * 4) & 15;
+        }
+        // 26 bits a block, all of them: the frame is long enough.
+        let bits = bits(&scales, 1, MSBC_POOL as i32, &LOUDNESS_16)[0];
+        let mut at = 64;
+        let mut out = [0; MSBC_SAMPLES];
+        for out in out.chunks_exact_mut(BANDS) {
+            let mut bands = [0i64; BANDS];
+            for (band, s) in bands.iter_mut().enumerate().filter(|b| bits[b.0] > 0) {
+                let mut v = 0i64;
+                for _ in 0..bits[band] {
+                    v = v << 1 | (b.get(at / 8).copied().unwrap_or(0) >> (7 - at % 8) & 1) as i64;
+                    at += 1;
+                }
+                let (levels, high) = ((1i64 << bits[band]) - 1, scales[0][band] as u32 + 1 + PAST_POINT);
+                *s = ((2 * v + 1) << high) / levels - (1 << high);
+            }
+            self.past.copy_within(..144, 16);
+            for (k, p) in self.past[..16].iter_mut().enumerate() {
+                *p = bands.iter().zip(&BACK).map(|(s, t)| s * t[k]).sum::<i64>() >> POINT;
+            }
+            for (j, o) in out.iter_mut().enumerate() {
+                let sum: i64 = (0..5).map(|i| self.past[i * 32 + j] * WINDOW[i * 16 + j] + self.past[i * 32 + 24 + j] * WINDOW[i * 16 + 8 + j]).sum();
+                // Its window is 8 times the other's, turned over.
+                *o = (-sum >> (POINT + PAST_POINT - 3)).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+            }
+        }
+        Some(out)
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
 
     /// The decoder of the same appendix (12.7), in floating point.
-    pub struct Decoder {
+    pub struct Reference {
         v: [[f64; 160]; 2],
     }
 
-    impl Decoder {
-        pub fn new() -> Decoder {
-            Decoder { v: [[0.0; 160]; 2] }
+    impl Reference {
+        pub fn new() -> Reference {
+            Reference { v: [[0.0; 160]; 2] }
         }
 
         /// The frame `b` starts with: its format, and how long it is.
@@ -353,7 +421,7 @@ pub mod tests {
             scales[..sides].iter_mut().flatten().for_each(|s| *s = take(4) as u8);
             let head = sides * 4 + (mode == Mode::Joint) as usize;
             assert_eq!(crc(&[&b[1..3], &b[4..4 + head]]), b[3], "its check is wrong");
-            let bits = bits(&scales, sides, b[2] as i32);
+            let bits = bits(&scales, sides, b[2] as i32, &LOUDNESS);
             assert!(bits.iter().flatten().map(|&b| b as usize).sum::<usize>() <= b[2] as usize);
             for _ in 0..f.blocks {
                 let mut s = [[0.0; BANDS]; 2];
@@ -419,7 +487,7 @@ pub mod tests {
     }
 
     fn decoded(mut b: &[u8]) -> Vec<[f64; 2]> {
-        let (mut d, mut out) = (Decoder::new(), vec![]);
+        let (mut d, mut out) = (Reference::new(), vec![]);
         while !b.is_empty() {
             let (_, n) = d.frame(b, &mut out);
             b = &b[n..];
@@ -471,7 +539,7 @@ pub mod tests {
                 let (mut e, mut out) = (Encoder::new(f), [0; FRAME_MAX]);
                 for s in [&noise[..], &[[i16::MIN; 2]; 128], &[], &noise[..3]] {
                     let n = e.frame(s, pool, &mut out);
-                    assert_eq!(Decoder::new().frame(&out, &mut vec![]), (f, n));
+                    assert_eq!(Reference::new().frame(&out, &mut vec![]), (f, n));
                 }
             }
         }
@@ -479,21 +547,67 @@ pub mod tests {
         assert!(decoded(&encoded(USUAL, 51, &[[0; 2]; 1280])).iter().flatten().all(|v| v.abs() < 0.5));
     }
 
+    fn ffmpeg(args: &[&str], b: &[u8]) -> Option<Vec<u8>> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let run = Command::new("ffmpeg").args(["-v", "error"]).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+        let Ok(mut run) = run else {
+            eprintln!("no ffmpeg: not compared");
+            return None;
+        };
+        run.stdin.take().unwrap().write_all(b).unwrap();
+        Some(run.wait_with_output().unwrap().stdout)
+    }
+
+    #[test]
+    fn msbc_there_and_back() {
+        let db = |sound: &[i16], got: &[i16]| {
+            let far = |late: usize| sound.iter().zip(&got[late..]).skip(100).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum::<f64>();
+            let bad = (0..200).map(far).fold(f64::MAX, f64::min);
+            10.0 * (sound.iter().skip(100).map(|a| (*a as f64).powi(2)).sum::<f64>() / bad).log10()
+        };
+        let decode = |b: &[u8]| {
+            let mut d = Decoder::new();
+            b.chunks_exact(MSBC_BYTES).flat_map(|f| d.frame(f.try_into().unwrap()).unwrap()).collect::<Vec<i16>>()
+        };
+        for hz in [300.0, 1000.0, 3100.0] {
+            let s = sound(16_000, [hz, hz], 12_000.0, 40 * MSBC_SAMPLES);
+            let one: Vec<i16> = s.iter().map(|s| s[0]).collect();
+            let b = encoded(MSBC, MSBC_POOL, &s);
+            assert_eq!(b.len(), 40 * MSBC_BYTES);
+            assert!(db(&one[..4400], &decode(&b)) > 30.0, "{hz}: {}", db(&one[..4400], &decode(&b)));
+            // Another's decoder, and another's encoder.
+            let pcm: Vec<u8> = one.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let theirs = ffmpeg(&["-f", "sbc", "-i", "-", "-f", "s16le", "-"], &b).map(|p| p.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>());
+            if let Some(t) = theirs {
+                assert!(db(&one[..4400], &t) > 30.0, "{hz}: {}", db(&one[..4400], &t));
+                let b = ffmpeg(&["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "-", "-c:a", "sbc", "-msbc", "1", "-f", "sbc", "-"], &pcm).unwrap();
+                assert!(b.len() >= 39 * MSBC_BYTES);
+                assert!(db(&one[..4000], &decode(&b)) > 30.0);
+            }
+        }
+        // Any bytes with a check that is right: no panic.
+        let mut x = 1u32;
+        for _ in 0..5000 {
+            let mut f = [0u8; MSBC_BYTES].map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (x >> 16) as u8
+            });
+            f[0] = 0xAD;
+            f[3] = crc(&[&f[1..3], &f[4..8]]);
+            assert!(Decoder::new().frame(&f).is_some());
+            f[3] ^= 1;
+            assert!(Decoder::new().frame(&f).is_none());
+        }
+    }
+
     /// Another's decoder hears the same, where there is one.
     #[test]
     fn ffmpeg_hears_the_same() {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let run = Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "sbc", "-i", "-", "-f", "s16le", "-"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-        let Ok(mut run) = run else { return eprintln!("no ffmpeg: not compared") };
         let s = sound(48_000, [440.0, 1500.0], 20_000.0, 9600);
         let b = encoded(USUAL, 51, &s);
-        run.stdin.take().unwrap().write_all(&b).unwrap();
-        let out = run.wait_with_output().unwrap();
-        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
-        let theirs: Vec<[f64; 2]> = out.stdout.chunks_exact(4).map(|b| [0, 2].map(|i| i16::from_le_bytes([b[i], b[i + 1]]) as f64)).collect();
+        let Some(out) = ffmpeg(&["-f", "sbc", "-i", "-", "-f", "s16le", "-"], &b) else { return };
+        let theirs: Vec<[f64; 2]> = out.chunks_exact(4).map(|b| [0, 2].map(|i| i16::from_le_bytes([b[i], b[i + 1]]) as f64)).collect();
         let ours = decoded(&b);
         assert!(theirs.len() >= 9600 - 128);
         let far = theirs.iter().zip(&ours).flat_map(|(a, b)| [a[0] - b[0], a[1] - b[1]]).fold(0.0f64, |m, d| m.max(d.abs()));

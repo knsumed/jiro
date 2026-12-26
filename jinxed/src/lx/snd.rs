@@ -210,6 +210,11 @@ pub fn listening() -> bool {
     subs()[PLAYS..].iter().any(|s| s.used && s.s.runs())
 }
 
+/// Does a program have the microphone, even if it does not listen now?
+pub fn held() -> bool {
+    subs()[PLAYS..].iter().any(|s| s.used)
+}
+
 /// Gives every program that records what the microphone heard. From the
 /// timer.
 pub fn hear(heard: &[i16]) {
