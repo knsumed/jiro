@@ -56,10 +56,10 @@ else
   echo "build: no Wayland packages (tools/update-wayland.sh failed)" >&2
 fi
 
-# The program of the USB Wi-Fi adapters jinxed knows (tools/wifi.lock).
+# The programs of the Wi-Fi adapters jinxed knows (tools/wifi.lock).
 if tools/make-wifi.sh >/dev/null 2>&1; then
   mkdir -p build/root/arcane/system/firmware
-  cp build/wifi/htc_9271.fw build/wifi/htc_9271.txt build/root/arcane/system/firmware/
+  cp build/wifi/*.fw build/wifi/*.bin build/wifi/*.txt build/root/arcane/system/firmware/
 else
   echo "build: no Wi-Fi firmware (tools/make-wifi.sh failed)" >&2
 fi

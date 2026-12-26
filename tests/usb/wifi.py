@@ -13,6 +13,7 @@ against the standard's own examples ("wifi.py check").
   wifi.py check               the examples of the standards
   wifi.py FOLDER PROGRAM      listens on FOLDER/wifi.sock (usbredir, see
       devices.py) for QEMU. PROGRAM is the file the driver has to load into it.
+      Or it is one of rtwifi.py's names of Realtek's chips, "8188eu"...
       A line "wifi=WHAT" added to FOLDER/say makes it do something:
         attack           all that a hostile neighbour can send ("KRACK",
                          "FragAttacks", nonsense), and checks after each
@@ -20,11 +21,13 @@ against the standard's own examples ("wifi.py check").
         mute:N, loud:N   access point N (1, 2...) falls silent, or speaks again
         faint:N          it is heard at -88 dBm from then on
         gone, back       unplugged, plugged in
+        junk, stall      Realtek's: sends transfers that lie, refuses a register
         ids:VVVVPPPP     plugged in next, it has these USB numbers
       What happens is in FOLDER/wifi.log; a line with "WRONG" is a mistake of
       the driver's.
 """
 import hashlib, hmac, os, socket, struct, sys, threading, time
+import rtwifi
 try:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESCCM
@@ -828,7 +831,8 @@ if sys.argv[1] == "check": check(); sys.exit()
 folder = sys.argv[1]
 os.makedirs(folder, exist_ok=True)
 open(f"{folder}/say", "w").close()
-adapter = Adapter(folder, sys.argv[2])
+if sys.argv[2] in rtwifi.CHIPS: adapter = rtwifi.make(Adapter, GUEST, sys.argv[2], folder)
+else: adapter = Adapter(folder, sys.argv[2])
 with open(f"{folder}/say") as f:
     while True:
         line = f.readline()

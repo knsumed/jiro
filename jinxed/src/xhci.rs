@@ -662,8 +662,9 @@ impl Xhci {
                 self.stranger = Some((slot, id, maker));
                 return Some(());
             }
-            if jinxed::wifi::ath9k::is_it(id.0, id.1) && self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some()) {
-                return self.wifi(frames, at, slot, id, input, ep0, buf, desc);
+            let one = self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some());
+            if let Some(kind) = wifi::driven(id.0, id.1).filter(|_| one) {
+                return self.wifi(frames, at, slot, id, kind, input, ep0, buf, desc);
             }
         }
         let mut lan = usb::net::find(desc);
