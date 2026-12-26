@@ -30,7 +30,7 @@ pub fn usb(vendor: u16, product: u16) -> Option<&'static str> {
     ];
     match vendor {
         0x148F if matches!(product, 0x2000..=0x8FFF) => Some("Ralink"),
-        0x0E8D if matches!(product, 0x7610 | 0x7612 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925 | 0x7961) => Some("MediaTek"),
+        0x0E8D if matches!(product, 0x7610 | 0x7612 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925) => Some("MediaTek"),
         0x0BDA if REALTEK.contains(&product) => Some("Realtek"),
         0x0CF3 if matches!(product, 0x7010 | 0x7015 | 0x9170 | 0x9374 | 0x9377 | 0x9378) => Some("Atheros"),
         _ => None,

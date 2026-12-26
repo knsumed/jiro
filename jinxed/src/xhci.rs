@@ -653,7 +653,20 @@ impl Xhci {
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         usbbus::met(&self.state, at, Some(desc));
+        let one = self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some());
         if let Some(f) = usb::bt::find(desc) {
+            // MediaTek's sticks have both, and are bought for Wi-Fi.
+            let id = self.numbers(&mut ep0, slot, buf + 2048);
+            let both = id.and_then(|id| Some((id, wifi::driven(id.0, id.1)?))).filter(|_| one);
+            if let Some((id, kind)) = both {
+                // Too much for one byte's length.
+                clear(buf, 1024);
+                if self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 1024), Some((buf, 1024))) {
+                    let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 1024) };
+                    return self.wifi(frames, at, slot, id, kind, input, ep0, buf, desc);
+                }
+                return None;
+            }
             self.radio(frames, at, slot, f, input, ep0, buf)?;
             found.radios += 1;
             return Some(());
@@ -668,7 +681,6 @@ impl Xhci {
                 self.stranger = Some((slot, id, maker));
                 return Some(());
             }
-            let one = self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some());
             if let Some(kind) = wifi::driven(id.0, id.1).filter(|_| one) {
                 return self.wifi(frames, at, slot, id, kind, input, ep0, buf, desc);
             }

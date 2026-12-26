@@ -107,8 +107,8 @@ pub struct Near {
 const MAX_SEEN: usize = 32;
 const FRESH: u64 = 30_000;
 /// The channels of 2.4 GHz; on the last two only access points speak first.
-const CHANNELS: u8 = 13;
-const ASK_UP_TO: u8 = 11;
+pub const CHANNELS: u8 = 13;
+pub const ASK_UP_TO: u8 = 11;
 /// How long each channel is listened to: longer than most beacons take.
 const LISTEN: u64 = 110;
 /// Between two channels while a connection is in use.
@@ -1179,4 +1179,4 @@ fn ht(w: &mut Writer) {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

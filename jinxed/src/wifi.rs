@@ -12,6 +12,7 @@ pub mod frame;
 pub mod keys;
 pub mod known;
 pub mod sae;
+pub mod mediatek;
 pub mod realtek;
 pub mod station;
 pub mod unknown;
