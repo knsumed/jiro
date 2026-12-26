@@ -692,7 +692,10 @@ pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
     // from another group, or as the child of a program there.
     let mut left = [0u32; MAX_TASKS];
     let mut n = 0;
-    for l in super::all().filter(|l| guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
+    // shortcut: with one stopped, the end of each of n programs takes n * n
+    // steps under jinxed's lock; look at the stopped groups only if it shows.
+    let any = super::all().any(|o| o.stopped);
+    for l in super::all().filter(|l| any && guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
         let same = |o: &&Lx| o.pgid() == l.pgid() && o.sid() == l.sid();
         let kept = super::all().filter(same).any(|o| o.leader != lx.leader && guardian(o).is_some_and(|g| g != slot));
         if !kept && !left[..n].contains(&l.pgid()) && super::all().filter(same).any(|o| o.stopped) {

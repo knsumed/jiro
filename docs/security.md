@@ -19,8 +19,9 @@ protection from a program; `tools/test-section.sh protections hostile` runs them
 
 ## With the CPU's help
 
-Each is turned on where the CPU has it (CPUID), again after a suspend, and
-arcane works without all of them.
+Each is turned on where the CPU has it (CPUID), on every CPU of the machine
+before a program runs there, again after a suspend, and arcane works without
+all of them.
 
 | Protection | What it does | CPUs |
 |---|---|---|
@@ -34,8 +35,8 @@ arcane works without all of them.
 
 - **jinxed**: its code is read only, its constants are read only and not run,
   everything else (data, stacks, the map of all memory, devices, the screen)
-  is written and not run. One page is the exception, for the time of a suspend:
-  the code the firmware jumps to.
+  is written and not run. One page is the exception, while a CPU starts (at
+  boot, and after a suspend): the code it begins with.
 - **Linux programs**: a page is run only if the program file, `mmap` or
   `mprotect` said `PROT_EXEC`. The stack and the heap are not. A program that
   makes code (Firefox, Wine, Mesa) asks, and gets it; it may ask for both at
@@ -62,8 +63,8 @@ jinxed itself is at a fixed address.
 
 ### Kernel stacks
 
-The page below each task's kernel stack, below the one for double faults and
-machine checks and below the one jinxed starts on is not mapped: a stack that
+The page below each task's kernel stack, below each CPU's own ones (for double faults
+and machine checks, and for when it has no task) and below the one jinxed starts on is not mapped: a stack that
 overflows stops arcane there instead of writing over something else.
 
 ## The big registers
@@ -74,6 +75,31 @@ itself; it keeps x87, SSE, AVX and AVX-512 registers for each task with
 is never in another's registers, not even for a CPU that guesses (LazyFP). A
 signal frame has them as Linux lays them out. What a program writes in that frame
 is cleaned before the CPU loads it. AMX and memory protection keys are not on.
+
+## Several CPUs
+
+Programs run on all CPUs at once, so a program's threads can change its memory,
+or take it away, while jinxed serves another of its calls:
+
+- jinxed itself runs on one CPU at a time (one lock), so what is mapped, and
+  each program's tables, stay as they were checked until the call ends or waits.
+- What a program's memory holds is copied before it is checked, where a change
+  after the check would matter: paths, lists of buffers, seccomp filters.
+- A page that is taken away or made read only is forgotten by all CPUs before
+  the call ends and before its memory is used again. A CPU that does not answer
+  within 10 s stops arcane.
+- A new page is filled before the program's other threads can see it.
+- A task ended by another CPU has left its memory before that is freed.
+
+Programs can still slow each other: calls and faults go one after the other.
+
+## What a program gives up
+
+A Linux program can give up system calls for good, for itself and what it
+starts (seccomp, `tests/linux/sandbox.c`). There are no namespaces: a program
+that asks for them gets EPERM. A program can trace (`ptrace`) and read the
+memory of any Linux program jsh started with it, but not across the walls of
+one kept apart, nor an arcane program.
 
 ## CPUs that guess (Spectre and the others)
 
@@ -95,7 +121,9 @@ memory that is not its own:
 - **Spectre 2 and its kin** (Retbleed, branch history): no IBRS, IBPB, STIBP or
   retpolines, and the branch predictor is not emptied at a switch.
 - **MDS, L1TF, TAA** and others that read the CPU's buffers: these are not
-  emptied, and the microcode is the firmware's.
+  emptied, and the microcode is the firmware's. Two programs, or one and jinxed,
+  may run on the two threads of one core at the same time, which makes these
+  easier; turn hyper-threading off in the firmware's settings to prevent that.
 
 Do not run a program you do not trust beside secrets on such a PC.
 
@@ -108,7 +136,7 @@ Do not run a program you do not trust beside secrets on such a PC.
 - A Linux program's pages are also in jinxed's map of all memory, where jinxed
   reads and writes many of them after its checks: SMAP does not watch that way.
 - QEMU before 9.1 without KVM wrongly has SMAP stop a program's own `iretq` (Wine
-  uses it). There, the first one turns SMAP off, until the next start or wake.
+  uses it). There, each CPU turns SMAP off at its first one, until the next start.
 - Linux programs all run as the same user: what keeps their files apart is where
   jinxed lets them go, not an owner. A program can stop another one.
 - There is no secure boot, and disks are not encrypted.

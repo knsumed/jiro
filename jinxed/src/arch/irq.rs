@@ -130,18 +130,51 @@ pub fn spurious_stubs() -> (u64, u64) {
 #[no_mangle]
 extern "C" fn jinxed_irq_timer(regs: &mut crate::arch::syscall64::Regs) {
     intr::eoi(pic::TIMER_IRQ);
+    // It came to `rest` or `breathe`, which take the lock next and do it
+    // then. To wait for the lock here could take until the next tick, and so
+    // on: they would never go on.
+    if regs.cs & 3 == 0 && !cpus::mine() {
+        DUE.fetch_add(1, Relaxed);
+        return;
+    }
     let _kernel = cpus::enter();
-    let mut last = COUNTED.load(Relaxed);
-    let ticks = ticks::passed(&mut last, crate::rng::tsc(), clock::khz() * 1000 / pit::HZ);
-    COUNTED.store(last, Relaxed);
-    let cs = regs.cs;
     crate::rng::stir(0, false);
     #[cfg(feature = "lx-sample")]
-    sample(regs.rip, cs);
-    crate::sched::on_tick(cs & 3 == 3, ticks);
-    if cs & 3 == 3 {
+    sample(regs.rip, regs.cs);
+    let program = regs.cs & 3 == 3;
+    // Those that did not come while this one waited for the lock; the first
+    // of them did, and waits.
+    count(program, (clock::us_since(cpus::came()) * pit::HZ / 1_000_000).max(1));
+    if program {
         crate::lx::signal::deliver(regs, None);
     }
+}
+
+/// Ticks that came and whose work waits (`jinxed_irq_timer`).
+static DUE: AtomicU64 = AtomicU64::new(0);
+
+/// That work, now that the first CPU has the lock.
+pub fn due() {
+    if cpus::me() == 0 {
+        match DUE.swap(0, Relaxed) {
+            0 => {}
+            came => count(false, came),
+        }
+    }
+}
+
+/// `came`: the ticks as far as the timer tells, which misses those that came
+/// while interrupts were off for long.
+fn count(from_program: bool, came: u64) {
+    let ticks = if clock::steady() {
+        let mut last = COUNTED.load(Relaxed);
+        let n = ticks::passed(&mut last, crate::rng::tsc(), clock::khz() * 1000 / pit::HZ);
+        COUNTED.store(last, Relaxed);
+        n
+    } else {
+        came
+    };
+    crate::sched::on_tick(from_program, ticks);
 }
 
 /// `lx-sample`: now and then, where the running task is (`[task] @rip`,

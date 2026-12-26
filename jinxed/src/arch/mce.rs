@@ -54,8 +54,11 @@ static NMIS: AtomicU32 = AtomicU32::new(0);
 static WHY: AtomicU32 = AtomicU32::new(0);
 
 /// One came: a device's error, or a button some machines have. It may be in
-/// the middle of anything, so it is only counted here.
-pub fn nmi() {
+/// the middle of anything (at `rip`), so it is only counted here.
+pub fn nmi(rip: u64) {
+    if crate::cpus::found(rip) {
+        return;
+    }
     if crate::cpus::stopped() {
         super::halt();
     }

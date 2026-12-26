@@ -16,6 +16,8 @@
 //! shortcut: calls and faults of all programs go one after the other; split
 //! the lock when programs that call jinxed most of the time matter.
 
+use core::fmt::Write;
+use core::panic::Location;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
 use jinxed::memory::paging::{PageTables, NO_EXEC};
@@ -29,10 +31,18 @@ use crate::{power, process, sched};
 /// The turn a CPU's timer ends, and a call from another CPU.
 const TURN: u8 = 0xF0;
 const CALL: u8 = 0xF1;
+/// To the APIC: an interrupt that cannot be shut out.
+const NMI: u32 = 0x4400;
 
 /// The lock: first come, first served, or a CPU whose programs call all the
-/// time would keep the others (and the clock) out.
-static NEXT: AtomicU32 = AtomicU32::new(1);
+/// time would keep the others (and the clock) out. But one that does not take
+/// it at once when it could (`PASS_US`) is passed over: a virtual CPU may not
+/// run for a while, and all would stand still each time.
+static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The number of each CPU that waits for it (0: it does not).
+static WAITS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+const PASS_US: u64 = 20;
+/// How many times it was taken.
 static SERVED: AtomicU32 = AtomicU32::new(0);
 /// The CPU that has it. The boot does.
 static OWNER: AtomicUsize = AtomicUsize::new(0);
@@ -87,6 +97,7 @@ fn each(mut cpus: u64) -> impl Iterator<Item = usize> {
 pub struct Kernel(bool);
 
 /// At each way in, before anything that is not this CPU's own.
+#[track_caller]
 pub fn enter() -> Kernel {
     CAME[me()].store(crate::rng::tsc(), Relaxed);
     Kernel(acquire())
@@ -106,19 +117,51 @@ impl Drop for Kernel {
     }
 }
 
+/// Does this CPU have the lock?
+pub fn mine() -> bool {
+    OWNER.load(Relaxed) == me()
+}
+
 /// False if this CPU has it already.
+#[track_caller]
 fn acquire() -> bool {
     let me = me();
-    if OWNER.load(Relaxed) == me {
+    if mine() {
         return false;
     }
+    WHERE[me].store(Location::caller() as *const _ as usize, Relaxed);
     let ticket = NEXT.fetch_add(1, Relaxed);
-    while SERVED.load(Acquire) != ticket {
+    WAITS[me].store(ticket, Relaxed);
+    let (start, first) = (crate::rng::tsc(), SERVED.load(Relaxed));
+    // When it last went to another, and how many times it was taken by then.
+    let mut moved = (start, first);
+    // Since when nobody has it, though others came before.
+    let mut left = None;
+    loop {
+        let now = crate::rng::tsc();
+        if OWNER.load(Relaxed) == NOBODY {
+            let since = *left.get_or_insert(now);
+            let next = !each(online()).any(|c| c != me && (1..ticket).contains(&WAITS[c].load(Relaxed)));
+            if (next || now.wrapping_sub(since) > clock::khz() * PASS_US / 1000) && OWNER.compare_exchange(NOBODY, me, Acquire, Relaxed).is_ok() {
+                break;
+            }
+        } else {
+            left = None;
+        }
         // The one that has the lock may wait for this CPU.
         answer();
+        let taken = SERVED.load(Relaxed);
+        if taken != moved.1 {
+            moved = (now, taken);
+        }
+        let ms = |since: u64| now.wrapping_sub(since) / clock::khz();
+        if !TOLD.load(Relaxed) && (ms(moved.0) > STALL_MS || ms(start) > STARVED_MS) {
+            explain(format_args!("CPU {me} waits for jinxed's lock since {} ms, it was taken {} times meanwhile", ms(start), taken.wrapping_sub(first)));
+        }
         core::hint::spin_loop();
     }
-    OWNER.store(me, Relaxed);
+    WAITS[me].store(0, Relaxed);
+    SERVED.fetch_add(1, Relaxed);
     if GONE[me].swap(false, Relaxed) {
         sched::leave();
     }
@@ -130,8 +173,7 @@ fn release() {
     let wake = sched::to_wake(IDLE.load(Relaxed));
     IDLE.fetch_and(!wake, Relaxed);
     each(wake).filter(|&c| c != me).for_each(call);
-    OWNER.store(NOBODY, Relaxed);
-    SERVED.fetch_add(1, Release);
+    OWNER.store(NOBODY, Release);
 }
 
 /// The way out of a task that starts, which holds no `Kernel`.
@@ -142,10 +184,12 @@ extern "C" fn jinxed_unlock() {
 
 /// Lets the interrupts and the other CPUs that wait have their turn. Others'
 /// calls run meanwhile: as at a switch, nothing may be left half done.
+#[track_caller]
 pub fn breathe() {
     release();
     irq::window();
     acquire();
+    irq::due();
 }
 
 /// Nothing to run on this CPU: sleeps until an interrupt, without the lock.
@@ -161,6 +205,7 @@ pub fn rest() {
     release();
     irq::wait();
     acquire();
+    irq::due();
     IDLE.fetch_and(!(1 << me), Relaxed);
     if me != 0 {
         apic::turns(true);
@@ -273,6 +318,58 @@ extern "C" fn jinxed_irq_turn(regs: &mut syscall64::Regs) {
         sched::on_turn();
         crate::lx::signal::deliver(regs, None);
     }
+}
+
+// When nothing goes on.
+
+/// One CPU has jinxed's lock for longer than this, or a task waits for a CPU
+/// while none changes its task: that is told, once in each start.
+pub const STALL_MS: u64 = 5000;
+/// The same for a CPU that does not get the lock though others do.
+const STARVED_MS: u64 = 60_000;
+static TOLD: AtomicBool = AtomicBool::new(false);
+/// Where in jinxed each CPU last took the lock, or waits for it (a
+/// `Location`), and where an interrupt that cannot be shut out found it.
+static WHERE: [AtomicUsize; MAX_CPUS] = [const { AtomicUsize::new(0) }; MAX_CPUS];
+static FOUND: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+const LOOK: u64 = 1;
+
+/// A non-maskable interrupt found this CPU at `rip`: did `explain` send it?
+pub fn found(rip: u64) -> bool {
+    FOUND[me()].compare_exchange(LOOK, rip, Relaxed, Relaxed).is_ok()
+}
+
+/// Says why nothing goes on: who has the lock, what each CPU does, and who
+/// could run. Without the lock, as it may never come back: what it reads and
+/// writes may change meanwhile, so the text can be wrong, but nothing else.
+pub fn explain(what: core::fmt::Arguments) {
+    if TOLD.swap(true, Relaxed) {
+        return;
+    }
+    let me = me();
+    for c in each(online() & !(1 << me)) {
+        FOUND[c].store(LOOK, Relaxed);
+        apic::send(IDS[c].load(Relaxed), NMI);
+    }
+    clock::until_us(500_000, || each(online() & !(1 << me)).all(|c| FOUND[c].load(Relaxed) != LOOK));
+    let mut out = crate::serial::Serial;
+    let _ = writeln!(out, "stall: {what}");
+    let owner = OWNER.load(Relaxed);
+    for c in each(online()) {
+        let _ = write!(out, "stall: CPU {c}{}", if c == owner { " has the lock" } else if IDLE.load(Relaxed) >> c & 1 != 0 { " sleeps" } else { "" });
+        let at = WHERE[c].load(Relaxed) as *const Location<'static>;
+        // SAFETY: null, or one `acquire` stored; they are there for good.
+        if let Some(at) = unsafe { at.as_ref() } {
+            let _ = write!(out, ", came in at {}:{}", at.file(), at.line());
+        }
+        let _ = match FOUND[c].load(Relaxed) {
+            _ if c == me => write!(out, ", tells this"),
+            LOOK => write!(out, ", does not answer"),
+            rip => write!(out, ", is at {rip:#x}"),
+        };
+        let _ = writeln!(out, ", asked {:#x}, {}", ASKED[c].load(Relaxed), sched::doing(c));
+    }
+    sched::tell_ready(&mut out);
 }
 
 // Starting them.
@@ -455,7 +552,6 @@ pub fn stop_others() {
         }
         return;
     }
-    const NMI: u32 = 0x4400;
     each(online() & !(1 << me)).for_each(|c| apic::send(IDS[c].load(Relaxed), NMI));
     if count() > 1 {
         clock::delay_us(1000);

@@ -594,6 +594,62 @@ static void new_pages(void) {
     pthread_join(t, 0);
 }
 
+/* --- storm --- */
+
+/* A fork bomb, killed whole once the table is full; before that some of it
+ * ends, faults, waits, signals the others and has threads. Round after round. */
+static void nobody(int sig) { (void)sig; }
+static void *sits(void *arg) { pause(); return arg; }
+static void one(int n) {
+    pthread_t t;
+    signal(SIGUSR1, nobody);
+    switch (n % 6) {
+    case 0: _exit(n);
+    case 1: *(volatile int *)0 = 1; break;
+    case 2: pthread_create(&t, 0, sits, 0); break;
+    case 3: for (int i = 0; i < 20; i++) kill(0, SIGUSR1), sched_yield(); break;
+    case 4: {
+        pid_t p = fork();
+        if (!p) { memset(malloc(300000), 1, 300000); _exit(0); }
+        if (p > 0) waitpid(p, 0, 0);
+        break;
+    }
+    }
+    for (;;) pause();
+}
+
+static void bomb(volatile double *killed) {
+    int n = 0;
+    setpgid(0, 0);
+    signal(SIGUSR1, nobody);
+    for (pid_t p; (p = fork()) >= 0; n++) {
+        if (!p) one(n);
+        if (n % 7 == 6) waitpid(-1, 0, WNOHANG);
+    }
+    *killed = now();
+    kill(0, SIGKILL);
+    for (;;) pause();
+}
+
+static int storm(double seconds) {
+    double end = now() + seconds, most = 0, end_most = 0;
+    double *killed = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    int rounds = 0, st;
+    while (now() < end) {
+        double start = now();
+        pid_t p = fork();
+        if (!p) bomb(killed);
+        /* The last round's may still be ending. */
+        if (p < 0) { usleep(10000); continue; }
+        if (waitpid(p, &st, 0) != p || !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) bad("a bomb ended in another way");
+        if (now() - start > most) most = now() - start;
+        if (now() - *killed > end_most) end_most = now() - *killed;
+        if (++rounds % 10 == 0) printf("cpus: storm: %d rounds, the longest %.1f s, the longest end %.1f s\n", rounds, most, end_most), fflush(stdout);
+    }
+    printf("cpus: storm ok, %d rounds, the longest %.1f s, the longest end %.1f s\n", rounds, most, end_most);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *what = argc > 1 ? argv[1] : "speed";
     double seconds = argc > 2 ? atof(argv[2]) : 10;
@@ -601,6 +657,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, 0, _IOLBF, 0);
     self = argv[0];
     until = now() + seconds;
+    if (!strcmp(what, "storm")) return storm(seconds);
     if (!strcmp(what, "stress")) {
         void (*const parts[])(void) = {memory_program, touch_program, futex_program, handed_program, process_program, pipe_program, register_program};
         if (!all(parts, 7)) return 1;

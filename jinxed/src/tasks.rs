@@ -368,16 +368,19 @@ impl Table {
             return 0;
         }
         let mut left = idle;
-        for s in 0..MAX_TASKS {
-            if self.tasks[s].state == State::Ready && self.on[s] == 0 {
-                let can = left & self.allowed(s);
-                left &= !(can & can.wrapping_neg());
-                if left == 0 {
-                    break;
-                }
+        for s in self.waiting() {
+            let can = left & self.allowed(s);
+            left &= !(can & can.wrapping_neg());
+            if left == 0 {
+                break;
             }
         }
         idle & !left
+    }
+
+    /// The tasks that could run and are on no CPU.
+    pub fn waiting(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..MAX_TASKS).filter(|&s| self.tasks[s].state == State::Ready && self.on[s] == 0)
     }
 
     pub fn block(&mut self, slot: usize, wake: Wake) {

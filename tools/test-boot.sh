@@ -1853,12 +1853,12 @@ if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
   rm -f build/wine-disk.img
   jfs/target/release/mkjfs --links build/wine-disk.img build/wine-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/arcane.img wine \
-    $(keys "cd win" "run /arcane/linux/usr/bin/wine hello.exe a b") pause240 \
-    $(keys "go /arcane/linux/usr/bin/wine window.exe keep 600") pause150 \
-    $(keys "run /arcane/linux/usr/bin/wine window.exe 120") pause90 shot:wine-window pause60 \
-    $(keys "run /arcane/linux/usr/bin/wine d3d.exe 300") pause240 shot:wine-d3d
-  for line in "win: hello from Windows, argc=3, file 'jinxed', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
+  BOOT_VGA=std BOOT_TIMEOUT=1500 BOOT_UNTIL=400 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/arcane.img wine \
+    $(keys "cd win" "run /arcane/linux/usr/bin/wine hello.exe a b") until:win%:ok pause15 \
+    $(keys "go /arcane/linux/usr/bin/wine window.exe keep 1200") until:desktop:kept pause5 \
+    $(keys "run /arcane/linux/usr/bin/wine window.exe 60") until:window:painted pause5 shot:wine-window until:window:closed pause15 \
+    $(keys "run /arcane/linux/usr/bin/wine d3d.exe 60") until:presented:30:frames pause2 shot:wine-d3d
+  for line in "win: hello from Windows, argc=3, file 'jinxed', ${ARCANE_SMP:-1} cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
       "win: d3d11 on llvmpipe" "win: d3d11 shaders compiled" "win: d3d11 presented 30 frames"; do
     serial_has wine "$line"
   done
@@ -4651,7 +4651,8 @@ done
 # cpus: four CPUs, which QEMU runs on as many threads. Programs run on all of
 # them at once (how much faster is told, not judged: the host may be busy);
 # memory, threads, programs, signals and futexes under load; a hostile
-# program; the Linux programs with threads of the other parts; then a sleep,
+# program; the Linux programs with threads of the other parts; a sleep; fork
+# bombs while the host gives them one CPU;
 # and a start and an end with several CPUs, by UEFI too.
 smp="-smp 4 -accel tcg,thread=multi"
 rm -rf build/cpus-root && cp -r build/root build/cpus-root && mkdir -p build/cpus-root/arcane/home/linux
@@ -4685,13 +4686,22 @@ serial_has cpus-sleep "sleeper: ok, for"
 n=$(grep -c "suspend: awake after" build/cpus-sleep.serial)
 if [ "$n" = 2 ]; then echo "PASS [cpus-sleep] slept twice"; else echo "FAIL [cpus-sleep] slept $n times, expected 2"; ok=0; fi
 serial_lacks cpus-sleep "did not come back\|cpus: wrong"
+# Four CPUs that share one of the host's: who has jinxed's lock, or should get
+# it, does not run most of the time. And with a counter that does not say it
+# is steady, the timer tells the time.
+# shellcheck disable=SC2046
+(taskset -pc "$(($(nproc) - 1))" $BASHPID >/dev/null; BOOT_TIMEOUT=500 BOOT_UNTIL=400 BOOT_EXTRA="-m 1G $smp -cpu max,-hypervisor" BOOT_WAIT=15 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-busy \
+  $(keys "cd linux" "run cpus storm 60") until:storm:ok pause10 $(keys "tasks") pause5)
+serial_has cpus-busy "cpus: storm ok"
+serial_has cpus-busy "not steady: the timer tells the time"
+serial_lacks cpus-busy "cpus: wrong"
 # shellcheck disable=SC2046
 BOOT_EFI=fat BOOT_VGA=std BOOT_TIMEOUT=120 BOOT_EXTRA="$smp" boot build/arcane.img cpus-off $(mouse 1008,163 click pause1 40,780 click 326,738 click pause4)
 serial_has cpus-off "cpu: 4 of 4 run"
 serial_has cpus-off "power: off, by ACPI"
 serial_lacks cpus-off "by the emulators"
-for s in cpus cpus-linux cpus-sleep cpus-off; do
-  if grep -q "jinxed panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+for s in cpus cpus-linux cpus-sleep cpus-busy cpus-off; do
+  if grep -q "jinxed panic\|^stall:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic or stall"; ok=0; fi
 done
 
 # suspend: suspend to RAM and back, for real: QEMU powers all but the memory

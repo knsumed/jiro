@@ -134,6 +134,18 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], p: &Platform) -> &'s
     "nothing: a guess"
 }
 
+/// Can the counter tell the time (`ticks::steady`)? Else only the timer's
+/// ticks do.
+pub fn steady() -> bool {
+    // 0: not looked yet; each look costs an exit to a hypervisor.
+    static STEADY: AtomicU64 = AtomicU64::new(0);
+    if STEADY.load(Relaxed) == 0 {
+        let steady = ticks::steady(__cpuid(1).ecx, __cpuid(0x8000_0000).eax, || __cpuid(0x8000_0007).edx);
+        STEADY.store(1 + steady as u64, Relaxed);
+    }
+    STEADY.load(Relaxed) == 2
+}
+
 pub fn khz() -> u64 {
     KHZ.load(Relaxed)
 }

@@ -76,7 +76,7 @@ fn last_messages(s: &mut Screen) {
 extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
     if frame.vector == 2 {
-        return arch::mce::nmi();
+        return arch::mce::nmi(frame.rip);
     }
     // A fault in jinxed itself ends in the panic screen, whoever has the lock.
     let _kernel = (frame.cs & 3 == 3 && frame.vector != 18).then(crate::cpus::enter);

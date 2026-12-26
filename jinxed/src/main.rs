@@ -251,7 +251,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     process::init(frames, tables);
     let (platform, turns_off) = power::init(process::frames(), regions, extra.rsdp);
     let by = arch::clock::init(process::frames(), regions, &platform);
-    let _ = writeln!(log, "cpu: {} MHz, by {}", arch::clock::khz() / 1000, by);
+    let _ = writeln!(log, "cpu: {} MHz, by {}{}", arch::clock::khz() / 1000, by, if arch::clock::steady() { "" } else { ", not steady: the timer tells the time" });
     arch::intr::init(platform);
     // A panic from here on shows on UEFI's screen too.
     let shown = extra.fb.is_some() && fb::init(process::frames(), regions, extra.fb);

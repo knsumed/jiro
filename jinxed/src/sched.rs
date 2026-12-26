@@ -15,6 +15,7 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use lang::{sayln, t, tr};
 
@@ -79,6 +80,8 @@ static mut CURRENT: [Option<usize>; MAX_CPUS] = {
 };
 static mut RESTING: [u64; MAX_CPUS] = [0; MAX_CPUS];
 static mut TICKS: u64 = 0;
+/// How many times a CPU went from one task to another.
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
 fn table() -> &'static mut Table {
     unsafe { &mut *addr_of_mut!(TABLE) }
@@ -423,6 +426,39 @@ fn schedule() {
     }
 }
 
+/// The task `cpu` runs, for `cpus::explain`.
+pub fn doing(cpu: usize) -> impl core::fmt::Display {
+    // SAFETY: only read.
+    let slot = unsafe { (*addr_of_mut!(CURRENT))[cpu] };
+    core::fmt::from_fn(move |f| match slot.map(|s| table().get(s)) {
+        Some(t) => write!(f, "runs {} ({}, {:?})", t.id, t.name(), t.state),
+        None => write!(f, "runs nothing"),
+    })
+}
+
+/// The tasks that could run and have no CPU, for `cpus::explain`.
+pub fn tell_ready(out: &mut dyn Write) {
+    let _ = write!(out, "stall: {} tasks wait for a CPU:", table().waiting().count());
+    for s in table().waiting().take(8) {
+        let _ = write!(out, " {} ({}, CPUs {:#x})", table().get(s).id, table().get(s).name(), table().allowed(s));
+    }
+    let _ = writeln!(out);
+}
+
+/// From the timer: a task that could run has no CPU, and none changes its
+/// task. Told once (`cpus::explain`). By the ticks that came, not the time,
+/// which jumps when a virtual machine stood still.
+fn stalled() {
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static TIMES: AtomicU64 = AtomicU64::new(0);
+    let n = SWITCHES.load(Relaxed);
+    if SEEN.swap(n, Relaxed) != n || table().waiting().next().is_none() {
+        TIMES.store(0, Relaxed);
+    } else if TIMES.fetch_add(1, Relaxed) > cpus::STALL_MS * pit::HZ as u64 / 1000 {
+        cpus::explain(format_args!("no CPU took another task for {} ms", cpus::STALL_MS));
+    }
+}
+
 /// What a CPU does on its own stack, with the kernel's page tables, when no
 /// task can run there: a task that waits is not on any CPU, and another may
 /// go on with it.
@@ -439,6 +475,7 @@ pub fn idle() -> ! {
 /// `cur` runs again, which may be on another CPU.
 fn switch_to(cpu: usize, cur: Option<usize>, next: Option<usize>) {
     cputime::switch();
+    SWITCHES.fetch_add(1, Relaxed);
     table().switched(cpu, cur, next);
     let s = slots();
     let root = next.and_then(|n| s[n].space).map_or(process::kernel_root(), |sp| sp.root);
@@ -573,6 +610,7 @@ pub fn on_tick(from_program: bool, ticks: u64) {
     crate::netdev::poll();
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());
+    stalled();
     if from_program {
         table().slice_over(0);
         schedule();
