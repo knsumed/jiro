@@ -1,4 +1,5 @@
-//! Realtek's chips of 802.11ac whose program runs on their "3081": RTL8811CU
+//! Realtek's chips of 802.11ac whose program runs on their "3081" (`first`
+//! has the two before them): RTL8811CU
 //! and RTL8821C, RTL8812BU and RTL8822B, RTL8812CU and RTL8822C. How they are
 //! started and tuned follows Linux' drivers/net/wireless/realtek/rtw88
 //! (mac.c, fw.c, phy.c, efuse.c, coex.c, usb.c, pci.c, rtw8821c.c,
@@ -33,6 +34,7 @@
 //! taken over: the 8822C's predistortion (DPK, gain K), for which it sends
 //! more quietly at the slowest rates, and power that follows the temperature.
 
+mod first;
 mod tables;
 
 use super::{le32, Bus, Goal, Mac, Model, Peer, Wires, MCS0};
@@ -75,7 +77,7 @@ const RCR_IDLE: u32 = 0x7400_220E;
 /// And of beacons and data only those of its network.
 const RCR_JOINED: u32 = RCR_IDLE | 0xC0;
 
-/// Before a frame out.
+/// Before a frame out; for the first chips 40.
 pub const HEAD: usize = 48;
 /// Of its program in one transfer: with the head never a whole number of
 /// packets, and no more than an `Op` takes.
@@ -94,6 +96,8 @@ pub struct Loud {
 
 fn data(model: Model) -> &'static [u8] {
     match model {
+        Model::R12a => include_bytes!("ac/8812a.bin"),
+        Model::R21a => include_bytes!("ac/8821a.bin"),
         Model::R21c => include_bytes!("ac/8821c.bin"),
         Model::R22b => include_bytes!("ac/8822b.bin"),
         _ => include_bytes!("ac/8822c.bin"),
@@ -116,6 +120,8 @@ pub struct Chip {
     cut: u8,
     wiring: u8,
     case: u8,
+    /// The first chips only: which amplifiers it has (`first`).
+    amplifiers: u32,
     /// Radios, and the antennas used, a bit each.
     radios: usize,
     antennas: u32,
@@ -155,6 +161,7 @@ impl Chip {
             cut: 0,
             wiring: 0,
             case: 0,
+            amplifiers: 0,
             radios: 1,
             antennas: 1,
             bluetooth: false,
@@ -176,6 +183,9 @@ impl Chip {
         c.cut = (cfg >> 12 & 15) as u8;
         if cfg & 1 << 27 != 0 {
             (c.radios, c.antennas) = (2, 3);
+        }
+        if c.model.is_first() {
+            return c.start_first(b).await;
         }
         let pages = if c.model == Model::R21c { 512 } else { 2048 };
         // Pages at the end for what the program answers, for commands, for
@@ -701,6 +711,11 @@ impl Chip {
                 let values = cut(&mut t, len * if part >= RADIO { 4 } else { 6 });
                 let holds = |w: usize| {
                     let w = le32(ways, w);
+                    if self.model.is_first() {
+                        // Of the amplifiers it names, each there and of its kind.
+                        let named = (0..4).filter(|i| w >> i & 1 != 0).fold(0, |m, i| m | 1 << i | 15 << (4 + 4 * i));
+                        return self.amplifiers & named == w;
+                    }
                     let same = |want: u32, is: u32| want == 0 || want == is;
                     w & 0xFF == self.wiring as u32 && same(w >> 24 & 15, here[0]) && same(w >> 12 & 15, here[1]) && same(w >> 8 & 15, here[2])
                 };
@@ -744,6 +759,9 @@ impl Chip {
     }
 
     async fn rf_read(&self, b: &Bus, radio: usize, reg: u32) -> u32 {
+        if self.model.is_first() {
+            return self.rf_read_first(b, radio, reg).await;
+        }
         let base = if self.c() { [0x3C00, 0x4C00] } else { [0x2800, 0x2C00] }[radio];
         b.r32(base + 4 * reg as u16).await & 0xF_FFFF
     }
@@ -1220,6 +1238,9 @@ impl Chip {
     /// The program evens out the two halves of the radio's signal.
     async fn calibrate(&mut self, b: &Bus, channel: u8) {
         self.calibrated = channel;
+        if self.model.is_first() {
+            return;
+        }
         if self.c() {
             for i in 0..self.radios as u32 {
                 b.field(0x1B00, 6, i).await;
@@ -1242,12 +1263,14 @@ impl Chip {
     /// How loud a rate is sent, in the chip's steps.
     fn loud(&self, radio: usize, rate: usize, channel: u8) -> i32 {
         let kinds: &[Loud] = match self.model {
+            Model::R12a => &LOUD_8812A,
+            Model::R21a => &LOUD_8821A,
             Model::R21c => &LOUD_8821C,
             Model::R22b => &LOUD_8822B,
             _ => &LOUD_8822C,
         };
         let which = match (self.model, self.wiring) {
-            (Model::R22b, 3) | (Model::R22c, 5) => 1,
+            (Model::R12a, 3) | (Model::R22b, 3) | (Model::R22c, 5) => 1,
             (Model::R22b, 5) => 2,
             _ => 0,
         };
@@ -1284,7 +1307,8 @@ impl Chip {
             for i in 0..self.radios {
                 for r in (0..rates).step_by(4) {
                     let v = [0, 1, 2, 3].map(|k| self.loud(i, r + k, channel) as u8);
-                    b.w32(0x1D00 + 0x80 * i as u16 + r as u16, u32::from_le_bytes(v)).await;
+                    let at = if self.model.is_first() { 0xC20 + 0x200 * i as u16 } else { 0x1D00 + 0x80 * i as u16 };
+                    b.w32(at + r as u16, u32::from_le_bytes(v)).await;
                 }
             }
             return;
@@ -1310,6 +1334,7 @@ impl Chip {
 
     pub async fn tune(&mut self, b: &Bus, channel: u8) {
         match self.model {
+            Model::R12a | Model::R21a => return self.tune_first(b, channel).await,
             Model::R21c => {
                 b.field(0x808, 1 << 28, 1).await;
                 b.m32(0x454, 0x80, 0).await;
@@ -1507,7 +1532,7 @@ impl Chip {
         if let Some(loud) = b.loud.get() {
             self.tell(b, 0x42 | (loud as u32) << 24, 0).await;
             // Deaf to what is much weaker than the access point.
-            let gain = (loud as u32).saturating_sub(10).clamp(if self.c() { 0x20 } else { 0x1C }, 0x2A);
+            let gain = (loud as u32).saturating_sub(10).clamp(if matches!(self.model, Model::R22c | Model::R12a) { 0x20 } else { 0x1C }, 0x2A);
             if gain.abs_diff(self.gain) >= 3 {
                 self.set_gain(b, gain).await;
             }
@@ -1547,12 +1572,14 @@ fn fill(d: &mut [u8], w: [u32; 10], whole: bool) {
 
 pub(super) fn describe(b: &Bus, goal: &Goal, f: &[u8], data: bool, d: &mut [u8]) {
     let group = is_group(&[f[4], 0, 0, 0, 0, 0]) as u32;
-    let first = f.len() as u32 | (HEAD as u32) << 16 | group << 24 | 1 << 26;
+    let first = f.len() as u32 | (d.len() as u32) << 16 | group << 24 | 1 << 26;
     let seq = u16::from_le_bytes([f[22], f[23]]) as u32 >> 4;
     let w = match goal.peer.filter(|_| data) {
         Some(p) => {
+            // How far down it may go, which later chips know by themselves.
+            let down = if b.model.is_first() { 0x1F00 } else { 0 };
             let fastest = if p.ht { MCS0 as u32 + 7 } else { super::rate_bits(&p).ilog2() };
-            [first, kind(&p) << 16, 0, 0, fastest, 0, 0, 0, 0, seq << 12]
+            [first, kind(&p) << 16, 0, 0, fastest | down, 0, 0, 0, 0, seq << 12]
         }
         // Management at the slowest rate, which every station hears; the
         // chip numbers it.
@@ -1565,6 +1592,9 @@ pub(super) fn describe(b: &Bus, goal: &Goal, f: &[u8], data: bool, d: &mut [u8])
 pub(super) fn loudness(b: &Bus, rate: u8, s: &[u8]) -> Option<i32> {
     if s.len() < 32 {
         return None;
+    }
+    if b.model.is_first() {
+        return first::loudness(b, rate, s);
     }
     let of = |v: u8| v as i32 - 110;
     Some(match b.model {

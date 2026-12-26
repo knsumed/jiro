@@ -25,11 +25,11 @@ pub fn pci(class: u8, sub: u8, vendor: u16) -> Option<&'static str> {
 /// The maker of the Wi-Fi adapter with these USB numbers, for the common
 /// ones: on USB nothing else tells what they are.
 pub fn usb(vendor: u16, product: u16) -> Option<&'static str> {
-    const REALTEK: [u16; 12] = [
-        0x8171, 0x8172, 0x8174, 0x8812, 0x881A, 0x0811, 0x0821, 0xA811, 0xB711, 0x8832, 0x885A, 0xB851,
+    const REALTEK: [u16; 7] = [
+        0x8171, 0x8172, 0x8174, 0xB711, 0x8832, 0x885A, 0xB851,
     ];
     match vendor {
-        0x148F if matches!(product, 0x2000..=0x9FFF) => Some("Ralink"),
+        0x148F if matches!(product, 0x2000..=0x8FFF) => Some("Ralink"),
         0x0E8D if matches!(product, 0x7610 | 0x7612 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925 | 0x7961) => Some("MediaTek"),
         0x0BDA if REALTEK.contains(&product) => Some("Realtek"),
         0x0CF3 if matches!(product, 0x7010 | 0x7015 | 0x9170 | 0x9374 | 0x9377 | 0x9378) => Some("Atheros"),
@@ -45,7 +45,7 @@ mod tests {
     fn cards_by_their_numbers() {
         assert_eq!(pci(2, 0x80, 0x8086), Some("Intel"));
         assert_eq!(pci(2, 0, 0x8086), None, "with a cable");
-        assert_eq!(usb(0x0BDA, 0x8812), Some("Realtek"));
+        assert_eq!(usb(0x0BDA, 0x8832), Some("Realtek"));
         assert_eq!(usb(0x0BDA, 0x8153), None, "with a cable");
         assert_eq!(usb(0x0CF3, 0x7010), Some("Atheros"), "AR7010: not driven yet");
         assert_eq!(usb(0x0CF3, 0x9271), None, "that one has a driver");

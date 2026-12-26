@@ -49,13 +49,19 @@ impl Air {
             Model::R92c => 0x88C1,
             Model::R88e => 0x88E1,
             Model::R88f => 0x88F1,
+            Model::R12a => 0x9501,
+            Model::R21a => 0x2101,
             _ => 0x92E1,
         };
         let mut program = vec![0; 9000];
         program.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 7) as u8);
         program[..2].copy_from_slice(&head.to_le_bytes());
         let mut rom = [0xFFu8; 512];
-        let at = if model == Model::R92c { 0x16 } else { 0xD7 };
+        let at = match model {
+            Model::R92c => 0x16,
+            Model::R21a => 0x107,
+            _ => 0xD7,
+        };
         rom[at..at + 6].copy_from_slice(&MAC);
         let mut a = Air { m: vec![0; 65536], fuse: fuses(&rom), program, image: vec![0; 32768], rf: [[0; 256]; 2], left: usize::MAX, asked: 0 };
         a.m[4] = 2;
@@ -77,6 +83,8 @@ impl Air {
         self.m[at..at + b.len()].copy_from_slice(b);
         self.m[5] &= !1;
         self.m[0x1E3] &= 0x3F;
+        // Its program takes each message.
+        self.m[0x1CC] = 0;
         self.m[0x226] &= !1;
         if at == 0x30 && self.m[0x33] & 0x80 == 0 {
             let i = (self.get(0x30) >> 8 & 0x3FF) as usize;
@@ -91,6 +99,13 @@ impl Air {
             let i = self.get(0x824 + 8 * c as u16) >> 23 & 0xFF;
             let v = self.rf[c][i as usize].to_le_bytes();
             self.m[0x8A0 + 4 * c..0x8A4 + 4 * c].copy_from_slice(&v);
+            // Those of the first chips of 802.11ac are elsewhere.
+            let v = self.get(0xC90 + 0x200 * c as u16);
+            if v != 0 {
+                self.rf[c][(v >> 20) as usize & 0xFF] = v & 0xF_FFFF;
+                let v = self.rf[c][self.m[0x8B0] as usize].to_le_bytes();
+                self.m[0xD08 + 0x40 * c..0xD0C + 0x40 * c].copy_from_slice(&v);
+            }
         }
     }
 
@@ -99,7 +114,7 @@ impl Air {
         for _ in 0..ms {
             *now += 1;
             b.set_now(*now);
-            loop {
+            for _ in 0..500 {
                 if life.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready() {
                     return false;
                 }
@@ -117,7 +132,7 @@ impl Air {
                         b.done(Some(&[]));
                     }
                     Op::File(name, at) => {
-                        assert!(name.starts_with("/arcane/system/firmware/rtl8"));
+                        assert!(name.starts_with("/arcane/system/firmware/rtl8") || name.starts_with("/arcane/system/firmware/rtw88"));
                         let rest = &self.program[(at as usize).min(self.program.len())..];
                         b.done(Some(&rest[..rest.len().min(CHUNK)]));
                     }
@@ -129,7 +144,7 @@ impl Air {
     }
 }
 
-const ALL: [Model; 4] = [Model::R92c, Model::R88e, Model::R88f, Model::R92e];
+const ALL: [Model; 6] = [Model::R92c, Model::R88e, Model::R88f, Model::R92e, Model::R12a, Model::R21a];
 
 pub fn peer(ht: bool) -> Peer {
     let mut rates = Rates { len: 12, r: RATES };
@@ -155,6 +170,13 @@ fn each_starts_and_joins() {
         assert!(air.go(&b, &mut life, &mut now, 200) && b.ready());
         assert_eq!(air.m[0x618..0x61E], AP);
         assert_eq!(air.rf[0][0x18] & 0xFF, 6, "{model:?}");
+        if model.is_first() {
+            // The switch between the bands, the rates for its program, and
+            // about the power that the factory measured: here nothing.
+            assert_eq!((air.get(0x8AC) & 0x0030_03C3, air.get(0x454) & 0x80), (0x0030_0200, 0));
+            assert_eq!(air.get(0x1D0 + 4 * 2), 0x4003_0040, "{model:?}");
+            assert!(air.m[0xC20..0xC34].iter().all(|p| (20..=63).contains(p)), "{:?}", &air.m[0xC20..0xC34]);
+        }
         // It looks after itself, for a minute.
         assert!(air.go(&b, &mut life, &mut now, 60_000));
 
@@ -250,6 +272,7 @@ fn frames_in_one_transfer() {
             t.extend([0; 8]);
             let mut status = [0; 32];
             status[4] = (110 - 60) << 1;
+            (status[0], status[1]) = (110 - 60, 40);
             t.extend(status);
             t.extend(vec![i as u8; len]);
             t.resize(t.len().next_multiple_of(apart), 0);

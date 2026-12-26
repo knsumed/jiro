@@ -15,6 +15,9 @@ CHIPS = {
     "8192cu": dict(ids=(0x0BDA, 0x8178), file="rtl8192cufw_TMSC.bin", cfg=0x08000000, late=False, outs=3, mac=0x16, pages=248),
     "8188fu": dict(ids=(0x0BDA, 0xF179), file="rtl8188fufw.bin", cfg=0x00000000, late=True, outs=2, mac=0xD7, pages=247),
     "8192eu": dict(ids=(0x0BDA, 0x818B), file="rtl8192eu_nic.bin", cfg=0x01000000, late=True, outs=3, mac=0xD7, pages=248),
+    # 802.11ac, the first: a radio like the later ones'.
+    "8812au": dict(ids=(0x0BDA, 0x8812), file="rtw8812a_fw.bin", cfg=0x08001000, late=True, outs=3, mac=0xD7, pages=246, first=True),
+    "8811au": dict(ids=(0x0BDA, 0xA811), file="rtw8821a_fw.bin", cfg=0x00001000, late=True, outs=2, mac=0x107, pages=247, first=True),
     # 802.11ac: their program goes through the memory for frames.
     "8811cu": dict(ids=(0x0BDA, 0xC811), file="rtw8821c_fw.bin", cfg=0x00003000, late=True, outs=2, mac=0x107, pages=459, wiring=0, cd=True),
     "8812bu": dict(ids=(0x0BDA, 0xB812), file="rtw8822b_fw.bin", cfg=0x08003000, late=True, outs=3, mac=0x107, pages=1995, wiring=3),
@@ -64,6 +67,7 @@ def make(Adapter, GUEST, name, folder):
             if r in (0x8A0, 0x8A4, 0x8B8, 0x8BC):
                 chain = r >> 2 & 1
                 return self.rf[chain].get(self.peek(0x824 + 8 * chain) >> 23 & 0xFF, 0)
+            if r in (0xD08, 0xD48) and "first" in chip: return self.rf[r >> 6 & 1].get(self.mem[0x8B0], 0)
             return self.peek(r, n)
         def writing(self, r, b):
             if 0x1000 <= r < 0x2000:
@@ -84,7 +88,11 @@ def make(Adapter, GUEST, name, folder):
                 if v >> 30 == 1: self.links[v >> 8 & 255] = v & 255
                 self.poke(r, 4, v & 0x3FFFFFFF)
             if r == 0x224: self.poke(r, 4, self.peek(r) & ~0x10000)
-            if r in (0x840, 0x844):
+            if "first" in chip:
+                if r in (0xC90, 0xE90): self.rf[r >> 9 & 1][self.peek(r) >> 20 & 0xFF] = self.peek(r) & 0xFFFFF
+                if r == 0x1CC: self.mem[r] = 0
+                if 0x1D0 <= r < 0x1E0 and self.runs and b[0] == 0x40: self.log(f"rates for it: {b[2] & 31}, {self.peek(r + 0x20):x}")
+            elif r in (0x840, 0x844):
                 v = self.peek(r)
                 self.rf[r >> 2 & 1][v >> 20 & 0xFF] = v & 0xFFFFF
             if r == 0x200 and b[3] & 0x80:
@@ -108,9 +116,11 @@ def make(Adapter, GUEST, name, folder):
                 if "wiring" in chip: rate, status = (0, self.heard(ap, True)) if f[0] == 0x80 else (4, self.heard(ap, False))
                 elif f[0] != 0x80:
                     rate, status[4] = 4, (ap.signal + 110) << 1
+                    if "first" in chip: status[0] = status[1] = ap.signal + 110
                 else:
                     rate = 0
                     if name.startswith("8188c") or name == "8192cu": status[5] = 2 << 6 | -26 - ap.signal & 0x3E
+                    elif name == "8811au": status[5] = 2 << 5 | min(31, (-17 - ap.signal) // 2)
                     elif name == "8188fu": status[5] = 5 << 5 | min(31, (-32 - ap.signal) // 2)
                     else: status[5] = 4 << 5 | min(27, (-16 - ap.signal) // 2)
                 self.queued(le32(len(f) | 4 << 16 | 1 << 26, 0, 0, rate, 0, 0) + status + f)
@@ -127,7 +137,7 @@ def make(Adapter, GUEST, name, folder):
             head, size = d[0] >> 16 & 255, d[0] & 0xFFFF
             s = 0
             for v in struct.unpack("<16H", b[:32]): s ^= v
-            if s or head != (40 if chip["late"] else 32) or head + size != len(b) or not d[0] >> 31: return self.log("WRONG descriptor")
+            if s or head != (40 if chip["late"] else 32) or head + size != len(b) or not (d[0] >> 31 or "first" in chip): return self.log("WRONG descriptor")
             f = b[head:]
             queue, data = d[1] >> 8 & 31, f[0] & 0x4C == 8
             if queue != (0 if data and f[4:10] == self.mem[0x618:0x61E] else 0x12): self.log(f"WRONG queue {queue}")

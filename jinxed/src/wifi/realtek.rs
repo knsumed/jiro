@@ -31,6 +31,8 @@ pub enum Model {
     R88e,
     R88f,
     R92e,
+    R12a,
+    R21a,
     R21c,
     R22b,
     R22c,
@@ -44,10 +46,17 @@ impl Model {
             Model::R88e => "rtl8188eu (wi-fi)",
             Model::R88f => "rtl8188fu (wi-fi)",
             Model::R92e => "rtl8192eu (wi-fi)",
+            Model::R12a => "rtl8812a (wi-fi)",
+            Model::R21a => "rtl8821a (wi-fi)",
             Model::R21c => "rtl8821c (wi-fi)",
             Model::R22b => "rtl8822b (wi-fi)",
             Model::R22c => "rtl8822c (wi-fi)",
         }
+    }
+
+    /// Of 802.11ac, but its program is started as in those before.
+    fn is_first(self) -> bool {
+        matches!(self, Model::R12a | Model::R21a)
     }
 
     fn is_ac(self) -> bool {
@@ -83,6 +92,21 @@ const IDS: &[(Model, &[(u16, u16)])] = &[
     // RTL8192EU.
     (Model::R92e, &[
         (0x0BDA, 0x818B), (0x0BDA, 0x818C), (0x2001, 0x3319), (0x2357, 0x0107), (0x2357, 0x0108), (0x2357, 0x0109),
+    ]),
+    // RTL8812AU.
+    (Model::R12a, &[
+        (0x0409, 0x0408), (0x0411, 0x025D), (0x04BB, 0x0952), (0x050D, 0x1106), (0x050D, 0x1109), (0x0586, 0x3426), (0x0789, 0x016E), (0x07B8, 0x8812),
+        (0x0846, 0x9051), (0x0B05, 0x17D2), (0x0BDA, 0x8812), (0x0BDA, 0x881A), (0x0BDA, 0x881B), (0x0BDA, 0x881C), (0x0DF6, 0x0074), (0x0E66, 0x0022),
+        (0x1058, 0x0632), (0x13B1, 0x003F), (0x148F, 0x9097), (0x1740, 0x0100), (0x2001, 0x330E), (0x2001, 0x3313), (0x2001, 0x3315), (0x2001, 0x3316),
+        (0x2019, 0xAB30), (0x20F4, 0x805B), (0x2357, 0x0101), (0x2357, 0x0103), (0x2357, 0x010D), (0x2357, 0x010E), (0x2357, 0x010F), (0x2357, 0x0122),
+        (0x2604, 0x0012), (0x7392, 0xA822),
+    ]),
+    // RTL8811AU, RTL8821AU.
+    (Model::R21a, &[
+        (0x0411, 0x0242), (0x0411, 0x029B), (0x04BB, 0x0953), (0x056E, 0x4007), (0x056E, 0x400E), (0x056E, 0x400F), (0x0846, 0x9052), (0x0BDA, 0x0811),
+        (0x0BDA, 0x0820), (0x0BDA, 0x0821), (0x0BDA, 0x0823), (0x0BDA, 0x8822), (0x0BDA, 0xA811), (0x0E66, 0x0023), (0x2001, 0x3314), (0x2001, 0x3318),
+        (0x2019, 0xAB32), (0x20F4, 0x804B), (0x2357, 0x011E), (0x2357, 0x011F), (0x2357, 0x0120), (0x3823, 0x6249), (0x7392, 0xA811), (0x7392, 0xA812),
+        (0x7392, 0xA813), (0x7392, 0xB611),
     ]),
     // RTL8811CU, RTL8821CU.
     (Model::R21c, &[
@@ -392,7 +416,7 @@ impl Bus {
             return None;
         }
         let to_us = goal.peer.is_some_and(|p| f[4..10] == p.bssid && !is_group(&p.bssid));
-        let head = if self.model == Model::R92c || self.model == Model::R88e { 32 } else if self.model.is_ac() { ac::HEAD } else { 40 };
+        let head = if self.model == Model::R92c || self.model == Model::R88e { 32 } else if self.model.is_ac() && !self.model.is_first() { ac::HEAD } else { 40 };
         let len = head + f.len();
         let to = to.get_mut(..len).filter(|_| len <= OUT_MAX)?;
         to[..head].fill(0);
@@ -546,7 +570,7 @@ impl Bus {
     /// On USB the chips of 802.11ac want, after a register that is always on,
     /// its first byte again elsewhere (rtw88's usb.c).
     async fn settle(&self, reg: u16) {
-        if self.model.is_ac() && self.wires != Wires::Pci && matches!(reg, 0..=0xFF | 0x1000..=0x10FF) {
+        if self.model.is_ac() && !self.model.is_first() && self.wires != Wires::Pci && matches!(reg, 0..=0xFF | 0x1000..=0x10FF) {
             self.ask(Op::Write(0x4E0, 1)).await;
         }
     }

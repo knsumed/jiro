@@ -104,14 +104,9 @@ const MINI_CARD: u8 = 2;
 type Powers = [u32; 28];
 
 impl Chip {
-    fn is_c(&self) -> bool {
-        self.model == Model::R92c
-    }
-
-    /// From the power on to a radio that hears channel 1.
-    pub async fn start(b: &Bus) -> Option<Chip> {
-        let mut c = Chip {
-            model: b.model,
+    pub fn new(model: Model) -> Chip {
+        Chip {
+            model,
             mac: [0; 6],
             tx: 1,
             rx: 1,
@@ -123,7 +118,16 @@ impl Chip {
             letter: 0,
             measures: false,
             warm: 0,
-        };
+        }
+    }
+
+    fn is_c(&self) -> bool {
+        self.model == Model::R92c
+    }
+
+    /// From the power on to a radio that hears channel 1.
+    pub async fn start(b: &Bus) -> Option<Chip> {
+        let mut c = Chip::new(b.model);
         b.at("its number");
         let cfg = b.r32(0x0F0).await;
         b.chip.set(cfg);
@@ -381,13 +385,15 @@ impl Chip {
 
     /// The chip's memory for frames is cut in pages: which are for frames
     /// out, by pipe, and which for frames in.
-    async fn memory(&self, b: &Bus) -> bool {
+    pub async fn memory(&self, b: &Bus) -> bool {
         // Pages for the pipes high, low and normal, all of them, bytes for
         // frames in.
         let (high, low, normal, all, into) = match self.model {
             Model::R88e => (0, 9, 0, 168, 0x2400),
             Model::R88f => (12, 2, 2, 247, 0x3F80),
             Model::R92e => (16, 16, 16, 248, 0x3FC0),
+            Model::R12a => (16, 16, 0, 246, 0x3E80),
+            Model::R21a => (8, 8, 0, 247, 0x3E80),
             _ => (12, 2, 2, 248, 0x2800),
         };
         let first_in: u32 = all + 1;
@@ -418,8 +424,9 @@ impl Chip {
         b.m16(TRXDMA_CTRL, 0xFFF0, [0xFFF0, 0xFAF0, 0xF5B0][(outs as usize).clamp(1, 3) - 1]).await;
         b.w16(0x116, into - 1).await;
         match self.model {
-            Model::R92e => {}
+            Model::R92e | Model::R21a => {}
             Model::R88f => b.w8(0x104, 0x22).await,
+            Model::R12a => b.w8(0x104, 0x30).await,
             _ => b.w8(0x104, 0x11).await,
         }
         b.good()
@@ -488,7 +495,7 @@ impl Chip {
     /// The pauses between frames, and how long to wait for one's turn: the
     /// standard's (802.11-2020, table 9-155), as few access points want
     /// others of a single station.
-    async fn contention(&self, b: &Bus, short_slot: bool) {
+    pub async fn contention(&self, b: &Bus, short_slot: bool) {
         for reg in [0x428, 0x63A, 0x514, 0x516] {
             b.w16(reg, 0x100A).await;
         }
@@ -545,7 +552,7 @@ impl Chip {
         b.m32(0x20C, 0, 0x200).await;
     }
 
-    async fn reset_program(&self, b: &Bus) {
+    pub async fn reset_program(&self, b: &Bus) {
         if self.is_c() {
             // It is told to stop by itself, and stopped if it does not.
             b.w8(HMETFR + 3, 0x20).await;
@@ -554,7 +561,7 @@ impl Chip {
             }
             return;
         }
-        let bit = if self.model == Model::R88e { 0x0800 } else { 0x0100 };
+        let bit = if matches!(self.model, Model::R88e | Model::R12a) { 0x0800 } else { 0x0100 };
         let lock = if self.model == Model::R88f { 0 } else { 2 };
         b.m16(RSV_CTRL, bit | lock, 0).await;
         b.m16(SYS_FUNC_EN, 0x400, 0).await;
@@ -564,13 +571,13 @@ impl Chip {
 
     /// Its program goes to it in pages of 4096 bytes, through a window of
     /// registers, and says when it runs.
-    async fn program(&self, b: &Bus, file: &'static str) -> bool {
+    pub async fn program(&self, b: &Bus, file: &'static str) -> bool {
         const PAGE: usize = 4096;
         const LONGEST: usize = 8 * PAGE;
         let mut part = [0u8; CHUNK];
         let mut n = b.file(file, 0, &mut part).await;
         let head = if n >= 32 { u16::from_le_bytes([part[0], part[1]]) >> 4 } else { 0 };
-        if !matches!(head, 0x88C | 0x88E | 0x88F | 0x92C | 0x92E) {
+        if !matches!(head, 0x88C | 0x88E | 0x88F | 0x92C | 0x92E | 0x950 | 0x210) {
             if b.good() {
                 b.fail("its file is not a program for it");
             }

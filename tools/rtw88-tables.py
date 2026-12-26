@@ -11,7 +11,7 @@ and tables.rs with how it is switched on and how loud it may send.
 The .bin: seven offsets (u32), then the parts MAC, BB, AGC, AGC of the shared
 antenna, calibration, radio A, radio B. A part is a row of choices: how many
 ways there are (u8), each with the conditions for it (u8 how many, u32 each:
-rtw88's phy_cond; none: always), how many values (u16), and these: register
+rtw88's phy_cond; none: always; for 8812a and 8821a see `first`), how many values (u16), and these: register
 and value (u16 u32), or for a radio both in one u32. The first way of which a
 condition holds counts.
 """
@@ -20,7 +20,7 @@ import struct
 import sys
 
 SRC, OUT = sys.argv[1], sys.argv[2]
-CHIPS = {'8821c': (0, 2, 4, 6), '8822b': (2, 3, 5), '8822c': (0, 1, 2, 3, 4, 5, 6)}
+CHIPS = {'8812a': None, '8821a': None, '8821c': (0, 2, 4, 6), '8822b': (2, 3, 5), '8822c': (0, 1, 2, 3, 4, 5, 6)}
 INTF = 1 | 2  # PCI Express and USB, not SDIO.
 
 
@@ -32,7 +32,15 @@ def text(name):
 
 def numbers(s, name):
     m = re.search(r'\b%s\[\] = \{(.*?)\n\};' % name, s, re.S)
-    return [int(x, 0) for x in re.findall(r'-?\b(?:0x[0-9a-fA-F]+|\d+)\b', m[1])] if m else []
+    return [int(x, 0) for x in re.findall(r'-?\b(?:0[xX][0-9a-fA-F]+|\d+)\b', m[1])] if m else []
+
+
+def first(c, kinds):
+    """The conditions of the first chips: which amplifiers are on the board (4
+    bits), and the kind of each (4 bits each)."""
+    assert not c & 0x0F00F000
+    k = [kinds >> 8 * i & 15 if c >> i & 1 else 0 for i in range(4)]
+    return c & 15 | sum(v << 4 + 4 * i for i, v in enumerate(k))
 
 
 def choices(v, rfes):
@@ -52,7 +60,7 @@ def choices(v, rfes):
             elif kind == 2:
                 ways.append(((), []))
             else:
-                ways.append(((a & 0x0F00FFFF,), []))
+                ways.append(((a & 0x0F00FFFF,) if rfes else (first(a, d),) if a >> 8 & 15 in (0, 2) else None, []))
         elif a >> 30:
             pass
         elif ways is None:
@@ -65,7 +73,9 @@ def choices(v, rfes):
     for ways in groups:
         kept = []
         for conds, vals in ways:
-            if conds:
+            if conds is None:
+                continue
+            if conds and rfes:
                 c = conds[0]
                 if c & 0xFF not in rfes or c >> 8 & 15 and not c >> 8 & INTF:
                     continue
@@ -133,7 +143,7 @@ SECTIONS = ((0, 4), (4, 12), (12, 20), (20, 28))
 
 
 def loud(s, chip, pg, lmt):
-    v = numbers(s, f'rtw{chip}_bb_pg_type{pg}')
+    v = numbers(s, f'rtw{chip}_bb_pg{pg}')
     by = [[0] * 28, [0] * 28]
     for i in range(0, len(v), 6):
         band, path, _, addr, _, data = v[i:i + 6]
@@ -146,7 +156,7 @@ def loud(s, chip, pg, lmt):
     base = [[by[p][b - 1] for _, b in SECTIONS] for p in (0, 1)]
     most = 127 if chip == '8822c' else 63
     ww = [[most] * 4 for _ in range(14)]
-    v = numbers(s, f'rtw{chip}_txpwr_lmt_type{lmt}')
+    v = numbers(s, f'rtw{chip}_txpwr_lmt{lmt}')
     for i in range(0, len(v), 6):
         _, band, bw, rs, ch, l = v[i:i + 6]
         if band == 0 and bw == 0 and rs < 4 and 1 <= ch <= 14:
@@ -157,7 +167,7 @@ def loud(s, chip, pg, lmt):
 
 
 rs = '''//! Written by tools/rtw88-tables.py from Linux' drivers/net/wireless/realtek/
-//! rtw88 (rtw8821c.c, rtw8822b.c, rtw8822c.c and their _table.c), which is
+//! rtw88 (rtw8821c.c, rtw8822b.c, rtw8822c.c, and the _table.c of all five), which is
 //! GPL-2.0 OR BSD-3-Clause and is used here under the second: see ac.rs.
 
 use super::Loud;
@@ -176,9 +186,10 @@ for chip, rfes in CHIPS.items():
         at += len(p)
     open(f'{OUT}/{chip}.bin', 'wb').write(head + struct.pack('<I', at) + b''.join(parts))
     print(chip, [len(p) for p in parts])
-    for flow, name in (('enable', 'ON'), ('disable', 'OFF')):
-        rows = power(s, chip, flow)
+    for flow, name in (('enable', 'ON'), ('disable', 'OFF'))[:2 if rfes else 1]:
+        rows = power(s if rfes else t, chip, flow)
         rs += f'\npub const {name}_{chip.upper()}: &[Switch] = &[\n' + ''.join(f'    {r},\n' for r in rows) + '];\n'
-    kinds = {'8821c': ((0, 0),), '8822b': ((2, 2), (3, 0), (5, 5)), '8822c': ((0, 0), (0, 5))}[chip]
+    kinds = {'8812a': (('', ''), ('_rfe3', '')), '8821a': (('', ''),), '8821c': (('_type0', '_type0'),),
+             '8822b': (('_type2', '_type2'), ('_type3', '_type0'), ('_type5', '_type5')), '8822c': (('_type0', '_type0'), ('_type0', '_type5'))}[chip]
     rs += f'\npub const LOUD_{chip.upper()}: [Loud; {len(kinds)}] = [\n' + ''.join(loud(t, chip, *k) for k in kinds) + '];\n'
 open(f'{OUT}/tables.rs', 'w').write(rs)
