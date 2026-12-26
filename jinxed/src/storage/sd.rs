@@ -76,7 +76,8 @@ fn capacity(csd: &[u32; 4], emmc: bool) -> Option<u64> {
 /// The errors a short answer tells of the command it answers.
 const ERRORS: u32 = 0xFD38_0000;
 
-fn good(r: [u32; 4]) -> Result<[u32; 4], ()> {
+#[allow(clippy::result_unit_err)]
+pub fn good(r: [u32; 4]) -> Result<[u32; 4], ()> {
     if r[0] & ERRORS != 0 { Err(()) } else { Ok(r) }
 }
 

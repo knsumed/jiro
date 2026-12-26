@@ -81,6 +81,10 @@ struct Slot {
     fixed: bool,
     /// One of Realtek's: `regs` and `list` are as they have it.
     realtek: Option<Rtsx>,
+    dev: pci::Device,
+    /// It did not stop when told to and may still write to its buffer: not
+    /// used again.
+    stuck: bool,
 }
 
 /// The registers and the list of accesses of one of Realtek's.
@@ -135,8 +139,18 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     }
     for dev in pci::devices() {
         let Some((chip, bar)) = rtsx::chip(dev.vendor_device()) else { continue };
+        // Some 5209 are a standard controller too, in another function: that
+        // one is above.
+        if dev.class().0 != 0xFF {
+            continue;
+        }
         if n == MAX_SLOTS {
             break;
+        }
+        // Not wired as a card reader.
+        if dev.read(0x1C) & 0x10 != 0 {
+            crate::serial::write_str("rtsx: a chip that says it is no card reader\n");
+            continue;
         }
         dev.enable_memory_and_dma();
         // Asked, not heard: no interrupts on its line.
@@ -168,7 +182,7 @@ impl Slot {
         }
         let list = Regs::frames(frames, 1)?;
         let buf = Regs::frames(frames, ((MAX_RUN * SECTOR) as u64).div_ceil(PAGE))?;
-        Some(Slot { regs, list, buf, caps, card: None, gen: 0, looked: false, fixed: caps >> 30 == 1, realtek: None })
+        Some(Slot { regs, list, buf, caps, card: None, gen: 0, looked: false, fixed: caps >> 30 == 1, realtek: None, dev: *dev, stuck: false })
     }
 
     fn realtek(mut chip: Rtsx, dev: &pci::Device, bar: u8, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Slot> {
@@ -180,7 +194,7 @@ impl Slot {
             return None;
         }
         chip.start(&mut Port(regs, list)).ok()?;
-        Some(Slot { regs, list, buf, caps: 0, card: None, gen: 0, looked: false, fixed: false, realtek: Some(chip) })
+        Some(Slot { regs, list, buf, caps: 0, card: None, gen: 0, looked: false, fixed: false, realtek: Some(chip), dev: *dev, stuck: false })
     }
 
     fn port(&self) -> Port {
@@ -215,6 +229,9 @@ impl Slot {
     }
 
     fn there(&self) -> bool {
+        if self.stuck {
+            return false;
+        }
         if let Some(r) = self.realtek {
             return r.there(&mut self.port());
         }
@@ -238,6 +255,10 @@ impl Slot {
         }
         if let Some(r) = self.realtek {
             let up = r.power(&mut self.port(), true).is_ok();
+            if !up {
+                // Half on is no state for a card.
+                let _ = r.power(&mut self.port(), false);
+            }
             delay_us(20_000);
             self.card = if up { sd::start(self) } else { None };
             self.gen = crate::usbbus::next_gen();
@@ -264,13 +285,26 @@ impl Slot {
     /// Sends `c`, with `len` bytes of data through the buffer, read or
     /// written.
     fn command(&mut self, c: Cmd, len: usize, write: bool) -> Result<[u32; 4], ()> {
-        if let Some(r) = self.realtek {
-            return r.command(&mut self.port(), c, (self.buf.0 as u32, len, write));
+        if self.stuck {
+            return Err(());
         }
-        let r = self.try_command(c, len, write);
+        let r = match self.realtek {
+            Some(r) => r.command(&mut self.port(), c, (self.buf.0 as u32, len, write)),
+            None => self.try_command(c, len, write),
+        };
         if r.is_err() {
-            Self::reset(self.regs, 6);
-            self.regs.w32(STATUS, !PLUGGED);
+            let stopped = match self.realtek {
+                Some(r) => r.stop(&mut self.port()),
+                None => Self::reset(self.regs, 6),
+            };
+            if self.realtek.is_none() {
+                self.regs.w32(STATUS, !PLUGGED);
+            }
+            if !stopped {
+                self.dev.write(4, self.dev.read(4) & 0xFFFF & !0b100);
+                self.stuck = true;
+                crate::serial::write_str("sd: a card reader that does not stop: not used any more\n");
+            }
         }
         r
     }
@@ -324,6 +358,14 @@ impl Slot {
         if len > 0 || busy {
             self.done(DATA_DONE, DATA_US)?;
         }
+        if write && len > SECTOR {
+            // What the card answered to the controller's own stop, if it is
+            // that (state "receiving"): errors of the blocks are told once.
+            let stop = regs.r32(RESPONSE + 12);
+            if stop >> 9 & 0xF == 6 {
+                sd::good([stop, 0, 0, 0])?;
+            }
+        }
         Ok(r)
     }
 
@@ -348,7 +390,8 @@ impl Slot {
 
     /// Runs `c` on the card, and waits until it can take the next command.
     fn io(&mut self, c: Cmd, len: usize, write: bool) -> Result<(), ()> {
-        let r = self.command(c, len, write);
+        // Errors it tells of are told once: not again by `status`.
+        let r = self.command(c, len, write).and_then(sd::good);
         let status = self.card.ok_or(())?.status();
         if r.is_err() {
             // Whatever it was at: a stop, whose own answer says nothing.

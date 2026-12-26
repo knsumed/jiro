@@ -2,9 +2,15 @@
 //! 5249 and 525A), in most laptops: how one is started, how a card gets its
 //! power and clock, and a command with its data. The registers that matter
 //! are inside the chip, reached one at a time through a window or by a list
-//! of accesses the chip runs by itself. After OpenBSD's rtsx.c:
+//! of accesses the chip runs by itself. After OpenBSD's rtsx.c, and
+//! FreeBSD's (made from it), which has the voltages, pulls and drivers of each
+//! chip:
 //!
 //! Copyright (c) 2006 Uwe Stuehler <uwe@openbsd.org>
+//! Copyright (c) 2020 Henri Hennebert <hlh@restart.be>
+//! Copyright (c) 2020 Gary Jennejohn <gj@freebsd.org>
+//! Copyright (c) 2020 Jesper Schmitz Mouridsen <jsm@FreeBSD.org>
+//! All rights reserved.
 //! Copyright (c) 2012 Stefan Sperling <stsp@openbsd.org>
 //!
 //! Permission to use, copy, modify, and distribute this software for any
@@ -19,11 +25,24 @@
 //! ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 //! OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 //!
-//! shortcut: 50 MHz at most, as `sdhci`; no saving of power on the link.
-//! RTS5260 and later need other steps, which are only told in drivers under
-//! the GPL or made from them: add them once there is another source.
+//! FreeBSD's part: THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS
+//! ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+//! TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+//! PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE
+//! LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+//! CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+//! SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+//! INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+//! CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+//! ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+//! POSSIBILITY OF SUCH DAMAGE.
+//!
+//! shortcut: 50 MHz at most, as `sdhci`; no saving of power on the link; how
+//! strongly the PC's maker wants the lines driven (in the chip's PCI
+//! registers) is not read. RTS5260 and later need other steps: add them when
+//! a PC has one.
 
-use super::sd::{Answer, Cmd, STOP};
+use super::sd::{good, Answer, Cmd, STOP};
 use super::SECTOR;
 
 /// Its registers in the PC's memory, and the memory it shares with the PC.
@@ -44,20 +63,23 @@ pub const LIST: usize = 64;
 /// The chips, a bit each, and those of revision C.
 type Set = u8;
 const R5209: Set = 1;
-/// 5227 and 522A.
-const PLAIN: Set = 2;
-/// 5229 and 5249.
+const R5227: Set = 2;
 const R5229: Set = 4;
 const R525A: Set = 8;
+/// A 5229 of revision C.
 const REV_C: Set = 16;
+const R522A: Set = 32;
+const R5249: Set = 64;
 const ALL: Set = !0;
 
 /// The chip with PCI ids `id`, and the BAR its registers are in.
 pub fn chip(id: (u16, u16)) -> Option<(Rtsx, u8)> {
     let (set, bar) = match id {
         (0x10EC, 0x5209) => (R5209, 0),
-        (0x10EC, 0x5227 | 0x522A) => (PLAIN, 0),
-        (0x10EC, 0x5229 | 0x5249) => (R5229, 0),
+        (0x10EC, 0x5227) => (R5227, 0),
+        (0x10EC, 0x522A) => (R522A, 0),
+        (0x10EC, 0x5229) => (R5229, 0),
+        (0x10EC, 0x5249) => (R5249, 0),
         (0x10EC, 0x525A) => (R525A, 1),
         _ => return None,
     };
@@ -112,14 +134,26 @@ type Step = (Set, u16, u8, u8);
 /// Before `PHYS`: events are cleared by writing; its clock is on.
 const FIRST: &[Step] = &[(ALL, 0xFE72, 2, 0), (ALL, 0xFC00, 1, 0)];
 
-/// The link to the PC: register, value.
-const PHYS: &[(Set, u8, u16)] = &[(R5209, 0x00, 0xB966), (!R5209, 0x00, 0xBA42)];
+/// A register of the chip's analog half: the bits kept, and the others.
+type Phy = (Set, u8, u16, u16);
+/// The link to the PC.
+const PHYS: &[Phy] = &[(R5209, 0x00, 0, 0xB966), (!R5209, 0x00, 0, 0xBA42)];
+/// The card's lines at 3.3 V: a system before this one may have left them at
+/// 1.8 V, for a fast card.
+const VOLTS: &[Phy] = &[(R5209 | R5227 | R5229, 0x08, 0, 0x4FE4), (R522A, 0x08, 0, 0x57E4), (R5249, 0x08, 0xFC3F, 0x03C0)];
+/// The same, and how strongly they are driven: what FreeBSD takes when the
+/// PC's maker says nothing. (OpenBSD writes 0xFE5E, another register.)
+#[rustfmt::skip]
+const LINES: &[Step] = &[
+    (R525A, 0xFF71, 7, 7), (R525A, 0xFDA6, 0x80, 0),
+    (R5209 | R5229, 0xFD5E, 7, 1),
+    (R5227 | R522A | R5249 | R525A, 0xFD5A, 0xFF, 0x96), (R5227 | R522A | R5249 | R525A, 0xFD5E, 0xFF, 0x96), (R5227 | R522A | R5249 | R525A, 0xFD5F, 0xFF, 0x96),
+];
 
 #[rustfmt::skip]
 const START: &[Step] = &[
-    // Sampled late enough; no sleep; no clock to the card; no "delink";
-    // the pins driven for 3.3 V.
-    (ALL, CLOCK_DIV, 0x07, 0x07), (ALL, 0xFE60, 3, 0), (ALL, 0xFD69, 0x1E, 0), (ALL, 0xFE5B, 0x0E, 0), (ALL, 0xFE5E, 0xFF, 1),
+    // Sampled late enough; no sleep; no clock to the card; no "delink".
+    (ALL, CLOCK_DIV, 0x07, 0x07), (ALL, 0xFE60, 3, 0), (ALL, 0xFD69, 0x1E, 0), (ALL, 0xFE5B, 0x0E, 0),
     // Its clock, spread by 4 MHz, and what is around it.
     (ALL, SSC_1, 0xFF, 0x50), (ALL, SSC_2, 0xFF, 0x12), (ALL, 0xFE5B, 0x10, 0x10), (ALL, EVENTS_0, 0x20, 0x20),
     (ALL, 0xFE5C, 0xFF, 0x80), (ALL, 0xFC14, 1, 0), (ALL, 0xFE49, 8, 8),
@@ -134,6 +168,7 @@ const POWER_OFF: &[Step] = &[
     (R5209, 0xFE75, 6, 6), (!R5209, 0xFE75, 6, 0), (ALL, 0xFD50, 3, 3), (ALL, 0xFD50, 0x10, 0),
     // Its pins are let go.
     (ALL, 0xFD60, 0xFF, 0x55), (ALL, 0xFD61, 0xFF, 0x55), (ALL, 0xFD62, 0xFF, 0xD5), (REV_C, 0xFD62, 0xFF, 0xE5),
+    (R5249 | R525A, 0xFD60, 0xFF, 0x66), (R5249 | R525A, 0xFD63, 0xFF, 0x55),
 ];
 
 /// In two steps with a pause between: all at once is too much.
@@ -142,10 +177,12 @@ const POWER_SOME: &[Step] = &[
     // An SD card, its clock, its pins.
     (R525A, 0xFF73, 7, 7), (ALL, 0xFD5C, 0xFF, 0x02), (ALL, 0xFD52, 0xFF, 0x04), (ALL, 0xFD69, 0x04, 0x04),
     (ALL, 0xFD60, 0xFF, 0xAA), (ALL, 0xFD61, 0xFF, 0xAA), (ALL, 0xFD62, 0xFF, 0xE9), (REV_C, 0xFD62, 0xFF, 0xD9),
-    (ALL, 0xFD50, 1, 1), (R5209, 0xFE75, 4, 4), (!R5209, 0xFE75, 2, 2),
+    (R5249 | R525A, 0xFD60, 0xFF, 0x66), (R5249 | R525A, 0xFD63, 0xFF, 0xAA),
+    // Both bits: 3 and 6 are "off", and 1 bit set alone leaves them so.
+    (ALL, 0xFD50, 3, 1), (R5209, 0xFE75, 6, 4), (!R5209, 0xFE75, 6, 2),
 ];
 #[rustfmt::skip]
-const POWER_FULL: &[Step] = &[(ALL, 0xFD50, 3, 0), (R5209, 0xFE75, 6, 0), (!R5209, 0xFE75, 4, 4), (ALL, 0xFD55, 0xFF, 0x04)];
+const POWER_FULL: &[Step] = &[(ALL, 0xFD50, 3, 0), (R5209, 0xFE75, 6, 0), (!R5209, 0xFE75, 6, 6), (ALL, 0xFD55, 0xFF, 0x04)];
 
 /// How long a command, and its data or a busy card, may take, in µs.
 const COMMAND_US: u32 = 1_000_000;
@@ -168,35 +205,55 @@ impl Rtsx {
     /// Changes the bits of `mask` to `v`.
     fn write(&self, b: &mut impl Bus, at: u16, mask: u8, v: u8) -> Result<(), ()> {
         b.w32(WINDOW, 0b11 << 30 | (at as u32 & 0x3FFF) << 16 | (mask as u32) << 8 | v as u32);
-        self.window(b).map(|_| ())
+        // What it took it says again.
+        if self.window(b)? == v { Ok(()) } else { Err(()) }
     }
 
     fn steps(&self, b: &mut impl Bus, steps: &[Step]) -> Result<(), ()> {
         steps.iter().filter(|s| s.0 & self.0 != 0).try_for_each(|&(_, at, mask, v)| self.write(b, at, mask, v))
     }
 
+    /// Reads (0x80) or writes (0x81) register `at` of the analog half.
+    fn turn(&self, b: &mut impl Bus, at: u8, how: u8) -> Result<(), ()> {
+        self.write(b, PHY + 3, 0xFF, at)?;
+        self.write(b, PHY, 0xFF, how)?;
+        for _ in 0..1000 {
+            if self.read(b, PHY)? & 0x80 == 0 {
+                return Ok(());
+            }
+            b.sleep(10);
+        }
+        Err(())
+    }
+
+    fn phys(&self, b: &mut impl Bus, all: &[Phy]) -> Result<(), ()> {
+        for &(_, at, kept, v) in all.iter().filter(|p| p.0 & self.0 != 0) {
+            let mut v = v;
+            if kept != 0 {
+                self.turn(b, at, 0x80)?;
+                v |= u16::from_le_bytes([self.read(b, PHY + 1)?, self.read(b, PHY + 2)?]) & kept;
+            }
+            self.write(b, PHY + 1, 0xFF, v as u8)?;
+            self.write(b, PHY + 2, 0xFF, (v >> 8) as u8)?;
+            self.turn(b, at, 0x81)?;
+        }
+        Ok(())
+    }
+
     /// Makes it ready, with no power for the card.
     pub fn start(&mut self, b: &mut impl Bus) -> Result<(), ()> {
         self.0 &= !REV_C;
-        if self.0 == R5229 && self.read(b, VERSION)? & 0xF == 2 {
-            self.0 |= REV_C;
+        if self.0 == R5229 {
+            match self.read(b, VERSION)? & 0xF {
+                0 | 1 | 3 => {}
+                2 => self.0 |= REV_C,
+                // Its pins may be others.
+                _ => return Err(()),
+            }
         }
         self.steps(b, FIRST)?;
         b.sleep(200);
-        for &(_, at, v) in PHYS.iter().filter(|p| p.0 & self.0 != 0) {
-            self.write(b, PHY + 1, 0xFF, v as u8)?;
-            self.write(b, PHY + 2, 0xFF, (v >> 8) as u8)?;
-            self.write(b, PHY + 3, 0xFF, at)?;
-            self.write(b, PHY, 0xFF, 0x81)?;
-            let mut n = 0;
-            while self.read(b, PHY)? & 0x80 != 0 {
-                n += 1;
-                if n == 1000 {
-                    return Err(());
-                }
-                b.sleep(10);
-            }
-        }
+        self.phys(b, PHYS)?;
         self.steps(b, START)?;
         let events = b.r32(EVENTS);
         b.w32(EVENTS, events);
@@ -207,9 +264,12 @@ impl Rtsx {
     pub fn power(&self, b: &mut impl Bus, on: bool) -> Result<(), ()> {
         self.steps(b, POWER_OFF)?;
         if on {
-            b.sleep(200);
+            self.phys(b, VOLTS)?;
+            self.steps(b, LINES)?;
+            b.sleep(300);
             self.steps(b, POWER_SOME)?;
-            b.sleep(200);
+            // As long as the slowest of them needs.
+            b.sleep(20_000);
             self.steps(b, POWER_FULL)?;
             b.sleep(200);
         }
@@ -302,25 +362,38 @@ impl Rtsx {
 
     /// Sends `c`, then moves `len` bytes from or to the memory at `at`
     /// (`write`: to the card), and stops the card if they are many blocks.
-    /// The answer, as `sd::Host` has it.
+    /// The answer, as `sd::Host` has it. After an Err the chip may still be at
+    /// work: `stop` it.
     pub fn command(&self, b: &mut impl Bus, c: Cmd, (at, len, write): (u32, usize, bool)) -> Result<[u32; 4], ()> {
-        let r = self.answer(b, c).and_then(|r| {
-            if len > 0 {
-                self.data(b, at, len, write)?;
-            }
-            if len > SECTOR {
-                self.answer(b, STOP)?;
-            }
-            Ok(r)
-        });
-        if r.is_err() {
-            // It forgets the list and the memory: nothing is written there
-            // later.
-            b.w32(LIST_GO, 1 << 28);
-            b.w32(DATA_GO, 1 << 28);
-            let _ = self.steps(b, &[(ALL, DMA, 0x80, 0x80), (ALL, RING, 0x80, 0x80), (ALL, CARD_STOP, 0x44, 0x44)]);
+        let r = self.answer(b, c)?;
+        if len > 0 {
+            self.data(b, at, len, write)?;
         }
-        r
+        if len > SECTOR {
+            // What went wrong in the blocks is told here, and only once. A
+            // read up to the card's end also says "past the end".
+            let [r, ..] = self.answer(b, STOP)?;
+            good([if write { r } else { r & !(1 << 31) }, 0, 0, 0])?;
+        }
+        Ok(r)
+    }
+
+    /// Makes it forget the list and the memory it was given. False: it may
+    /// still write there.
+    pub fn stop(&self, b: &mut impl Bus) -> bool {
+        b.w32(LIST_GO, 1 << 28);
+        b.w32(DATA_GO, 1 << 28);
+        for (at, v) in [(DMA, 0x80), (RING, 0x80), (CARD_STOP, 0x44)] {
+            let _ = self.write(b, at, v, v);
+        }
+        for _ in 0..1000 {
+            match self.read(b, DMA) {
+                Ok(v) if v & 4 == 0 => return true,
+                Ok(_) => b.sleep(10),
+                Err(()) => return false,
+            }
+        }
+        false
     }
 
     fn answer(&self, b: &mut impl Bus, Cmd(n, arg, answer): Cmd) -> Result<[u32; 4], ()> {
@@ -398,11 +471,18 @@ mod tests {
         /// Answers no more once it was asked so often.
         life: u32,
         slept: u64,
+        phy: BTreeMap<u8, u16>,
+        /// Each change of the power's two registers, and when.
+        power: Vec<(u64, u8, u8)>,
+        /// A register that says something else than what it was given.
+        deaf: Option<u16>,
+        /// What the card answers to a stop.
+        stopped: u32,
     }
 
     impl Model {
         fn new() -> Model {
-            Model { regs: BTreeMap::new(), window: 0, events: THERE, list: [0; LIST], got: vec![], card: (0..8 * 512).map(|i| (i / 512 + i) as u8).collect(), memory: vec![0; 2048], at: 0, data_at: 0, pending: None, sent: vec![], life: u32::MAX, slept: 0 }
+            Model { regs: BTreeMap::new(), window: 0, events: THERE, list: [0; LIST], got: vec![], card: (0..8 * 512).map(|i| (i / 512 + i) as u8).collect(), memory: vec![0; 2048], at: 0, data_at: 0, pending: None, sent: vec![], life: u32::MAX, slept: 0, phy: BTreeMap::from([(8, 0xFFFF)]), power: vec![], deaf: None, stopped: 9 << 8 }
         }
         fn reg(&self, at: u16) -> u8 {
             self.regs.get(&at).copied().unwrap_or(0)
@@ -410,9 +490,19 @@ mod tests {
         fn set(&mut self, at: u16, mask: u8, v: u8) {
             let mut v = self.reg(at) & !mask | v & mask;
             if at == PHY {
+                let n = self.reg(PHY + 3);
+                if v & 1 != 0 {
+                    self.phy.insert(n, u16::from_le_bytes([self.reg(PHY + 1), self.reg(PHY + 2)]));
+                } else {
+                    let [a, b] = self.phy[&n].to_le_bytes();
+                    self.regs.extend([(PHY + 1, a), (PHY + 2, b)]);
+                }
                 v &= !0x80;
             }
             self.regs.insert(at, v);
+            if at == 0xFD50 || at == 0xFE75 {
+                self.power.push((self.slept, self.reg(0xFD50) & 3, self.reg(0xFE75) & 6));
+            }
             if at == TRANSFER && v & 0x80 != 0 {
                 self.regs.insert(at, 0x60);
                 match v & 0xF {
@@ -434,7 +524,8 @@ mod tests {
             if n == 17 || n == 18 || n == 25 {
                 self.at = arg as usize * 512;
             }
-            (0..5).for_each(|i| { self.regs.insert(CMD_0 + i, [n, 0, 0, 9, n][i as usize]); });
+            let [a, b, c, d] = if n == 12 { self.stopped } else { 9 << 8 }.to_be_bytes();
+            (0..5).for_each(|i| { self.regs.insert(CMD_0 + i, [n, a, b, c, d][i as usize]); });
             (0..16).for_each(|i| { self.regs.insert(LONG_ANSWER + i, 0x30 + i as u8); });
         }
     }
@@ -454,8 +545,10 @@ mod tests {
                     assert!(v >> 31 == 1);
                     if v >> 30 & 1 != 0 {
                         self.set(inside, (v >> 8) as u8, v as u8);
+                        self.window = v as u8 as u32 ^ (self.deaf == Some(inside)) as u32;
+                    } else {
+                        self.window = self.reg(inside) as u32;
                     }
-                    self.window = self.reg(inside) as u32;
                 }
                 EVENTS => self.events &= !(v & !(THERE | PROTECTED)),
                 LIST_AT => assert_eq!(v, 0x5000),
@@ -516,7 +609,7 @@ mod tests {
             c.width(&mut m, 4).unwrap();
             c.clock(&mut m, 50_000).unwrap();
             assert_eq!((m.reg(CONFIG_1) & 0xC3, m.reg(CLOCK), m.reg(CLOCK_DIV), m.reg(SSC_N)), (1, 0, 0x27, 100));
-            assert_eq!(c.command(&mut m, Cmd(13, 0, Answer::Short), (0, 0, false)), Ok([0x90D, 0, 0, 0]));
+            assert_eq!(c.command(&mut m, Cmd(13, 0, Answer::Short), (0, 0, false)), Ok([0x900, 0, 0, 0]));
             let long = c.command(&mut m, Cmd(9, 0, Answer::Long), (0, 0, false)).unwrap();
             assert_eq!(long, [0x3C3D3E3F, 0x38393A3B, 0x34353637, 0x313233]);
             c.command(&mut m, Cmd(18, 2, Answer::Short), (0x1000, 1024, false)).unwrap();
@@ -533,9 +626,78 @@ mod tests {
         assert_eq!(chip((0x10EC, 0x5260)), None);
     }
 
+    /// The values are rtsxreg.h's and rtsx.c's of FreeBSD: SD_PWR_OFF 3,
+    /// SD_PARTIAL_PWR_ON 1, SD_PWR_ON 0; LDO3318_OFF 6, _VCC1 2, _VCC2 4.
+    #[test]
+    fn volts_and_power() {
+        for id in IDS {
+            let mut m = Model::new();
+            // As a system that had a fast card in it left them.
+            m.regs.extend([(0xFDA6, 0x80), (0xFF71, 0)]);
+            let (mut c, _) = chip((0x10EC, id)).unwrap();
+            c.start(&mut m).unwrap();
+            m.power.clear();
+            m.slept = 0;
+            c.power(&mut m, true).unwrap();
+            let phy = m.phy[&8];
+            match id {
+                0x5209 | 0x5227 | 0x5229 => assert_eq!(phy, 0x4FE4),
+                0x522A => assert_eq!(phy, 0x57E4),
+                0x5249 => assert_eq!(phy, 0xFFFF & 0xFC3F | 0x03C0),
+                _ => assert_eq!((m.reg(0xFDA6), m.reg(0xFF71), m.reg(0xFF73) & 7), (0, 7, 7)),
+            }
+            let lines = [0xFD5A, 0xFD5E, 0xFD5F].map(|r| m.reg(r));
+            assert_eq!(lines, if matches!(id, 0x5209 | 0x5229) { [0, 1, 0] } else { [0x96; 3] }, "{id:x}");
+            let pulls = [0xFD60, 0xFD61, 0xFD62, 0xFD63].map(|r| m.reg(r));
+            assert_eq!(pulls, if matches!(id, 0x5249 | 0x525A) { [0x66, 0xAA, 0xE9, 0xAA] } else { [0xAA, 0xAA, 0xE9, 0] }, "{id:x}");
+            // Off, some, a pause, all.
+            let (off, some, full) = if id == 0x5209 { (6, 4, 0) } else { (0, 2, 6) };
+            let at = m.power.iter().position(|p| (p.1, p.2) == (1, some)).unwrap();
+            assert!(m.power[..at - 1].iter().any(|p| (p.1, p.2) == (3, off)));
+            assert_eq!(m.power.last().map(|p| (p.1, p.2)), Some((0, full)));
+            assert!(m.power[at + 1].0 >= m.power[at].0 + 20_000);
+        }
+    }
+
+    #[test]
+    fn what_is_not_trusted() {
+        // The four versions of a 5229 there are; another chip has none.
+        for (version, id, ok, pull) in [(0, 0x5229, true, 0xD5), (2, 0x5229, true, 0xE5), (3, 0x5229, true, 0xD5), (4, 0x5229, false, 0), (2, 0x5249, true, 0xD5)] {
+            let mut m = Model::new();
+            m.regs.insert(VERSION, version);
+            assert_eq!(chip((0x10EC, id)).unwrap().0.start(&mut m).is_ok(), ok);
+            assert_eq!(m.reg(0xFD62), pull);
+        }
+        let start = |m: &mut Model| {
+            let (mut c, _) = chip((0x10EC, 0x5227)).unwrap();
+            c.start(m).and_then(|()| c.power(m, true)).map(|()| c)
+        };
+        // One that did not take the voltage.
+        let mut m = Model::new();
+        m.deaf = Some(PHY + 1);
+        assert_eq!(start(&mut m), Err(()));
+        assert_eq!(m.reg(0xFD55), 0);
+        // The errors of the blocks, told by the answer to the stop: a write
+        // past the end (31), to a protected one (26). A read at the end is good.
+        for (error, write, ok) in [(1 << 31, true, false), (1 << 26, true, false), (1 << 21, false, false), (1 << 31, false, true), (0, true, true)] {
+            let mut m = Model::new();
+            let c = start(&mut m).unwrap();
+            m.stopped = 9 << 8 | error;
+            assert_eq!(c.command(&mut m, Cmd(if write { 25 } else { 18 }, 2, Answer::Short), (0x1000, 1024, write)).is_ok(), ok);
+        }
+        // Still at work on the memory; stopped; gone.
+        let mut m = Model::new();
+        let c = start(&mut m).unwrap();
+        assert!(c.stop(&mut m));
+        m.regs.insert(DMA, 4);
+        assert!(!c.stop(&mut m));
+        m.life = 0;
+        assert!(!c.stop(&mut m));
+    }
+
     #[test]
     fn one_that_goes_away() {
-        for life in (0..700).step_by(7) {
+        for life in (0..900).step_by(7) {
             let mut m = Model::new();
             m.life = life;
             let (mut c, _) = chip((0x10EC, 0x5249)).unwrap();
