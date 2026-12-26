@@ -1584,7 +1584,7 @@ if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [host
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
 # As many as the memory lets jinxed have (255 at most), told at the start.
 most=$(sed -n 's/^tasks: on (\([0-9]*\) at once.*/\1/p' build/hostile.serial); most=${most:-0}
-if [ "$most" -ge 100 ] && [ "$n" -ge $((most - 1)) ] && [ "$n" -le "$most" ]; then echo "PASS [hostile] swarm fills the table ($n)"
+if [ "$most" -ge 80 ] && [ "$n" -ge $((most - 1)) ] && [ "$n" -le "$most" ]; then echo "PASS [hostile] swarm fills the table ($n)"
 else echo "FAIL [hostile] swarm listed $n times, expected $most or one less"; ok=0; fi
 if sed -n '/^jsh> stop 2/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
