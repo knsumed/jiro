@@ -49,13 +49,14 @@ Written from the specifications, with nothing to try them on:
 - Suspend to RAM: see the README.
 - **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
 - Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
+- **Intel's Wi-Fi cards inside PCs** (AX200, AX201, AX210, AX211; 7260, 7265, 3160, 3165, 3168, 8260, 8265, 9260, 9560): written after OpenBSD's drivers and tried against a model of the card on the host only, QEMU has none. The model was written from the same reading of the same sources, so it cannot find what was read wrong. Guesses are: which bits of the AX201's and AX211's many numbers need which program; that AX cards send frames that jinxed encrypted itself, and where they put the two bytes of padding in frames they did not decrypt (OpenBSD lets the card do it there); the layout of the AX cards' scan message in the version of their file; asking for a hidden name and for all names in one scan; the delay they are told the PC takes to wake its memory; for the older ones, the way down the list of speeds. The report has a line for each step: the card and its chip, its file, that its program runs, the channels and antennas it found, or where it stopped and what the program said. If yours does not work, those lines are what is needed.
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
 ## What cannot work today
 
 - **Secure Boot**: arcane is not signed.
 - **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
-- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, SoundWire and DSP sound of laptops since about 2019.
+- **Wi-Fi inside the PC that is not one of Intel's from 7260 to AX211** (Wi-Fi 7 cards such as the BE200, and those before 2013, are not), **and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, SoundWire and DSP sound of laptops since about 2019.
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.

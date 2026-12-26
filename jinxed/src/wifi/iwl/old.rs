@@ -8,6 +8,7 @@
 //! in `iwl.rs`, and:
 //!
 //! Copyright(c) 2005 - 2014 Intel Corporation. All rights reserved.
+//! Copyright(c) 2007 - 2013 Intel Corporation. All rights reserved.
 //! Copyright(c) 2013 - 2015 Intel Mobile Communications GmbH
 //! Copyright(c) 2016 Intel Deutschland GmbH
 

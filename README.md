@@ -263,6 +263,8 @@ The battery, the terminal, the notifications, the store and an application in th
 
 - **M55** done: **Linux programs that look closer**. `ptrace` (gdb and strace work; hardware watchpoints do not: `set can-use-hw-watchpoints 0` first), seccomp filters, POSIX message queues and System V semaphores, `/proc/PID/auxv`, and the edges that the Linux Test Project, git and Python's own tests try. Of LTP's tests of system calls some 635 pass and about 140 do not; those that pass must go on passing (`tools/test-boot.sh`, part `ltp`). Timers are never finer than 10 ms, and jfs has no names that are not UTF-8.
 
+- **M56** done: **Intel's Wi-Fi cards inside PCs** (`jinxed/src/wifi/iwl.rs` and `iwl/`, after OpenBSD's `iwx` and `iwm`): AX200, AX201, AX210 and AX211, and before them 7260, 7265, 3160, 3165, 3168, 8260, 8265, 9260 and 9560, behind the same `Radio` as the USB adapter, so that settings, the control centre, WPA2, WPA3 and jsh's `wifi` are the same. 2.4 and 5 GHz; where the rules of the country are not known the card only listens. One stream on 20 MHz of 802.11n, some 20 Mb/s: no blocks of frames, 802.11ac or ax yet. The card is off when Wi-Fi is, and a program in it that fails is started again, a few times. The cards need Intel's programs: `tools/make-wifi-intel.sh` fetches them (30 MB, pinned by checksum, with their licence) and the build puts them on the files disk. **Tried only against a model of the card on the host**, never on a real one: [docs/real-pc.md](docs/real-pc.md) says what is a guess.
+
 - **kumi**, the boot menu of arcane-boot (`docs/mockups/kumi.html`): arcane, arcane in text mode, in safe mode, a disk check, a hardware report, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
 
 ![kumi on UEFI](docs/kumi-uefi.png)
@@ -407,7 +409,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. jinxed draws it itse
 - **A stick of its own:** `dd if=build/arcane.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/arcane.iso -m 512`.
 
-The files of `/arcane` are loaded into RAM: what you change is lost at power off, until arcane is installed. The 2.5 gigabit network cards (Realtek's RTL8125, Intel's I225 and I226) have drivers that were never tried on a real card. What is known to be missing on real PCs: the wi-fi inside the PC (one kind of USB adapter works), and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/arcane` are loaded into RAM: what you change is lost at power off, until arcane is installed. The 2.5 gigabit network cards (Realtek's RTL8125, Intel's I225 and I226) have drivers that were never tried on a real card. What is known to be missing on real PCs: the wi-fi inside the PC if it is not one of Intel's (whose driver was never tried on a real card either), and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 
