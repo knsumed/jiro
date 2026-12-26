@@ -62,6 +62,24 @@ pub fn driven(vendor: u16, product: u16) -> Option<Kind> {
     realtek::usb(vendor, product).map(Kind::Rtl).or_else(|| mtk::usb(vendor, product).map(Kind::Mtk))
 }
 
+/// The endpoints it works by, if its descriptor `desc` has them.
+pub fn ends(kind: Kind, desc: &[u8]) -> Option<[End; 4]> {
+    // Those that are not there have no number.
+    const NONE: End = End { dci: 0, mps: 0, every: None };
+    Some(match kind {
+        Kind::Ath => ath9k::ends(desc)?,
+        Kind::Rtl(_) => {
+            let (into, out) = realtek::ends(desc)?;
+            let out = out.map(|e| e.unwrap_or(NONE));
+            [out[0], out[1], into, out[2]]
+        }
+        Kind::Mtk(_) => {
+            let (into, out) = mtk::ends(desc)?;
+            [out[0], out[1], into, out[2]]
+        }
+    })
+}
+
 /// What knows the chip: in frames of its own.
 #[derive(Clone, Copy)]
 enum Chip {
@@ -362,20 +380,7 @@ impl Xhci {
     /// program is on a disk.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn wifi(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, id: (u16, u16), kind: Kind, input: u64, mut ep0: Ring, buf: u64, desc: &[u8]) -> Option<()> {
-        // Those that are not there have no number.
-        const NONE: End = End { dci: 0, mps: 0, every: None };
-        let ends = match kind {
-            Kind::Ath => ath9k::ends(desc)?,
-            Kind::Rtl(_) => {
-                let (into, out) = realtek::ends(desc)?;
-                let out = out.map(|e| e.unwrap_or(NONE));
-                [out[0], out[1], into, out[2]]
-            }
-            Kind::Mtk(_) => {
-                let (into, out) = mtk::ends(desc)?;
-                [out[0], out[1], into, out[2]]
-            }
-        };
+        let ends = ends(kind, desc)?;
         let mut lane = |x: &mut Xhci, e: &End| {
             let m = x.state.page_for(frames, slot)?;
             Some(Lane { dci: e.dci, ring: unsafe { Ring::new(m as *mut Trb, m) } })
