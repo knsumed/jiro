@@ -106,6 +106,8 @@ const NUM: u16 = 0x45;
 /// scancodes PS/2 keyboards give them.
 fn media(u: u16) -> u16 {
     match u {
+        0x6F => E0 | 0x06,  // brighter
+        0x70 => E0 | 0x05,  // darker
         0xB5 => E0 | 0x19,  // next
         0xB6 => E0 | 0x10,  // previous
         0xB7 => E0 | 0x24,  // stop

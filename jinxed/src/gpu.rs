@@ -140,6 +140,15 @@ struct Gpu {
     look: u64,
 }
 
+/// The pointer's picture, `CURSOR` wide and high, for a device that draws it.
+pub fn draw_pointer(px: &mut [u32]) {
+    // Drawn on a colour it does not have, which is where one sees through.
+    const NONE: u32 = 0x123456;
+    px.fill(NONE);
+    draw::pointer(&mut Canvas::new(px, CURSOR, CURSOR), 0, 0);
+    px.iter_mut().for_each(|p| *p = if *p == NONE { 0 } else { *p | 0xFF00_0000 });
+}
+
 static mut GPU: Option<Gpu> = None;
 
 fn gpu() -> Option<&'static mut Gpu> {
@@ -450,11 +459,7 @@ impl Gpu {
         let Some(mem) = Regs::frames(frames, (N as u64 * 4).div_ceil(PAGE)) else { return false };
         // SAFETY: the frames just taken.
         let px = unsafe { core::slice::from_raw_parts_mut(mem.0 as *mut u32, N) };
-        // Drawn on a colour it does not have, which is where one sees through.
-        const NONE: u32 = 0x123456;
-        px.fill(NONE);
-        draw::pointer(&mut Canvas::new(px, CURSOR, CURSOR), 0, 0);
-        px.iter_mut().for_each(|p| *p = if *p == NONE { 0 } else { *p | 0xFF00_0000 });
+        draw_pointer(px);
         self.cursor = Some(mem);
         self.tell_pointer()
     }

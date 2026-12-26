@@ -53,8 +53,8 @@ fn no_answer_turns_it_off() {
 
 #[test]
 fn a_new_resolution_goes_back_by_itself() {
-    let mut b = PowerBox::screen(1000, (1280, 800));
-    assert_eq!((b.before(), b.asks()), (Some((1280, 800)), false));
+    let mut b = PowerBox::screen(1000, Before::Size(1280, 800));
+    assert_eq!((b.before(), b.asks()), (Some(Before::Size(1280, 800)), false));
     assert_eq!(b.key(Key::Enter), Answer::Back, "a key pressed blindly");
     assert_eq!(b.key(Key::Escape), Answer::Back);
     assert_eq!(b.tick(15_999), (true, Answer::Wait));
@@ -66,7 +66,7 @@ fn a_new_resolution_goes_back_by_itself() {
 #[test]
 fn it_draws_in_its_place() {
     let (sw, sh) = (w() as usize, h() as usize);
-    for b in [PowerBox::button(0), PowerBox::low(10), PowerBox::screen(0, (800, 600))] {
+    for b in [PowerBox::button(0), PowerBox::low(10), PowerBox::screen(0, Before::Size(800, 600)), PowerBox::screen(0, Before::Firmware)] {
         let mut px = vec![1; sw * sh];
         b.draw(&mut Canvas::new(&mut px, sw, sh), &Assets::load());
         let r = area();

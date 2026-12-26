@@ -8,7 +8,8 @@
 //!
 //! virtio-gpu and Bochs's adapter can have another size while arcane runs:
 //! `Next::new` takes what it needs, or changes nothing, and `Next::show`
-//! switches to it.
+//! switches to it. So can Intel's display engine, while `intel` has taken
+//! over what the firmware had set up.
 
 use core::ptr::addr_of_mut;
 
@@ -24,11 +25,11 @@ use lang::key;
 
 use crate::arch::{inw, outw};
 use crate::pci::{self, Device};
-use crate::{gpu, process};
+use crate::{gpu, intel, process};
 
 pub const FB_VIRT: u64 = 0x3C00_0000;
 /// Room for the framebuffer above `FB_VIRT`, up to 1 GiB.
-const FB_SPAN: u64 = 0x400_0000;
+pub const SPAN: u64 = 0x400_0000;
 const INDEX: u16 = 0x1CE;
 const DATA: u16 = 0x1CF;
 
@@ -40,6 +41,8 @@ enum Way {
     Bga(u64, u64),
     /// The picture's number.
     Virtio(u32),
+    /// The firmware's, taken over by the driver of Intel's display engine.
+    Intel,
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +89,7 @@ fn read_reg(index: u16) -> u16 {
 fn bga(ram: &[MemRegion]) -> Option<(Device, u64, u64)> {
     let dev = pci::find(0x1234, 0x1111)?;
     let (phys, size) = dev.memory_bar_sized(0).filter(|_| dev.read(0x10) & 0b111 == 0)?;
-    let size = size.min(FB_SPAN);
+    let size = size.min(SPAN);
     let bytes = (W * H * 4) as u64;
     if size < bytes || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) || read_reg(0) < 0xB0C0 {
         return None;
@@ -145,7 +148,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
         (Some(f), a) => {
             // At most a quarter of the memory for a copy of the screen.
             let back = frames.free_count() / 4 * PAGE;
-            let Some((w, h)) = fit_in(f.w, f.h, f.stride, FB_SPAN - PAGE, back) else { return false };
+            let Some((w, h)) = fit_in(f.w, f.h, f.stride, SPAN - PAGE, back) else { return false };
             // The firmware's may be the adapter's.
             let way = a.as_ref().filter(|a| a.1 == f.phys).map_or(Way::Firmware, |a| Way::Bga(a.1, a.2));
             (f.phys, w as usize, h as usize, f.stride as usize, f.rgb, way)
@@ -156,7 +159,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     // Where it starts in its first page: Apple's firmware leaves a border.
     let into = phys % PAGE;
     let front = into + (stride * h * 4) as u64;
-    if phys == 0 || phys % 4 != 0 || front > FB_SPAN || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
+    if phys == 0 || phys % 4 != 0 || front > SPAN || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
         return false;
     }
     let pages = pages(w, h);
@@ -176,6 +179,40 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     true
 }
 
+/// The framebuffer, if it is the firmware's: where, its size, and the bytes
+/// of a line. For a driver of its adapter to take over.
+pub fn plain() -> Option<(u64, (u32, u32), u32)> {
+    let f = given()?;
+    let same = active() && matches!(fb().way, Way::Firmware) && !f.rgb && (f.w as usize, f.h as usize) == (fb().w, fb().h) && f.phys % PAGE == 0;
+    same.then_some((f.phys, (f.w, f.h), f.stride * 4))
+}
+
+/// The size of the firmware's screen.
+pub fn plain_size() -> Option<(u32, u32)> {
+    given().map(|f| (f.w, f.h))
+}
+
+/// The first `len` bytes from the framebuffer's start on are at `FB_VIRT`.
+pub fn window(frames: &mut FrameAllocator, len: u64) -> bool {
+    given().is_some_and(|f| len <= SPAN && map(frames, f.phys, len))
+}
+
+/// `intel` shows the back buffer from now on.
+pub fn taken() {
+    // SAFETY: as in `Next::show`.
+    if let Some(f) = unsafe { (*addr_of_mut!(FB)).as_mut() } {
+        f.way = Way::Intel;
+    }
+}
+
+/// The firmware's screen shows again what is written to it, at its size.
+pub fn released() {
+    // SAFETY: as in `Next::show`.
+    if let (Some(f), Some(g)) = (unsafe { (*addr_of_mut!(FB)).as_mut() }, given()) {
+        (f.way, f.front, f.stride) = (Way::Firmware, FB_VIRT as *mut u32, g.stride as usize);
+    }
+}
+
 /// These ports set what the adapter shows, which no firmware does again
 /// after a sleep.
 fn is_bga() -> bool {
@@ -186,7 +223,12 @@ fn is_bga() -> bool {
 // shortcut: on other adapters the firmware must set the mode again, and most
 // do not: real PCs need a driver of their own for each kind of adapter.
 pub fn comes_back() -> bool {
-    !active() || !matches!(fb().way, Way::Firmware)
+    !active()
+        || match fb().way {
+            Way::Firmware => false,
+            Way::Intel => intel::comes_back(),
+            _ => true,
+        }
 }
 
 /// The registers of the adapter that hold its mode; 4 turns it on.
@@ -202,6 +244,7 @@ pub fn save() {
     if active() && matches!(fb().way, Way::Virtio(_)) {
         gpu::stop();
     }
+    intel::stop();
     unsafe { SAVED = is_bga().then(|| (MODE.map(get), get(4))) };
 }
 
@@ -213,6 +256,7 @@ pub fn restore() {
         reg(4, on);
         crate::vga::on();
     }
+    intel::woken();
     if active() && matches!(fb().way, Way::Virtio(_)) {
         gpu::woken(fb().back as u64);
         crate::lx::drm::slept();
@@ -235,6 +279,8 @@ pub fn blank(on: bool) -> bool {
         crate::vga::blank(on);
     } else if let Way::Virtio(_) = fb().way {
         gpu::blank(on);
+    } else if let Way::Intel = fb().way {
+        intel::blank(on);
     } else if on {
         front().fill(Rect::new(0, 0, fb().w as i32, fb().h as i32), 0);
     }
@@ -292,6 +338,12 @@ impl Next {
                 return Err(refused);
             }
             Way::Bga(..) => {}
+            Way::Intel => {
+                if !intel::can(w, h) {
+                    give_back(&next);
+                    return Err(refused);
+                }
+            }
             Way::Virtio(_) => match gpu::screen(back, w, h) {
                 Ok(id) => next.way = Way::Virtio(id),
                 Err(why) => {
@@ -316,11 +368,14 @@ impl Next {
         let now = unsafe { &mut *addr_of_mut!(FB) };
         let took = match next.way {
             Way::Virtio(id) => gpu::show(id, next.w, next.h).is_ok(),
+            Way::Intel => intel::show(next.w, next.h),
             _ => set_bga(next.w, next.h),
         };
         if !took {
-            if let (Some(old), Way::Bga(..)) = (now, next.way) {
-                set_bga(old.w, old.h);
+            match (now, next.way) {
+                (Some(old), Way::Bga(..)) => _ = set_bga(old.w, old.h),
+                (Some(old), Way::Intel) => _ = intel::show(old.w, old.h),
+                _ => {}
             }
             return Err(refused);
         }
@@ -358,7 +413,13 @@ pub fn modes() -> Modes {
         Way::Firmware => Modes::NONE,
         Way::Bga(_, size) => Modes::new([now; 2], |w, h| (w * h * 4) as u64 <= size),
         Way::Virtio(_) => Modes::new([now, gpu::monitor().best], |_, _| true),
+        Way::Intel => Modes::new([now, intel::native()], |w, h| intel::can(w as usize, h as usize)),
     }
+}
+
+/// The screen, as far as it says something of itself.
+pub fn monitor() -> virtio_gpu::Monitor {
+    intel::monitor().unwrap_or_else(gpu::monitor)
 }
 
 /// Its driver, for the settings.
@@ -367,6 +428,7 @@ pub fn driver() -> &'static str {
         Way::Firmware => "GOP framebuffer",
         Way::Bga(..) => "Bochs display",
         Way::Virtio(_) => "virtio-gpu",
+        Way::Intel => "Intel display",
     }
 }
 
@@ -397,6 +459,8 @@ pub fn present(r: Rect) {
     let back = back();
     if let Way::Virtio(_) = fb().way {
         gpu::present(r.intersect(back.bounds()));
+    } else if let Way::Intel = fb().way {
+        intel::present(r.intersect(back.bounds()));
     } else if fb().rgb {
         front().copy_from_rgb(&back, r);
     } else {
@@ -409,6 +473,10 @@ pub fn present(r: Rect) {
 pub fn pointer(at: Option<(i32, i32)>) -> bool {
     if let Way::Virtio(_) = fb().way {
         gpu::pointer(at);
+        return true;
+    }
+    if let Way::Intel = fb().way {
+        intel::pointer(at);
         return true;
     }
     if let Some((x, y)) = at.filter(|_| !is_blank()) {

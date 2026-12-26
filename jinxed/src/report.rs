@@ -121,6 +121,8 @@ fn write(o: &mut Text) -> fmt::Result {
         None if fb::active() => writeln!(o, "{w}x{h}, an emulator's")?,
         None => writeln!(o, "text")?,
     }
+    crate::backlight::report(o)?;
+    crate::intel::report(o)?;
 
     writeln!(o, "\n== ACPI tables ==")?;
     power::firmware(|mem| {

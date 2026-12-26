@@ -1,5 +1,5 @@
 //! The control centre: the panel that opens from the button beside the bell,
-//! or with Super+A, with the volume and a tile for each thing one changes
+//! or with Super+A, with the volume, a laptop's brightness and a tile for each thing one changes
 //! often. Where the tiles are, how they look and what keys do; what they do
 //! to the machine is in jinxed's ui (`ui/control.rs`).
 //!
@@ -11,6 +11,7 @@ use core::fmt::Write;
 
 use lang::t;
 
+use crate::acpi::devices::DARKEST;
 use crate::battery::Shown;
 use crate::desktop::draw::bar::{panel, POPUP_R};
 use crate::desktop::draw::{accent, controls, liquid, Assets, BLACK, BUTTON_BG, DARK_LINE, DIM, HOVER, LINE, TEXT, TEXT_BRIGHT, WHITE};
@@ -27,15 +28,16 @@ mod tests;
 const W: i32 = 400;
 const PAD: i32 = 12;
 const GAP: i32 = 10;
-/// The volume's height, and that of the tiles, two in a row under it.
-const VOLUME_H: i32 = 66;
+/// A slider's height, and that of the tiles, two in a row under them.
+const SLIDER_H: i32 = 66;
 const TILE_H: i32 = 54;
-/// What an arrow key adds to the volume, or takes from it.
+/// What an arrow key adds to a slider, or takes from it.
 const STEP: u8 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Id {
     Volume,
+    Brightness,
     Network,
     Wifi,
     Bluetooth,
@@ -47,9 +49,9 @@ pub enum Id {
     Suspend,
 }
 
-/// The volume first: it has a row of its own.
-pub const ALL: [Id; 10] =
-    [Id::Volume, Id::Network, Id::Wifi, Id::Bluetooth, Id::Quiet, Id::Output, Id::Battery, Id::Shot, Id::Lock, Id::Suspend];
+/// The sliders first: each has a row of its own.
+pub const ALL: [Id; 11] =
+    [Id::Volume, Id::Brightness, Id::Network, Id::Wifi, Id::Bluetooth, Id::Quiet, Id::Output, Id::Battery, Id::Shot, Id::Lock, Id::Suspend];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -65,6 +67,8 @@ pub enum Network {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Now {
     pub volume: u8,
+    /// Of a laptop's panel. None if nothing sets it.
+    pub brightness: Option<u8>,
     pub network: Network,
     /// On or off, and the network it is on. None without an adapter.
     pub wifi: Option<(bool, Option<Name>)>,
@@ -83,6 +87,7 @@ pub struct Now {
 pub enum Ask {
     Nothing,
     Volume(u8),
+    Brightness(u8),
     /// This tile was pressed; the volume's turns the sound off and on.
     Press(Id),
     Close,
@@ -91,6 +96,7 @@ pub enum Ask {
 impl Now {
     fn shows(&self, id: Id) -> bool {
         match id {
+            Id::Brightness => self.brightness.is_some(),
             Id::Battery => self.battery.is_some(),
             Id::Output => self.output.is_some(),
             Id::Wifi => self.wifi.is_some(),
@@ -107,6 +113,20 @@ impl Now {
 
     fn count(&self) -> usize {
         self.tiles().count()
+    }
+
+    /// How many of the first tiles are sliders.
+    fn sliders(&self) -> usize {
+        1 + self.brightness.is_some() as usize
+    }
+
+    /// The slider of tile `i` at `percent`.
+    pub fn slide(&self, i: usize, percent: u8) -> Ask {
+        if i == 0 { Ask::Volume(percent) } else { Ask::Brightness(percent.max(DARKEST)) }
+    }
+
+    fn at_slider(&self, i: usize) -> Option<u8> {
+        [Some(self.volume), self.brightness].get(i).copied().flatten()
     }
 
     pub fn enabled(&self, id: Id) -> bool {
@@ -147,6 +167,7 @@ impl Now {
                 return write!(out, "{}%{}", b.percent, if b.charging { t!(", charging") } else { "" });
             }
             Id::Volume => return write!(out, "{}%", self.volume),
+            Id::Brightness => return write!(out, "{}%", self.brightness.unwrap_or(0)),
             Id::Shot | Id::Lock | Id::Suspend => "",
         };
         out.write_str(words)
@@ -156,6 +177,7 @@ impl Now {
 fn name(id: Id) -> &'static str {
     match id {
         Id::Volume => t!("sound"),
+        Id::Brightness => t!("brightness"),
         Id::Network => t!("network"),
         Id::Wifi => t!("wi-fi"),
         Id::Bluetooth => t!("bluetooth"),
@@ -171,37 +193,39 @@ fn name(id: Id) -> &'static str {
 /// The panel, by the button.
 pub fn area(d: &Desktop, now: &Now) -> Rect {
     let l = d.layout();
-    let rows = now.count() as i32 / 2;
-    let high = 2 * PAD + VOLUME_H + rows * (GAP + TILE_H);
+    let sliders = now.sliders();
+    let rows = (now.count() - sliders).div_ceil(2) as i32;
+    let high = 2 * PAD + SLIDER_H + (sliders as i32 - 1) * (GAP + SLIDER_H) + rows * (GAP + TILE_H);
     l.beside(Rect::new(l.control.right() - W, l.control.bottom() - high, 0, 0), W, high)
 }
 
-/// Tile `i` in the panel `r`.
-fn tile(r: Rect, i: usize) -> Rect {
-    if i == 0 {
-        return Rect::new(r.x + PAD, r.y + PAD, r.w - 2 * PAD, VOLUME_H);
+/// Tile `i` in the panel `r`, the first `sliders` of them sliders.
+fn tile(r: Rect, sliders: usize, i: usize) -> Rect {
+    let (n, i) = (sliders as i32, i as i32);
+    if i < n {
+        return Rect::new(r.x + PAD, r.y + PAD + i * (SLIDER_H + GAP), r.w - 2 * PAD, SLIDER_H);
     }
-    let (row, col, w) = ((i as i32 - 1) / 2, (i as i32 - 1) % 2, (r.w - 2 * PAD - GAP) / 2);
-    Rect::new(r.x + PAD + col * (w + GAP), r.y + PAD + VOLUME_H + GAP + row * (TILE_H + GAP), w, TILE_H)
+    let (row, col, w) = ((i - n) / 2, (i - n) % 2, (r.w - 2 * PAD - GAP) / 2);
+    Rect::new(r.x + PAD + col * (w + GAP), r.y + PAD + n * (SLIDER_H + GAP) + row * (TILE_H + GAP), w, TILE_H)
 }
 
-/// The slider's track in the volume's tile.
+/// The slider's track in its tile.
 fn track(v: Rect) -> Rect {
     Rect::new(v.x + 54, v.bottom() - 28, v.w - 54 - 20, 16)
 }
 
-/// The volume with the pointer at `x`, for as long as it is held.
-pub fn volume_at(d: &Desktop, now: &Now, x: i32) -> u8 {
-    let t = track(tile(area(d, now), 0));
+/// What slider `i` is at with the pointer at `x`, for as long as it is held.
+pub fn slider_at(d: &Desktop, now: &Now, i: usize, x: i32) -> u8 {
+    let t = track(tile(area(d, now), now.sliders(), i));
     ((x - t.x) * 100 / t.w).clamp(0, 100) as u8
 }
 
-/// The tile at `x, y`, if the pointer is on one; and whether that is on the
+/// The tile at `x, y`, if the pointer is on one; and whether that is on its
 /// slider.
 pub fn at(d: &Desktop, now: &Now, x: i32, y: i32) -> Option<(usize, bool)> {
-    let r = area(d, now);
-    let i = (0..now.count()).find(|&i| tile(r, i).contains(x, y))?;
-    Some((i, i == 0 && track(tile(r, 0)).inset(-8).contains(x, y)))
+    let (r, n) = (area(d, now), now.sliders());
+    let i = (0..now.count()).find(|&i| tile(r, n, i).contains(x, y))?;
+    Some((i, i < n && track(tile(r, n, i)).inset(-8).contains(x, y)))
 }
 
 /// A key while the panel is open: `chosen` is the tile it is for.
@@ -214,17 +238,19 @@ pub fn key(now: &Now, chosen: &mut Option<usize>, k: Key) -> Ask {
         *chosen = Some(0);
         return Ask::Nothing;
     };
+    let (sliders, slider) = (now.sliders(), now.at_slider(at));
     let to = match k {
         Key::Escape => return Ask::Close,
         Key::Enter | Key::Char(' ') => return now.tiles().nth(at).filter(|&id| now.enabled(id)).map_or(Ask::Nothing, Ask::Press),
-        Key::Left if at == 0 => return Ask::Volume(now.volume.saturating_sub(STEP)),
-        Key::Right if at == 0 => return Ask::Volume(now.volume.saturating_add(STEP).min(100)),
+        Key::Left if slider.is_some() => return now.slide(at, slider.unwrap_or(0).saturating_sub(STEP)),
+        Key::Right if slider.is_some() => return now.slide(at, slider.unwrap_or(0).saturating_add(STEP).min(100)),
         Key::Left => at - 1,
         Key::Right => at + 1,
         Key::Tab => (at + 1) % n,
-        Key::Up => at.saturating_sub(2),
-        // From the volume to the first under it.
-        Key::Down if at == 0 => 1,
+        // From the first row under the sliders to the last of them.
+        Key::Up if at < sliders + 2 => at.min(sliders).saturating_sub(1),
+        Key::Up => at - 2,
+        Key::Down if at < sliders => at + 1,
         Key::Down => at + 2,
         Key::Home => 0,
         Key::End => n - 1,
@@ -261,7 +287,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
     let glass = a.glass().is_some();
     let (under, shade) = panel(c, d, a, r, POPUP_R);
     for (i, id) in now.tiles().enumerate() {
-        let t = tile(r, i);
+        let t = tile(r, now.sliders(), i);
         let lit = chosen == Some(i);
         if glass {
             c.round(t, 14, WHITE, if lit { 58 } else { 26 });
@@ -284,10 +310,10 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
         let (bright, dim) = if glass { (mac::TEXT, liquid::greys(a).0) } else { (TEXT_BRIGHT, DIM) };
         let font = a.label();
         let (x, bright) = (spot.right() + 10, if off { dim } else { bright });
-        if id == Id::Volume {
+        if let Some(at) = now.at_slider(i) {
             c.text(x, t.y + 12, name(id), bright, &font);
             c.text(t.right() - 20 - font.width(note.as_str()), t.y + 12, note.as_str(), dim, &font);
-            slider(c, track(t), now.volume, glass);
+            slider(c, track(t), at, glass);
         } else if note.as_str().is_empty() {
             c.text(x, t.y + (t.h - CELL_H) / 2, name(id), bright, &font);
         } else {
@@ -306,11 +332,11 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
     }
 }
 
-fn slider(c: &mut Canvas, t: Rect, volume: u8, glass: bool) {
+fn slider(c: &mut Canvas, t: Rect, at: u8, glass: bool) {
     if glass {
-        return controls::slider(c, t, volume as i32, 100);
+        return controls::slider(c, t, at as i32, 100);
     }
-    let x = t.w * volume as i32 / 100;
+    let x = t.w * at as i32 / 100;
     c.fill(Rect::new(t.x, t.y + 7, t.w, 2), LINE);
     c.fill(Rect::new(t.x, t.y + 7, x, 2), accent());
     c.fill(Rect::new(t.x + x - 5, t.y, 10, t.h), TEXT);
@@ -324,6 +350,17 @@ fn icon(c: &mut Canvas, a: &Assets, id: Id, now: &Now, r: Rect, back: Color, ink
         Id::Volume | Id::Output => {
             let m = if id == Id::Volume && now.volume == 0 { &a.volume_off } else { &a.volume };
             c.mask(x - m.w as i32 / 2, y - m.h as i32 / 2, m, ink, 255);
+        }
+        // The sun: a disc and its rays.
+        Id::Brightness => {
+            part(-4, -4, 8, 8, 4, ink);
+            for (dx, dy) in [(-1, -9), (-1, 6)] {
+                part(dx, dy, 2, 3, 0, ink);
+                part(dy, dx, 3, 2, 0, ink);
+            }
+            for (dx, dy) in [(-7, -7), (5, -7), (-7, 5), (5, 5)] {
+                part(dx, dy, 2, 2, 0, ink);
+            }
         }
         // A computer over two others.
         Id::Network => {

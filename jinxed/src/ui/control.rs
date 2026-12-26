@@ -18,8 +18,8 @@ struct View {
     open: Option<Now>,
     chosen: Option<usize>,
     button: Button,
-    /// The slider is held.
-    drag: bool,
+    /// The slider that is held.
+    drag: Option<usize>,
     /// Where it was drawn, shadow too: a tile more moves its edge.
     drawn: Rect,
     look: u64,
@@ -27,7 +27,7 @@ struct View {
     shot: bool,
 }
 
-static mut VIEWED: View = View { open: None, chosen: None, button: Button::UP, drag: false, drawn: Rect::EMPTY, look: 0, shot: false };
+static mut VIEWED: View = View { open: None, chosen: None, button: Button::UP, drag: None, drawn: Rect::EMPTY, look: 0, shot: false };
 
 fn view() -> &'static mut View {
     // SAFETY: jinxed code is never interrupted by another task, and no one
@@ -45,6 +45,7 @@ fn now(ui: &Ui) -> Now {
     };
     Now {
         volume: sound::volume(),
+        brightness: crate::backlight::level(),
         network,
         wifi: crate::air::brief(),
         bluetooth: crate::bluetooth::is_on(),
@@ -83,7 +84,7 @@ fn damage(ui: &mut Ui) {
 pub(super) fn close(ui: &mut Ui) {
     if is_open() {
         let v = view();
-        (v.open, v.chosen, v.drag) = (None, None, false);
+        (v.open, v.chosen, v.drag) = (None, None, None);
         damage(ui);
         let button = ui.desktop.layout().control;
         ui.desktop.damage(button);
@@ -118,9 +119,9 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool) -> bool {
     if ours {
         ui.desktop.pointer = (x, y);
     }
-    v.drag &= left;
-    if let (true, Some(n)) = (v.drag, v.open) {
-        ask(ui, Ask::Volume(control::volume_at(&ui.desktop, &n, x)));
+    v.drag = v.drag.filter(|_| left);
+    if let (Some(i), Some(n)) = (v.drag, v.open) {
+        ask(ui, n.slide(i, control::slider_at(&ui.desktop, &n, i, x)));
         return true;
     }
     if !pressed {
@@ -132,9 +133,9 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool) -> bool {
         return ours;
     }
     match (hit, v.open) {
-        (Some((_, true)), Some(n)) => {
-            v.drag = true;
-            ask(ui, Ask::Volume(control::volume_at(&ui.desktop, &n, x)));
+        (Some((i, true)), Some(n)) => {
+            v.drag = Some(i);
+            ask(ui, n.slide(i, control::slider_at(&ui.desktop, &n, i, x)));
         }
         (Some((i, _)), Some(n)) => {
             v.chosen = Some(i);
@@ -167,6 +168,11 @@ fn ask(ui: &mut Ui, a: Ask) {
             prefs::set_volume(ui, v);
             follow(ui);
         }
+        Ask::Brightness(v) => {
+            crate::backlight::set(v);
+            prefs::backlight_changed(ui);
+            follow(ui);
+        }
         Ask::Press(id) => press(ui, id),
     }
 }
@@ -174,6 +180,8 @@ fn ask(ui: &mut Ui, a: Ask) {
 fn press(ui: &mut Ui, id: Id) {
     match id {
         Id::Volume => prefs::volume_key(ui, Key::Mute),
+        // Nothing to turn off.
+        Id::Brightness => {}
         Id::Quiet => {
             ui.desktop.bar.quiet = !ui.desktop.bar.quiet;
             act(ui, Action::TaskbarChanged);
@@ -204,6 +212,13 @@ fn press(ui: &mut Ui, id: Id) {
         }
     }
     follow(ui);
+}
+
+/// Something it shows changed, but not by it.
+pub(super) fn changed(ui: &mut Ui) {
+    if is_open() {
+        follow(ui);
+    }
 }
 
 /// What it shows is as things are now.

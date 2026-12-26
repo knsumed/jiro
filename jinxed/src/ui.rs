@@ -49,6 +49,7 @@ mod prefs;
 pub mod shot;
 mod size;
 pub use prefs::{set_hardware, Hardware};
+pub(crate) use size::driven;
 
 /// Redraws at most this often (pointer moves are drawn at once).
 const FRAME_MS: u64 = 20;
@@ -415,7 +416,7 @@ pub fn started(id: u32, path: &str) {
 
 /// When `poll` wants to run again, merged with `other`.
 pub fn next_due(other: Option<u64>) -> Option<u64> {
-    let other = crate::power::next_due(other);
+    let other = crate::backlight::next_due(crate::power::next_due(other));
     let Some(ui) = ui() else {
         return other;
     };
@@ -430,7 +431,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
     let behind = (crate::gpu::behind() || crate::lx::drm::dying()).then(|| sched::now_ms() + 10);
-    for t in [compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
+    for t in [crate::intel::next_due(), compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))
@@ -439,6 +440,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 /// Mouse, clock, jyu's cells, and drawing what changed.
 pub fn poll() {
     crate::power::poll();
+    crate::backlight::poll();
     crate::i2cbus::poll();
     let Some(ui) = ui() else {
         while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
@@ -1474,13 +1476,17 @@ pub fn secret() -> bool {
 }
 
 /// The keys that no program gets, whichever window has the focus: the
-/// volume's and those of players (even when the screen is locked), all of
+/// volume's, the brightness' and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the
 /// control centre's, and the pages of jyu's past. True if `k` was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
     let mut ui = ui();
+    if matches!(k, Key::Brighter | Key::Darker) {
+        crate::backlight::key(k == Key::Brighter, false);
+        return true;
+    }
     if matches!(k, Key::VolumeUp | Key::VolumeDown | Key::Mute) {
         if let Some(ui) = ui {
             prefs::volume_key(ui, k);
@@ -1729,6 +1735,14 @@ pub fn power_changed(bar: bool) {
     if bar {
         let r = ui.desktop.layout().bar;
         ui.desktop.damage(r);
+    }
+}
+
+/// The panel is brighter or darker, or can be made so now.
+pub fn backlight_changed() {
+    if let Some(ui) = ui() {
+        prefs::backlight_changed(ui);
+        control::changed(ui);
     }
 }
 
