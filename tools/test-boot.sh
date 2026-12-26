@@ -4809,7 +4809,7 @@ store_server=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store $(mouse \
   40,780 click 450,430 click pause6 shot:store-list 300,285 click pause1 880,225 click pause15 shot:store-in \
-  40,780 click pause1 shot:store-menu 450,558 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
+  40,780 click pause1 shot:store-menu 450,590 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
   880,400 click 880,225 click 880,225 click pause4 340,782 click pause1 453,167 click pause1 \
   150,782 click pause4 m y ret pause5 150,782 click p l a ctrl-o ret pause5 112,782 click) \
   $(keys "cat /arcane/system/taskbar.txt" "run flat install org.jiro.Greedy") pause8
@@ -4830,11 +4830,11 @@ for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "w
 for line in "org.jiro.Greedy: sa nouvelle version veut aussi lire, modifier et supprimer tous vos fichiers : installez-la à nouveau pour accepter" \
   "app/org.jiro.Hello/x86_64/stable : à jour" "window: shown"; do serial_has store-next "$line"; done
 # The picture: in the list, in the menu, on the taskbar; its window.
-for at in "store-list 237 288" "store-menu 425 558" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
+for at in "store-list 237 288" "store-menu 425 590" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0
 done
-for at in "store-end 425 558" "store-end 340 782"; do
+for at in "store-end 425 590" "store-end 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0 not
 done
