@@ -102,6 +102,17 @@ fn a_tap_and_a_finger_drag() {
 }
 
 #[test]
+fn three_fingers_up_once() {
+    let mut h = Hand::new();
+    let fingers = [(1, 3000, 6000), (2, 5000, 6000), (3, 7000, 6000)];
+    let v = h.drag(&fingers, (5, -50), 60, 0);
+    assert_eq!((v.iter().filter(|p| p.up).count(), way(&v), v.iter().any(|p| p.dz != 0)), (1, (0, 0), false));
+    assert_eq!(h.put(&[], 0), [], "no tap");
+    let v = h.drag(&fingers, (50, 5), 60, 0);
+    assert!(!v.iter().any(|p| p.up), "sideways");
+}
+
+#[test]
 fn two_fingers_scroll_one_way() {
     let mut h = Hand::new();
     let v = h.drag(&[(1, 3000, 5000), (2, 5000, 5000)], (5, -50), 40, 0);

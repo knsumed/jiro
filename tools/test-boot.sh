@@ -607,6 +607,91 @@ if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrot
 else echo "PASS [files-app] files cannot write in /arcane/system"; fi
 if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
+# desk: files dragged from files, in both looks: to a folder, to edit's window,
+# to a program that hears nothing of it before the drop, to the dock; Escape
+# leaves everything as it is.
+for look in "" classic; do
+  n=desk${look:+-$look}
+  # The rows of downloads, notes.txt and welcome.txt, and edit in the dock.
+  if [ -z "$look" ]; then down=217 notes=321 welcome=347 edit=640,757; else down=267 notes=371 welcome=397 edit=226,782; fi
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go rhello") pause3 alt-tab pause1 \
+    $(keys "go files") pause4 "shot:$n-files" \
+    $(mouse 600,$welcome down 620,300 600,$down pause1 "shot:$n-over" esc pause1 "shot:$n-escaped" up \
+      600,$notes down 620,300 600,$down up pause1 600,$notes down 400,330 210,300 pause1 "shot:$n-out" up pause1 \
+      600,$notes down 620,500 $edit pause1 "shot:$n-dock" up pause4 "shot:$n-edit" 700,66 click) $(keys "ls downloads")
+  same_box "$n-over" "$n-files" 600 $((down + 10)) 60 60 not
+  same_box "$n-escaped" "$n-files" 620 $((down + 20)) 60 60
+  serial_has "$n" "notes.txt"
+  serial_has "$n" 'Some("/arcane/home/welcome.txt") None'
+  serial_lacks "$n" "over.*Some"
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
+# desktops: files goes to the second desktop with the user, who comes back to
+# the first; all windows at once, where a window of the other one is chosen;
+# nothing of it on the locked screen.
+for look in "" classic; do
+  n=desktops${look:+-$look}
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go calc") pause3 alt-tab pause1 "shot:$n-one" \
+    $(keys "go files") pause4 meta_l-shift-2 pause1 "shot:$n-two" meta_l-1 pause1 $(keys "echo back") "shot:$n-back" \
+    meta_l-tab pause2 "shot:$n-all" $(keys "echo lost") pause1 \
+    meta_l-3 pause1 "shot:$n-empty" meta_l-tab pause2 $(mouse 660,410 60,410 click pause1 "shot:$n-out") meta_l-1 pause1 $(keys "echo last")
+  serial_has "$n" "jsh> echo last"
+  serial_lacks "$n" "echo lost"
+  same_box "$n-one" "$n-two" 320 100 600 300 not
+  same_box "$n-empty" "$n-out" 0 450 1000 350
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
+# snap: files in the left half by keys, then dragged by its title to the
+# upper right corner (a preview shows) and off it again.
+for look in "" classic; do
+  n=snap${look:+-$look}
+  if [ -z "$look" ]; then title=90; else title=135; fi
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go files") pause4 "shot:$n-before" \
+    $(mouse 500,$title down 700,300 1279,20 pause1 "shot:$n-preview" up pause2 "shot:$n-quarter") \
+    meta_l-left pause2 "shot:$n-left" meta_l-down pause2 meta_l-down pause2 "shot:$n-low" meta_l-down pause2 "shot:$n-back"
+  same_box "$n-before" "$n-preview" 700 200 300 100 not
+  same_box "$n-preview" "$n-quarter" 700 200 300 100 not
+  same_box "$n-quarter" "$n-low" 100 450 300 200 not
+  same_box "$n-before" "$n-back" 260 430 340 260
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
+# find: Super+Space opens the search: a file in edit, a page of the settings,
+# a sum copied for jsh, a program; again, it goes.
+for look in "" classic; do
+  n=find${look:+-$look}
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" pause4 "shot:$n-none" meta_l-spc pause3 "shot:$n-empty" meta_l-spc pause1 "shot:$n-gone" \
+    meta_l-spc pause3 n o t pause1 "shot:$n-names" ret pause4 "shot:$n-edit" \
+    meta_l-spc pause3 d i s p l a y ret pause3 "shot:$n-page" \
+    meta_l-spc pause3 2 shift-8 2 1 pause1 "shot:$n-sum" ret pause1 meta_l-spc pause3 j y u ret pause2 e c h o spc ctrl-shift-v ret pause1 \
+    meta_l-spc pause3 c a l c ret pause4 "shot:$n-calc"
+  same_box "$n-none" "$n-empty" 320 200 600 200 not
+  same_box "$n-none" "$n-gone" 0 100 1000 600
+  same_box "$n-names" "$n-edit" 320 200 600 200 not
+  serial_has "$n" "settings: open"
+  serial_has "$n" "jsh> echo 42"
+  same_box "$n-sum" "$n-calc" 320 200 600 200 not
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # edit-view: the text editor from the taskbar: lines typed, one chosen with
 # Shift, cut and pasted twice, one undone, saved under a name; what is not
 # saved comes back after a restart. Then a picture opened from files, the
@@ -1404,7 +1489,8 @@ if grep -q "jinxed panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound
 # file (WAV at 44100 Hz, MP3, Ogg, FLAC), is held and stopped by the media
 # keys from behind another window, and shows a cover; the monitor finds a
 # program by its name and ends it after a question; the calculator's result
-# goes through the clipboard.
+# goes through the clipboard. What music was told to repeat is still there
+# after a restart.
 rm -rf build/music-root && cp -r build/root build/music-root
 mkdir -p build/music-root/arcane/home/music/more
 python3 -c '
@@ -1437,8 +1523,9 @@ for look in "" classic; do
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
     $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
-    alt-tab pause1 $(keys "tasks" "echo only these") pause1
+    alt-tab pause1 $(keys "tasks" "echo only these" "cat .music/settings.txt") pause1
   same_box "$n-all" "$n-ask" 220 525 300 70 not
+  serial_has "$n" "repeat one"
   if grep -q "only these" "build/$n.serial" && ! grep -q "ready *spin\|running *spin" "build/$n.serial"; then echo "PASS [$n] spin ended"
   else echo "FAIL [$n] spin still runs"; ok=0; fi
   if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
@@ -1963,8 +2050,8 @@ if grep -q "jinxed panic" build/login-size.serial 2>/dev/null; then echo "FAIL [
 if [ ! -f build/login-disk.img ]; then echo "FAIL [lock] run the login part too"; ok=0; else
 new="n e w minus o n e"
 # shellcheck disable=SC2046,SC2086
-BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/arcane.img lock $(keys "arcane-test") pause4 \
-  meta_l-l pause1 shot:lock-box $(keys "help") pause6 $(keys "arcane-test") pause4 shot:lock-open $(keys "where") \
+BOOT_TIMEOUT=170 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/arcane.img lock $(keys "arcane-test") pause4 \
+  meta_l-l pause1 shot:lock-box meta_l-tab pause1 meta_l-spc pause2 meta_l-2 pause1 meta_l-left pause1 shot:lock-keys $(keys "help") pause6 $(keys "arcane-test") pause4 shot:lock-open $(keys "where") \
   $(mouse 302,782 click pause1 240,377 click pause1 640,400) $(keys "guess") pause6 shot:lock-wrong $(keys "arcane-test") pause4 \
   $new ret $new ret pause4 shot:lock-changed $(mouse 240,377 40,780 click 32,738 click pause1 shot:lock-menu) \
   $(keys "arcane-test") pause6 $new ret pause4 meta_l-l pause1
@@ -1982,6 +2069,7 @@ serial_has lock "jsh> where"
 if grep -q "jsh> help\|arcane-test\|new-one\|guess" build/lock.serial; then echo "FAIL [lock] a password reached jsh"; ok=0
 else echo "PASS [lock] nothing typed there reaches jsh"; fi
 pixel lock-box 830 230 261c38
+same_box lock-box lock-keys 0 0 1280 700
 pixel lock-open 640 790 161020
 pixel lock-menu 830 230 261c38
 # shellcheck disable=SC2046,SC2086

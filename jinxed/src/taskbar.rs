@@ -50,6 +50,8 @@ pub const SHOW_DESKTOP: i32 = 10;
 pub const BELL: i32 = 34;
 /// The control centre's button beside it.
 pub const CONTROL: i32 = 34;
+/// The desktops' sign beside that.
+pub const DESKS: i32 = 28;
 /// What is left of a hidden taskbar: a line on the screen's edge.
 pub const HIDDEN: i32 = 2;
 pub const EDIT_W: i32 = 600;
@@ -120,7 +122,7 @@ pub fn app_name(item: Item) -> Option<&'static str> {
 
 /// An app's name in the file: the menu's, but tabi is "browser", as it
 /// was before tabi came (files already written keep working).
-fn file_name(item: Item) -> &'static str {
+pub fn file_name(item: Item) -> &'static str {
     match item {
         Item::Browser => "browser",
         Item::Listed(l) => launchers::id(l).unwrap_or(""),
@@ -128,7 +130,7 @@ fn file_name(item: Item) -> &'static str {
     }
 }
 
-fn app_named(name: &str) -> Option<Item> {
+pub fn app_named(name: &str) -> Option<Item> {
     let own = APPS.iter().map(|a| a.0).chain(MORE.map(|m| m.0));
     own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| launchers::find(name).map(Item::Listed))
 }
@@ -341,6 +343,8 @@ pub struct Layout {
     pub control: Rect,
     /// There as long as a program sees through the camera.
     pub camera: Option<Rect>,
+    /// The sign of which desktop is shown.
+    pub desks: Rect,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
     /// the dock then). Empty in the classic look.
     pub top: Rect,
@@ -412,6 +416,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
     let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
     let camera = take(camera_on(), CONTROL);
+    let desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
     let work = match c.edge {
@@ -434,6 +439,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         bell,
         control,
         camera,
+        desks,
         top: Rect::new(0, 0, w, TOP_H),
         work,
         first,
@@ -468,6 +474,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         bell: Rect::EMPTY,
         control: Rect::EMPTY,
         camera: None,
+        desks: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
@@ -493,6 +500,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.camera = take(camera_on(), CONTROL);
+        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
         if c.centred {
@@ -514,6 +522,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.camera = take(camera_on(), CONTROL);
+        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;
         if c.centred {

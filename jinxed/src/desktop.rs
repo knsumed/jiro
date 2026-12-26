@@ -83,6 +83,8 @@ pub fn fit_in(w: u32, h: u32, stride: u32, front: u64, back: u64) -> Option<(i32
 /// The taskbar's height when nothing else is chosen.
 pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
 pub const MAX_WINDOWS: usize = 8;
+/// How many desktops the windows are on.
+pub const DESKS: u8 = 4;
 pub const TITLE_MAX: usize = 24;
 /// Title bar height, inside the 1-pixel border, and its bottom line.
 pub const TITLE_H: i32 = 24;
@@ -217,6 +219,8 @@ pub enum Kind {
     /// in no menu, but have icons.
     View,
     Choose,
+    /// What Super+Space opens: not on the taskbar.
+    Find,
     /// Of a program started from this launcher (`launchers`).
     Listed(u8),
 }
@@ -253,16 +257,27 @@ pub struct Window {
     /// Border included.
     pub frame: Rect,
     pub minimized: bool,
+    /// Which desktop it is on (from 0), and whether that is not the one shown.
+    pub desk: u8,
+    away: bool,
     /// All of it is glass: its owner draws only what is on the glass.
     pub clear: bool,
     /// Its owner can draw it at another size: it may fill the screen.
     pub sizable: bool,
-    /// It fills the screen: its frame before.
+    /// It fills the screen or a part of it: its frame before, and which part.
     before: Option<Rect>,
-    /// The frame its owner was asked to fill, and whether that is all the
-    /// screen's.
-    asked: Option<(Rect, bool)>,
+    part: Part,
+    /// The frame its owner was asked to fill, and the part of the screen
+    /// that is, if it is one.
+    asked: Option<(Rect, Option<Part>)>,
 }
+
+/// A part of the screen for a window: -1, the left (or upper) half; 0, all;
+/// 1, the right (or lower) half.
+pub type Part = (i8, i8);
+
+/// A window dragged to within this of an edge takes a part of the screen.
+const SNAP: i32 = 8;
 
 /// Two clicks on a title bar within this many ms fill the screen.
 const DOUBLE_MS: u64 = 500;
@@ -273,6 +288,11 @@ fn inside(frame: Rect) -> (i32, i32) {
 }
 
 impl Window {
+    /// Is it on the screen (perhaps under others)?
+    pub fn shows(&self) -> bool {
+        !self.minimized && !self.away
+    }
+
     /// Where the owner draws.
     pub fn content(&self) -> Rect {
         let f = self.frame;
@@ -499,7 +519,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
     match kind {
         Kind::Jyu => Some(Item::Jyu),
         Kind::Paint => Some(Item::Paint),
-        Kind::App | Kind::View | Kind::Choose => None,
+        Kind::App | Kind::View | Kind::Choose | Kind::Find => None,
         Kind::Settings => Some(Item::Settings),
         Kind::Browser => Some(Item::Browser),
         Kind::Files => Some(Item::Files),
@@ -603,6 +623,11 @@ pub enum Action {
     Release { id: u32, x: i32, y: i32 },
     /// The pointer moved over `id`'s content with no button down.
     Move { id: u32, x: i32, y: i32 },
+    /// What is dragged is over this place of the window's content (`None`:
+    /// over no window that was there when the drag began).
+    Over(Option<(u32, i32, i32)>),
+    /// It was let go of there, or over this launcher.
+    Drop(Option<(u32, i32, i32)>, Option<Item>),
     /// The wheel turned over `id`'s content: clicks, positive down.
     Wheel { id: u32, dz: i32 },
     /// The close button: the owner decides (`remove` takes the window away).
@@ -618,6 +643,8 @@ pub enum Action {
     ShutDown,
     /// The taskbar's settings changed: save them.
     TaskbarChanged,
+    /// The bar's sign of the desktops: all windows are shown.
+    Overview,
     /// "more settings…": the settings window, at a section.
     Settings(crate::settings::Section),
 }
@@ -627,6 +654,10 @@ struct Drag {
     id: u32,
     dx: i32,
     dy: i32,
+    /// Where the window was.
+    from: Rect,
+    /// The part of the screen it would take now.
+    part: Option<Part>,
 }
 
 pub struct Desktop {
@@ -640,6 +671,11 @@ pub struct Desktop {
     drag: Option<Drag>,
     /// The window whose content the left button went down in.
     held: Option<u32>,
+    /// Something is dragged from a window (`carry`): windows from this id on
+    /// came after it began, and get nothing of it.
+    carried: Option<u32>,
+    /// The desktop shown, from 0.
+    pub desk: u8,
     /// The last click on a title bar: which one, and when.
     title_click: (u32, u64),
     left: bool,
@@ -686,6 +722,8 @@ impl Desktop {
             hover: None,
             drag: None,
             held: None,
+            carried: None,
+            desk: 0,
             title_click: (0, 0),
             left: false,
             right: false,
@@ -711,7 +749,7 @@ impl Desktop {
         let focused = self.focused();
         if focused != self.lit {
             for id in [core::mem::replace(&mut self.lit, focused), focused].into_iter().flatten() {
-                if let Some(area) = self.get(id).filter(|w| !w.minimized).map(|w| w.area()) {
+                if let Some(area) = self.get(id).filter(|w| w.shows()).map(|w| w.area()) {
                     self.damage(area);
                 }
             }
@@ -730,7 +768,7 @@ impl Desktop {
     fn spread(&mut self, from: usize, mut r: Rect) {
         for &slot in &self.order[..self.count][from.min(self.count)..] {
             let Some(w) = &self.windows[slot] else { continue };
-            if !w.minimized && !w.pane().intersect(r).is_empty() {
+            if w.shows() && !w.pane().intersect(r).is_empty() {
                 r = r.union(w.pane());
                 self.stale |= 1 << slot;
             }
@@ -740,7 +778,7 @@ impl Desktop {
     /// Glass: may what was kept of window `id`'s pane at `frame` still be
     /// used? To ask of each after `take_damage`, before `fresh`.
     pub fn holds(&self, id: u32, frame: Rect) -> bool {
-        self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && !w.minimized))
+        self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && w.shows()))
     }
 
     /// Glass: whoever keeps panes knows which are no longer right.
@@ -773,7 +811,7 @@ impl Desktop {
             panes[5] = self.edit_box().0;
         }
         for (p, w) in panes[6..].iter_mut().zip(self.windows()) {
-            if !w.minimized && !kept(w) {
+            if w.shows() && !kept(w) {
                 *p = w.pane();
             }
         }
@@ -822,6 +860,12 @@ impl Desktop {
 
     pub fn damage(&mut self, r: Rect) {
         self.damage = self.damage.union(r.intersect(Rect::new(0, 0, w(), h())));
+    }
+
+    /// All is drawn again, the panes that were kept too.
+    pub fn redraw(&mut self) {
+        self.stale = !0;
+        self.damage(Rect::new(0, 0, w(), h()));
     }
 
     /// The whole taskbar, shown or not.
@@ -878,7 +922,7 @@ impl Desktop {
         for &item in self.bar.pinned() {
             s.push(Slot::App(item));
         }
-        for w in self.windows.iter().flatten() {
+        for w in self.windows.iter().flatten().filter(|w| w.kind != Kind::Find) {
             s.push(match item_of(w.kind) {
                 Some(item) => Slot::App(item),
                 None => Slot::Window(w.id),
@@ -898,7 +942,7 @@ impl Desktop {
     /// A window covers where the taskbar goes.
     fn covered(&self) -> bool {
         let b = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar;
-        self.windows().any(|w| !w.minimized && !w.frame.intersect(b).is_empty())
+        self.windows().any(|w| w.shows() && !w.frame.intersect(b).is_empty())
     }
 
     /// The taskbar shows (rather than a line on the edge).
@@ -949,8 +993,8 @@ impl Desktop {
         let k = self.count as i32;
         let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
         let (x, y) = match (owner, kind) {
-            // The settings in the middle of the work area.
-            (_, Kind::Settings) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
+            // The settings and the search in the middle of the work area.
+            (_, Kind::Settings | Kind::Find) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
             (Owner::Jyu, _) => (300, 57),
             // Cascaded, but a big window moves up and left to fit.
             (Owner::Task(_), _) => ((160 + 32 * k).min(work.w - fw).max(0), (90 + 32 * k).min(work.h - fh).max(0)),
@@ -958,7 +1002,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, asked: None });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, part: (0, 0), asked: None });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -1012,14 +1056,94 @@ impl Desktop {
     }
 
     fn toggle_full(&mut self, id: u32) -> Action {
-        let work = self.work();
+        match self.get(id).and_then(|w| w.before) {
+            Some(before) => self.ask(id, before, None),
+            None => self.ask(id, self.work(), Some((0, 0))),
+        }
+    }
+
+    /// `id`'s owner is to draw it for the frame `to`.
+    fn ask(&mut self, id: u32, to: Rect, part: Option<Part>) -> Action {
         let Some(slot) = self.slot(id) else { return Action::None };
-        let win = self.windows[slot].as_mut().unwrap();
-        let full = win.before.is_none();
-        let to = win.before.unwrap_or(work);
-        win.asked = Some((to, full));
+        self.windows[slot].as_mut().unwrap().asked = Some((to, part));
         let (w, h) = inside(to);
-        Action::Size { id, w, h, full }
+        if inside(self.windows[slot].unwrap().frame) == (w, h) {
+            // Only the place is another: nothing for its owner to draw.
+            self.resize(id, w, h);
+            return Action::None;
+        }
+        Action::Size { id, w, h, full: part.is_some() }
+    }
+
+    /// Where part `p` of the screen is.
+    fn part(&self, p: Part) -> Rect {
+        let half = |at: i32, len: i32, p: i8| match p {
+            0 => (at, len),
+            -1 => (at, len / 2),
+            _ => (at + len / 2, len - len / 2),
+        };
+        let r = self.work();
+        let ((x, w), (y, h)) = (half(r.x, r.w, p.0), half(r.y, r.h, p.1));
+        Rect::new(x, y, w, h)
+    }
+
+    /// Super and an arrow (`dx, dy`): the window with the keys goes to that
+    /// half of the screen, or from a half to that quarter; up again fills
+    /// the screen, down at the bottom or from there puts it back.
+    pub fn snap(&mut self, dx: i8, dy: i8) -> Action {
+        let Some(w) = self.focused().and_then(|id| self.get(id)).filter(|w| w.sizable).copied() else { return Action::None };
+        // Two keys may come before the owner has followed the first.
+        let now = w.asked.map_or(w.before.map(|_| w.part), |a| a.1);
+        let to = match (now, dx, dy) {
+            (None | Some((0, _)), 0, 1) => None,
+            (None | Some((0, _)), 0, _) => Some((0, 0)),
+            (Some((_, v)), 1 | -1, _) => Some((dx, v)),
+            (None, ..) => Some((dx, 0)),
+            (Some((h, v)), _, _) => match v + dy {
+                2 => None,
+                -2 => Some((0, 0)),
+                v => Some((h, v)),
+            },
+        };
+        match (to, w.before) {
+            (Some(p), _) => self.ask(w.id, self.part(p), Some(p)),
+            (None, Some(before)) => self.ask(w.id, before, None),
+            (None, None) => Action::None,
+        }
+    }
+
+    /// The part of the screen that a window dragged to `x, y` takes.
+    fn edge(x: i32, y: i32) -> Option<Part> {
+        let side = |at: i32, len: i32, room: i32| (at >= len - room) as i8 - (at < room) as i8;
+        match side(x, w(), SNAP) {
+            0 => (y < SNAP).then_some((0, 0)),
+            h => Some((h, side(y, self::h(), self::h() / 4))),
+        }
+    }
+
+    /// Where the window that is dragged goes if it is let go of now.
+    pub fn preview(&self) -> Option<Rect> {
+        self.drag.and_then(|d| d.part).map(|p| self.part(p))
+    }
+
+    /// The window dragged as `d` is let go of.
+    fn dropped(&mut self, d: Drag) -> Action {
+        let Some(w) = self.get(d.id).copied() else { return Action::None };
+        if let Some(p) = d.part {
+            self.damage_over(self.part(p));
+            // It comes back to where it was dragged from, not to the edge.
+            let slot = self.slot(d.id).unwrap();
+            self.windows[slot].as_mut().unwrap().before.get_or_insert(d.from);
+            return self.ask(d.id, self.part(p), Some(p));
+        }
+        match w.before {
+            // Taken off its place: its own size again, under the pointer.
+            Some(b) if (w.frame.x, w.frame.y) != (self.part(w.part).x, self.part(w.part).y) => {
+                let x = w.frame.x + d.dx - b.w * d.dx / w.frame.w;
+                self.ask(d.id, Rect::new(x, w.frame.y, b.w, b.h), None)
+            }
+            _ => Action::None,
+        }
     }
 
     /// The wheel turned `dz` clicks (positive down) with the pointer where
@@ -1047,15 +1171,16 @@ impl Desktop {
 
     /// The window on top at `x, y`, if that point is in its content.
     fn content_at(&self, x: i32, y: i32) -> Option<&Window> {
-        self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().filter(|w| w.content().contains(x, y))
+        self.windows().filter(|w| w.shows() && w.frame.contains(x, y)).last().filter(|w| w.content().contains(x, y))
     }
 
     /// Like `add`, but the new window goes just below the top one, so it
     /// does not take the keys (a program the user did not just start).
     pub fn add_behind(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
+        let top = self.focused();
         let id = self.add(owner, kind, title, w, h)?;
-        if self.count > 1 {
-            self.order.swap(self.count - 1, self.count - 2);
+        if let Some(at) = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| Some(w.id) == top)) {
+            self.order[at..self.count].rotate_right(1);
         }
         Some(id)
     }
@@ -1096,12 +1221,49 @@ impl Desktop {
 
     /// The window that gets the keys: the top one that is not minimized.
     pub fn focused(&self) -> Option<u32> {
-        self.windows().filter(|w| !w.minimized).last().map(|w| w.id)
+        self.windows().filter(|w| w.shows()).last().map(|w| w.id)
     }
 
-    /// Shows `id` on top of the others.
+    /// Shows desktop `n` instead. A window that is dragged comes too.
+    pub fn show_desk(&mut self, n: u8) {
+        if n == self.desk || n >= DESKS {
+            return;
+        }
+        self.set_menu(false);
+        self.set_popup(None);
+        self.desk = n;
+        let dragged = self.drag.map(|d| d.id);
+        for w in self.windows.iter_mut().flatten() {
+            if Some(w.id) == dragged {
+                w.desk = n;
+            }
+            w.away = w.desk != n;
+        }
+        self.damage(Rect::new(0, 0, w(), h()));
+    }
+
+    /// The window with the keys goes to desktop `n`, and the user with it.
+    pub fn send_to_desk(&mut self, n: u8) {
+        if n >= DESKS {
+            return;
+        }
+        if let Some(id) = self.focused() {
+            let slot = self.slot(id).unwrap();
+            self.windows[slot].as_mut().unwrap().desk = n;
+            self.raise(id);
+        }
+        self.show_desk(n);
+    }
+
+    /// The bar's sign: which desktops have windows.
+    pub fn desks(&self) -> [bool; DESKS as usize] {
+        core::array::from_fn(|n| self.windows().any(|w| w.desk as usize == n))
+    }
+
+    /// Shows `id` on top of the others, on its desktop.
     pub fn raise(&mut self, id: u32) {
         let Some(slot) = self.slot(id) else { return };
+        self.show_desk(self.windows[slot].unwrap().desk);
         let at = self.order[..self.count].iter().position(|&s| s == slot).unwrap();
         let was_top = at + 1 == self.count;
         let w = self.windows[slot].as_mut().unwrap();
@@ -1117,12 +1279,13 @@ impl Desktop {
 
     /// Alt+Tab, `n` being the Tabs since Alt went down: the window before
     /// this one, then the one before that, and so on; the minimized last.
+    /// Those of other desktops stay there.
     pub fn next_window(&mut self, n: usize) {
         let mut ids = [0; MAX_WINDOWS];
         let mut len = 0;
         for minimized in [false, true] {
             for w in self.order[..self.count].iter().rev().map(|&s| self.windows[s].as_ref().unwrap()) {
-                if w.minimized == minimized {
+                if w.minimized == minimized && !w.away {
                     ids[len] = w.id;
                     len += 1;
                 }
@@ -1145,7 +1308,7 @@ impl Desktop {
     }
 
     fn minimize_all(&mut self) {
-        let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].map(|w| w.id));
+        let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].filter(|w| w.shows()).map(|w| w.id));
         for id in ids.into_iter().flatten() {
             self.minimize(id);
         }
@@ -1154,7 +1317,7 @@ impl Desktop {
     /// Something in `id`'s content changed.
     pub fn content_changed(&mut self, id: u32, r: Rect) {
         if let Some(w) = self.get(id) {
-            if !w.minimized {
+            if w.shows() {
                 let c = w.content();
                 let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
                 if glass() {
@@ -1194,11 +1357,39 @@ impl Desktop {
             let new = self.windows[slot].as_mut().unwrap();
             new.frame = frame;
             new.asked = None;
-            // One that fills the screen, and does so of another size.
-            new.before = asked.filter(|a| a.1).map(|_| old.before.unwrap_or(old.frame));
+            // One that fills the screen or a part, and does so of another size.
+            let part = asked.and_then(|a| a.1);
+            new.before = part.map(|_| old.before.unwrap_or(old.frame));
+            new.part = part.unwrap_or_default();
             self.damage(self.windows[slot].unwrap().area());
         }
         Some((w, h))
+    }
+
+    /// A program wants what the button went down on in its window `id` to be
+    /// dragged. Only while the button is down there.
+    pub fn carry(&mut self, id: u32) -> bool {
+        if self.held != Some(id) || !self.left {
+            return false;
+        }
+        self.held = None;
+        self.carried = Some(self.next_id);
+        true
+    }
+
+    /// Is something dragged from a window?
+    pub fn carries(&self) -> bool {
+        self.carried.is_some()
+    }
+
+    /// The drag ends, with nothing given to anyone.
+    pub fn uncarry(&mut self) {
+        self.carried = None;
+    }
+
+    /// `r` changed over all that is on the desktop: no pane under it did.
+    pub fn damage_over(&mut self, r: Rect) {
+        self.cells = self.cells.union(r.intersect(Rect::new(0, 0, w(), h())));
     }
 
     /// The screen has another size (`set_size`): what is open closes,
@@ -1207,21 +1398,22 @@ impl Desktop {
     pub fn screen_changed(&mut self) -> [Option<Action>; MAX_WINDOWS] {
         self.set_editing(false);
         (self.menu_open, self.popup, self.hover, self.hover_launcher) = (false, None, None, None);
-        (self.drag, self.moving, self.sliding) = (None, None, false);
+        (self.drag, self.carried, self.moving, self.sliding) = (None, None, None, false);
         self.pointer = (self.pointer.0.clamp(0, w() - 1), self.pointer.1.clamp(0, h() - 1));
         let work = self.work();
         let inner = |f: Rect| {
             let to = |at: i32, len: i32, from: i32, room: i32| at.min(from + room - len).max(from);
             Rect::new(to(f.x, f.w, work.x, work.w), to(f.y, f.h, work.y, work.h), f.w, f.h)
         };
+        let parts: [Rect; MAX_WINDOWS] = core::array::from_fn(|slot| self.windows[slot].map_or(work, |w| self.part(w.part)));
         let asks = core::array::from_fn(|slot| {
             let win = self.windows[slot].as_mut()?;
             win.frame = inner(win.frame);
             let full = win.before.is_some();
             win.before = win.before.map(inner);
             let smaller = Rect::new(win.frame.x, win.frame.y, win.frame.w.min(work.w), win.frame.h.min(work.h));
-            let to = if full { work } else { smaller };
-            win.asked = (win.sizable && to != win.frame).then_some((to, full));
+            let to = if full { parts[slot] } else { smaller };
+            win.asked = (win.sizable && to != win.frame).then_some((to, full.then_some(win.part)));
             win.asked?;
             let (w, h) = inside(to);
             Some(Action::Size { id: win.id, w, h, full })
@@ -1349,13 +1541,34 @@ impl Desktop {
         let right_pressed = right && !self.right;
         self.left = left;
         self.right = right;
+        if let Some(newer) = self.carried {
+            let at = self.under().filter(|u| u.0 < newer);
+            if left {
+                return Action::Over(at);
+            }
+            self.carried = None;
+            let slot = self.launcher_at(&self.layout(), x, y).map(|i| self.slots().as_slice()[i]);
+            return Action::Drop(at, slot.and_then(|s| if let Slot::App(item) = s { Some(item) } else { None }));
+        }
         if let Some(d) = self.drag {
             if !left {
                 self.drag = None;
-                return Action::None;
+                return self.dropped(d);
             }
             let slot = self.slot(d.id).unwrap();
             let old = self.windows[slot].unwrap().frame;
+            // One that fills its place takes more than a click to move.
+            let far = (x - d.dx - old.x).abs().max((y - d.dy - old.y).abs());
+            if far == 0 || self.windows[slot].is_some_and(|w| w.before.is_some() && self.part(w.part) == old) && far < SNAP {
+                return Action::None;
+            }
+            let part = Self::edge(x, y).filter(|_| self.windows[slot].unwrap().sizable);
+            if part != d.part {
+                for p in [d.part, part].into_iter().flatten() {
+                    self.damage_over(self.part(p));
+                }
+                self.drag = Some(Drag { part, ..d });
+            }
             let new = self.clamped(Rect::new(x - d.dx, y - d.dy, old.w, old.h));
             if new != old {
                 let w = self.windows[slot].as_mut().unwrap();
@@ -1389,7 +1602,7 @@ impl Desktop {
             }
         }
         if !pressed {
-            if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| !w.minimized) {
+            if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| w.shows()) {
                 let c = w.content();
                 if c.contains(x, y) {
                     return Action::DragTo { id: w.id, x: x - c.x, y: y - c.y };
@@ -1437,7 +1650,7 @@ impl Desktop {
         if l.takes(x, y) {
             return self.press_taskbar(&l, x, y);
         }
-        let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
+        let hit = self.windows().filter(|w| w.shows() && w.frame.contains(x, y)).last().copied();
         if let Some(w) = hit {
             self.raise(w.id);
             let [min, max, close] = w.buttons();
@@ -1455,7 +1668,7 @@ impl Desktop {
                     self.title_click = (0, 0);
                     return self.toggle_full(w.id);
                 }
-                self.drag = Some(Drag { id: w.id, dx: x - w.frame.x, dy: y - w.frame.y });
+                self.drag = Some(Drag { id: w.id, dx: x - w.frame.x, dy: y - w.frame.y, from: w.frame, part: None });
                 return Action::None;
             }
             let c = w.content();
@@ -1473,6 +1686,9 @@ impl Desktop {
             self.set_menu(true);
             return Action::None;
         }
+        if l.desks.contains(x, y) {
+            return Action::Overview;
+        }
         if l.show_desktop.is_some_and(|r| r.contains(x, y)) {
             self.minimize_all();
             return Action::None;
@@ -1486,7 +1702,8 @@ impl Desktop {
     /// A launcher's left click: open the app, or show or hide its window.
     fn launch(&mut self, s: Slot) -> Action {
         let focused = self.focused();
-        let top = self.slot_windows(s).last().map(|w| w.id);
+        // One that is here, before one of another desktop.
+        let top = self.slot_windows(s).filter(|w| !w.away).last().or_else(|| self.slot_windows(s).last()).map(|w| w.id);
         let has_focus = focused.is_some() && self.slot_windows(s).any(|w| Some(w.id) == focused);
         match (top, s) {
             (None, Slot::App(item)) => Action::Open(item),

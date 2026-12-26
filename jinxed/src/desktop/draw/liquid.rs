@@ -184,7 +184,7 @@ fn font_of(w: &Window) -> Font<'static> {
 /// An app's name starts with a capital; anything else is as it is.
 fn title_font(title: &str) -> Font<'static> {
     let of = |name: &str| title.strip_prefix(name).is_some_and(|r| r.is_empty() || r.starts_with(" — "));
-    let app = ["view", t!("applications")].into_iter().chain(MORE.iter().flat_map(|m| [m.1, tr(m.1)])).chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
+    let app = ["view", t!("applications"), t!("find")].into_iter().chain(MORE.iter().flat_map(|m| [m.1, tr(m.1)])).chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
     Font::of(if app { STRONG.capital() } else { STRONG })
 }
 
@@ -243,6 +243,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
         if let Some(r) = l.camera {
             crate::taskbar::camera_sign(c, r);
         }
+        super::bar::desks(c, d, l.desks, WHITE, 0x8fa3c8, 0x3d5078);
         if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
             crate::battery::draw(c, a, r, false, s);
         }

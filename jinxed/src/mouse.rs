@@ -32,11 +32,13 @@ pub struct Packet {
     /// The buttons at the side.
     pub back: bool,
     pub forward: bool,
+    /// Three fingers went up a touchpad.
+    pub up: bool,
 }
 
 impl Packet {
     pub const NOTHING: Packet =
-        Packet { dx: 0, dy: 0, at: None, dz: 0, dh: 0, glide: None, left: false, right: false, middle: false, back: false, forward: false };
+        Packet { dx: 0, dy: 0, at: None, dz: 0, dh: 0, glide: None, left: false, right: false, middle: false, back: false, forward: false, up: false };
 
     /// The buttons down, one bit each, in the order of the fields.
     pub fn buttons(&self) -> u8 {

@@ -50,6 +50,8 @@ pub trait Os {
     fn clip_get(&mut self) -> Option<String>;
     /// Starts a program on its own; false if it cannot start.
     fn launch(&mut self, program: &str, args: &str) -> bool;
+    /// `jrt::sys::drag`.
+    fn drag(&mut self, path: &str, openers: &str, picture: &[u32]) -> bool;
     fn time_ms(&mut self) -> u64;
 }
 
@@ -89,6 +91,9 @@ impl Os for Jinxed {
     }
     fn launch(&mut self, program: &str, args: &str) -> bool {
         jrt::sys::launch(program, args).is_some()
+    }
+    fn drag(&mut self, path: &str, openers: &str, picture: &[u32]) -> bool {
+        jrt::sys::drag(path, openers, picture)
     }
     fn time_ms(&mut self) -> u64 {
         jrt::sys::time_ms()

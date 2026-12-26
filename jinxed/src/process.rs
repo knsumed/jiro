@@ -79,6 +79,9 @@ pub const SYS_PLAY: u64 = 59;
 pub const SYS_MACHINE: u64 = 60;
 pub const SYS_STOP: u64 = 61;
 pub const SYS_CAMERA: u64 = 62;
+pub const SYS_DRAG: u64 = 70;
+pub const SYS_DROPPED: u64 = 71;
+pub const SYS_OPEN_ITEM: u64 = 72;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -997,6 +1000,22 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_CAMERA => crate::camera::call(a1, a2, user_room(s, a2).filter(|_| a1 == 2)),
+        SYS_DRAG => match (user_path(s, a1), user_text(s, a2), user_bytes(s, a3)) {
+            (Some(p), Some(openers), Some(px)) if ui::carry::start(sched::current_id(), p, openers, px) => 0,
+            _ => FAIL,
+        },
+        // Once, and only for the program whose window it was dropped on.
+        SYS_DROPPED => match (user_room(s, a1), ui::carry::take(sched::current_id())) {
+            (Some(buf), Some(p)) if buf.len() >= p.as_str().len() => {
+                buf[..p.as_str().len()].copy_from_slice(p.as_str().as_bytes());
+                p.as_str().len() as u64
+            }
+            _ => FAIL,
+        },
+        SYS_OPEN_ITEM => match user_text(s, a1) {
+            Some(what) if ui::has_keys(sched::current_id()) && ui::open_item(what) => 0,
+            _ => FAIL,
+        },
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
         SYS_ALONE if a1 != 0 => user_path(s, a1).is_some_and(|p| !crate::lx::in_use(p.as_str())) as u64,
         SYS_ALONE => sched::alone() as u64,

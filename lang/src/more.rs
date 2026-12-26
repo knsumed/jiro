@@ -30,6 +30,11 @@ pub const ROWS: &[Row] = &[
     ["{} program{|s}", "{} programme{|s}", "{} programa{|s}", "{} Programm{|e}"],
     ["no program of that name", "aucun programme de ce nom", "ningún programa con ese nombre", "kein Programm mit diesem Namen"],
     ["arcane does not tell this window what runs", "arcane ne dit pas à cette fenêtre ce qui tourne", "arcane no le dice a esta ventana qué se ejecuta", "arcane sagt diesem Fenster nicht, was läuft"],
+    // find
+    ["programs, files, settings, or a sum", "programmes, fichiers, réglages ou un calcul", "programas, archivos, ajustes o una cuenta", "Programme, Dateien, Einstellungen oder eine Rechnung"],
+    ["nothing has that name", "rien ne porte ce nom", "nada tiene ese nombre", "nichts heißt so"],
+    ["this cannot be opened", "impossible d’ouvrir ceci", "esto no se puede abrir", "das lässt sich nicht öffnen"],
+    ["enter copies it", "entrée le copie", "intro lo copia", "Eingabe kopiert es"],
     // calc
     ["deg", "deg", "deg", "deg"],
     ["rad", "rad", "rad", "rad"],

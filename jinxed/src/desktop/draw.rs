@@ -182,7 +182,7 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     }
     let glass = a.glass();
     let rounded = d.bar.rounded && glass.is_none();
-    let shown = || d.windows().filter(|w| !w.minimized);
+    let shown = || d.windows().filter(|w| w.shows());
     // A window's content hides all that is under it (but not at its round
     // corners): when it holds the clip, the drawing starts there.
     let hides = |w: &Window| {
@@ -206,27 +206,13 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         if w.area().intersect(clip).is_empty() {
             continue;
         }
-        let f = w.frame;
-        let focused = d.focused() == Some(w.id);
-        let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
-        let low = match glass {
-            Some(k) => liquid::window(c, k, w, focused),
-            None => {
-                window(c, a, w, focused);
-                None
-            }
-        };
-        let inner = w.content().intersect(clip);
-        if !inner.is_empty() {
-            c.set_clip(inner);
-            content(w, c);
-            c.set_clip(clip);
-        }
-        if let Some(u) = under {
-            u.restore(c, [border(focused); 4], None);
-        }
-        if let Some(u) = low {
-            liquid::round(c, u, w, focused);
+        one(c, d, a, w, content);
+    }
+    if let Some(r) = d.preview() {
+        let r = r.inset(6);
+        c.fill_alpha(r, accent(), 70);
+        for i in 0..2 {
+            c.frame(r.inset(i), accent());
         }
     }
     if d.menu_open {
@@ -244,6 +230,40 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     if let Some(p) = &d.popup {
         bar::popup(c, d, a, p);
     }
+}
+
+/// Window `w` over what is drawn already.
+fn one(c: &mut Canvas, d: &Desktop, a: &Assets, w: &Window, content: &mut dyn FnMut(&Window, &mut Canvas)) {
+    let (clip, glass) = (c.clip(), a.glass());
+    let rounded = d.bar.rounded && glass.is_none();
+    let f = w.frame;
+    let focused = d.focused() == Some(w.id);
+    let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
+    let low = match glass {
+        Some(k) => liquid::window(c, k, w, focused),
+        None => {
+            window(c, a, w, focused);
+            None
+        }
+    };
+    let inner = w.content().intersect(clip);
+    if !inner.is_empty() {
+        c.set_clip(inner);
+        content(w, c);
+        c.set_clip(clip);
+    }
+    if let Some(u) = under {
+        u.restore(c, [border(focused); 4], None);
+    }
+    if let Some(u) = low {
+        liquid::round(c, u, w, focused);
+    }
+}
+
+/// Window `w` over the wallpaper, whatever is over it on the desktop.
+pub fn alone(c: &mut Canvas, d: &Desktop, a: &Assets, w: &Window, content: &mut dyn FnMut(&Window, &mut Canvas)) {
+    wallpaper(c, a);
+    one(c, d, a, w, content);
 }
 
 /// The mockup is 1440x900: its x and y, on this screen.
@@ -297,7 +317,7 @@ fn border(focused: bool) -> Color {
 }
 
 /// A window's title: arcane's own programs have a name in each language.
-pub(super) fn title(w: &Window) -> &str {
+pub fn title(w: &Window) -> &str {
     if matches!(w.kind, Kind::App | Kind::View | Kind::Choose) { w.title.as_str() } else { tr(w.title.as_str()) }
 }
 

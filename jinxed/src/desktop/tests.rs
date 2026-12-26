@@ -956,3 +956,135 @@ fn another_screen_size() {
     assert!(w <= 800 && h < 600);
     set_size(1280, 800);
 }
+
+#[test]
+fn windows_take_halves_and_quarters() {
+    let mut d = d0();
+    let id = d.add(Owner::Task(1), Kind::Files, "files", 500, 300).unwrap();
+    let before = d.get(id).unwrap().frame;
+    let work = d.work();
+    let (hw, hh) = (work.w / 2, work.h / 2);
+    assert_eq!(d.snap(-1, 0), Action::None, "it cannot be drawn at another size");
+    d.set_sizable(id);
+    // The owner follows, and it is there.
+    fn go(d: &mut Desktop, id: u32, a: Action) -> Rect {
+        if let Action::Size { w, h, .. } = a {
+            d.resize(id, w, h);
+        }
+        d.get(id).unwrap().frame
+    }
+    let left = Rect::new(work.x, work.y, hw, work.h);
+    let a = d.snap(-1, 0);
+    assert_eq!(go(&mut d, id, a), left);
+    let a = d.snap(0, 1);
+    assert_eq!(go(&mut d, id, a), Rect::new(work.x, work.y + hh, hw, work.h - hh));
+    // The same size elsewhere: it moves without its owner.
+    assert_eq!(d.snap(1, 0), Action::None);
+    assert_eq!(d.get(id).unwrap().frame, Rect::new(work.x + hw, work.y + hh, work.w - hw, work.h - hh));
+    let a = d.snap(0, -1);
+    assert_eq!(go(&mut d, id, a), Rect::new(work.x + hw, work.y, work.w - hw, work.h));
+    d.snap(0, -1);
+    let a = d.snap(0, -1);
+    assert_eq!(go(&mut d, id, a), work);
+    let a = d.snap(0, 1);
+    assert_eq!(go(&mut d, id, a), before);
+    assert_eq!(d.snap(0, 1), Action::None);
+
+    // Dragged by the title: the preview, then there; away from an edge none.
+    let (tx, ty) = (before.x + 100, before.y + 8);
+    d.pointer(tx, ty, true, false, 5000);
+    assert_eq!(d.preview(), None);
+    d.pointer(2, 400, true, false, 5010);
+    assert_eq!(d.preview(), Some(left));
+    d.pointer(2, 10, true, false, 5020);
+    assert_eq!(d.preview(), Some(Rect::new(work.x, work.y, hw, hh)));
+    d.pointer(300, 200, true, false, 5030);
+    assert_eq!(d.preview(), None);
+    d.pointer(2, 400, true, false, 5040);
+    let a = d.pointer(2, 400, false, false, 5050);
+    assert_eq!((go(&mut d, id, a), d.preview()), (left, None));
+    let a = d.toggle_full(id);
+    assert_eq!(go(&mut d, id, a), before, "back to where it was dragged from");
+    let a = d.snap(-1, 0);
+    go(&mut d, id, a);
+    // A click on its title leaves it there; dragged off, it has its size back.
+    d.pointer(200, left.y + 8, true, false, 9000);
+    d.pointer(203, left.y + 8, true, false, 9010);
+    assert_eq!(d.pointer(203, left.y + 8, false, false, 9020), Action::None);
+    assert_eq!(d.get(id).unwrap().frame, left);
+    d.pointer(200, left.y + 8, true, false, 12000);
+    d.pointer(400, 200, true, false, 12010);
+    let a = d.pointer(400, 200, false, false, 12020);
+    let f = go(&mut d, id, a);
+    assert!((f.w, f.h) == (before.w, before.h) && f.x < 400 && f.right() > 400 && f.y == 192, "{f:?}");
+}
+
+#[test]
+fn several_desktops() {
+    let mut d = d0();
+    let a = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
+    let b = d.add(Owner::Task(2), Kind::Edit, "edit", 300, 200).unwrap();
+    d.take_damage();
+    d.show_desk(1);
+    assert_eq!((d.focused(), d.desks()), (None, [true, false, false, false]));
+    assert_eq!(d.take_damage(), Rect::new(0, 0, W, H));
+    let c = d.get(b).unwrap().content();
+    assert_eq!(d.pointer(c.x + 5, c.y + 5, true, false, 0), Action::None, "it is not here");
+    d.pointer(c.x + 5, c.y + 5, false, false, 0);
+    d.next_window(1);
+    assert_eq!(d.focused(), None, "Alt+Tab stays here");
+    // One that opens is here; one behind it does not get the keys, though
+    // others are over it in the order.
+    let e = d.add(Owner::Task(3), Kind::App, "x", 300, 200).unwrap();
+    d.show_desk(0);
+    assert_eq!(d.focused(), Some(b));
+    let behind = d.add_behind(Owner::Task(4), Kind::App, "y", 300, 200).unwrap();
+    assert_eq!((d.focused(), d.get(behind).unwrap().desk), (Some(b), 0));
+    // The window goes there and the user too; what is raised is gone to.
+    d.send_to_desk(1);
+    assert_eq!((d.desk, d.focused(), d.desks()), (1, Some(b), [true, true, false, false]));
+    d.raise(a);
+    assert_eq!((d.desk, d.focused()), (0, Some(a)));
+    // The dock takes the one that is here first.
+    d.show_desk(1);
+    d.remove(b);
+    assert_eq!(d.focused(), Some(e));
+    let t = d.get(e).unwrap().title_bar();
+    d.pointer(t.x + 60, t.y + 5, true, false, 9);
+    d.show_desk(2);
+    assert_eq!(d.focused(), Some(e), "held by its title, it comes too");
+    d.show_desk(DESKS);
+    assert_eq!(d.desk, 2);
+}
+
+#[test]
+fn something_dragged_goes_where_it_is_let_go_of() {
+    let mut d = d0();
+    let from = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
+    let to = d.add(Owner::Task(2), Kind::Edit, "edit", 300, 200).unwrap();
+    let (a, b) = (d.get(from).unwrap().content(), d.get(to).unwrap().content());
+    assert!(!d.carry(from), "no button is down");
+    d.pointer(a.x + 5, a.y + 5, true, false, 0);
+    assert!(!d.carry(to), "not in this window");
+    assert!(d.carry(from) && d.carries());
+    assert_eq!(d.pointer(b.right() - 9, b.bottom() - 9, true, false, 1), Action::Over(Some((to, b.w - 9, b.h - 9))));
+    // One that came since then, over the other.
+    let new = d.add(Owner::Task(3), Kind::App, "trap", 500, 400).unwrap();
+    assert_eq!(d.pointer(b.right() - 10, b.bottom() - 9, true, false, 2), Action::Over(None));
+    d.remove(new);
+    assert_eq!(d.pointer(b.right() - 9, b.bottom() - 9, false, false, 3), Action::Drop(Some((to, b.w - 9, b.h - 9)), None));
+    assert!(!d.carries() && !d.carry(from));
+    // On a launcher.
+    d.pointer(a.x + 5, a.y + 5, true, false, 4);
+    d.carry(from);
+    let i = d.slots().as_slice().iter().position(|s| *s == Slot::App(Item::Edit)).unwrap();
+    let (x, y) = centre(d.layout().launcher(i));
+    d.pointer(x, y, true, false, 5);
+    assert_eq!(d.pointer(x, y, false, false, 6), Action::Drop(None, Some(Item::Edit)));
+    // Escape: the button that is still down is no click.
+    d.pointer(a.x + 5, a.y + 5, true, false, 7);
+    d.carry(from);
+    d.uncarry();
+    assert_eq!(d.pointer(a.x + 9, a.y + 5, true, false, 8), Action::None);
+    assert_eq!(d.pointer(a.x + 9, a.y + 5, false, false, 9), Action::Move { id: from, x: 9, y: 5 });
+}

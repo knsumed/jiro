@@ -51,6 +51,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     if let Some(r) = l.camera {
         crate::taskbar::camera_sign(c, r);
     }
+    desks(c, d, l.desks, accent(), GREY, DARK_LINE);
     if let Some(u) = under {
         let mut border = [line; 4];
         border[arcane_corner] = accent();
@@ -106,6 +107,18 @@ fn arcane_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: b
         c.text(j.x + 34, j.y + (j.h - CELL_H) / 2, "arcane", TEXT_BRIGHT, &a.font);
     } else {
         c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, accent(), 255);
+    }
+}
+
+/// Two and two squares, one for each desktop: the one shown, those with
+/// windows, the others.
+pub(super) fn desks(c: &mut Canvas, d: &Desktop, r: Rect, here: Color, used: Color, free: Color) {
+    const SIDE: i32 = 7;
+    let (x, y) = (r.x + (r.w - 2 * SIDE - 2) / 2, r.y + (r.h - 2 * SIDE - 2) / 2);
+    for (i, on) in d.desks().into_iter().enumerate() {
+        let i = i as i32;
+        let col = if i == d.desk as i32 { here } else if on { used } else { free };
+        c.fill(Rect::new(x + i % 2 * (SIDE + 2), y + i / 2 * (SIDE + 2), SIDE, SIDE), col);
     }
 }
 

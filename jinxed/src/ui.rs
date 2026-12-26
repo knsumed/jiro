@@ -21,7 +21,7 @@ use jinxed::account::{self, Account};
 use jinxed::clip::Clip;
 use jinxed::jyu::select::{Selection, TEXT_MAX};
 use jinxed::jyu::vt::{Point, Shape};
-use jinxed::keyboard::Key;
+use jinxed::keyboard::{Desk, Key};
 use jinxed::install::{self, Refused, State};
 use jinxed::installer::{self, Installer};
 use jinxed::launchers;
@@ -40,9 +40,11 @@ use crate::compositor::{self, Pointer};
 use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
+pub mod carry;
 mod control;
 pub mod idle;
 pub mod notes;
+mod overview;
 mod prefs;
 pub mod shot;
 mod size;
@@ -77,6 +79,7 @@ const MUSIC: &str = "/arcane/system/programs/music.jx";
 const MONITOR: &str = "/arcane/system/programs/monitor.jx";
 const CALC: &str = "/arcane/system/programs/calc.jx";
 const CAMERA: &str = "/arcane/system/programs/camera.jx";
+const FIND: &str = "/arcane/system/programs/find.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -482,7 +485,10 @@ pub fn poll() {
             ui.late_front.busy();
         }
         ui.button = p.left;
-        if control::pointer(ui, x, y, p.left) || notes::pointer(ui, x, y, p.left, p.dz as i32) {
+        if p.up {
+            overview::open(ui);
+        }
+        if overview::pointer(ui, x, y, p.left) || control::pointer(ui, x, y, p.left) || notes::pointer(ui, x, y, p.left, p.dz as i32) {
             continue;
         }
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
@@ -792,27 +798,15 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         }
         None => {}
     }
-    let assets = &ui.assets;
-    let focused = ui.desktop.focused();
-    let chosen = ui.chosen;
-    let apps = &ui.apps;
-    let me = &*ui;
-    draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| {
-        if Some(w.id) == me.jyu {
-            jyu_content(c, w, assets, focused == Some(w.id), chosen);
-        } else if Some(w.id) == me.prefs.win {
-            prefs::draw(me, c, w.content());
-        } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
-            let r = w.content();
-            if w.clear {
-                c.image_over(r.x, r.y, app.w, app.h, app.pixels());
-            } else {
-                c.image(r.x, r.y, app.w, app.h, app.pixels());
-            }
-        }
-    });
+    let (me, assets) = (&*ui, &ui.assets);
+    if overview::is_open() {
+        overview::draw(back, &ui.desktop);
+    } else {
+        draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| content(me, w, c));
+    }
     notes::draw(back, assets, &ui.desktop);
     control::draw(back, assets, &ui.desktop);
+    carry::draw(back, assets, &ui.desktop);
 }
 
 fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
@@ -860,6 +854,22 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
     let mut size = jinxed::settings::draw::Buf::<12>::new();
     let _ = write!(size, "{cols}x{rows}");
     c.text(origin.right() - 8 - size.as_str().len() as i32 * CELL_W, sy + 3, size.as_str(), grey, &a.font);
+}
+
+/// What is in window `w`.
+fn content(ui: &Ui, w: &Window, c: &mut Canvas) {
+    if Some(w.id) == ui.jyu {
+        jyu_content(c, w, &ui.assets, ui.desktop.focused() == Some(w.id), ui.chosen);
+    } else if Some(w.id) == ui.prefs.win {
+        prefs::draw(ui, c, w.content());
+    } else if let Some(app) = ui.apps.iter().flatten().find(|a| a.win == Some(w.id)) {
+        let r = w.content();
+        if w.clear {
+            c.image_over(r.x, r.y, app.w, app.h, app.pixels());
+        } else {
+            c.image(r.x, r.y, app.w, app.h, app.pixels());
+        }
+    }
 }
 
 /// What is chosen in jyu's window is now `s`.
@@ -938,6 +948,8 @@ fn act(ui: &mut Ui, action: Action) {
             };
             compositor::pointer(id, what, x, y);
         }
+        Action::Over(at) => carry::over(ui, at),
+        Action::Drop(at, item) => carry::drop_at(ui, at, item),
         Action::Wheel { id, dz } if is_wl(ui, id) => compositor::pointer(id, Pointer::Wheel(dz, false), 0, 0),
         Action::Close(id) if is_wl(ui, id) => compositor::close(id),
         Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } => {
@@ -1037,6 +1049,7 @@ fn act(ui: &mut Ui, action: Action) {
                 launch(program, args);
             }
         }
+        Action::Overview => overview::open(ui),
         Action::TaskbarChanged => save_taskbar(ui),
         Action::Lock => lock(ui),
         Action::Suspend => crate::suspend::ask(),
@@ -1074,6 +1087,30 @@ fn read_launchers() {
         },
         |path, buf| disk::files().read(path, 0, buf).ok(),
     );
+}
+
+/// Syscall `open_item(what)`: what the menu has by that name, or a page of the
+/// settings, as if the user had clicked it there.
+pub fn open_item(what: &str) -> bool {
+    let Some(ui) = ui() else { return false };
+    let page = what.strip_prefix("settings/").map(|n| n.parse().ok().and_then(|n: usize| jinxed::settings::SECTIONS.get(n)));
+    let action = match page {
+        Some(page) => page.map(|p| Action::Settings(p.0)),
+        None => jinxed::taskbar::app_named(what).map(Action::Open),
+    };
+    action.map(|a| act(ui, a)).is_some()
+}
+
+/// Super+Space: the search; again, it goes.
+fn find(ui: &mut Ui) {
+    let there = ui.desktop.windows().find(|w| w.kind == Kind::Find).map(|w| w.id);
+    let had_keys = there.is_some() && there == ui.desktop.focused();
+    if let Some(id) = there {
+        act(ui, Action::Close(id));
+    }
+    if !had_keys {
+        launch(FIND, "");
+    }
 }
 
 /// Starts a program from the menu or the taskbar, without jsh: it may be
@@ -1303,6 +1340,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("camera") => Kind::Camera,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
+        Some("find") => Kind::Find,
         _ => listed_kind(task),
     };
     let added = if comes_in_front(ui, task) {
@@ -1438,8 +1476,8 @@ pub fn secret() -> bool {
 /// The keys that no program gets, whichever window has the focus: the
 /// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
-/// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
-/// was one.
+/// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the
+/// control centre's, and the pages of jyu's past. True if `k` was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
     let mut ui = ui();
@@ -1470,15 +1508,31 @@ pub fn shortcut(k: Key) -> bool {
         }
     }
     match (k, &mut ui) {
+        (Key::Escape, Some(ui)) if ui.desktop.carries() => carry::end(ui),
         (Key::PrintScreen, Some(_)) => drop(shot::take()),
-        (Key::AltTab(n), Some(ui)) if !ui.text => {
+        (Key::AltTab(n), Some(ui)) if !ui.text && !overview::is_open() => {
             ui.desktop.next_window(n as usize);
             // Now, not at the next `poll`: keys already waiting are for it.
             compositor::focus(ui.desktop.focused());
         }
         (Key::Lock, Some(ui)) => lock(ui),
+        (Key::Desk(Desk::Overview), Some(ui)) => overview::open(ui),
+        (_, Some(ui)) if overview::is_open() => overview::key(ui, k),
         (Key::Control, Some(ui)) if !ui.text => control::toggle(ui, true),
-        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control, _) => {}
+        (Key::Desk(what), Some(ui)) if !ui.text => {
+            match what {
+                Desk::Show(n) => ui.desktop.show_desk(n),
+                Desk::Send(n) => ui.desktop.send_to_desk(n),
+                Desk::Snap(dx, dy) => {
+                    let action = ui.desktop.snap(dx, dy);
+                    act(ui, action);
+                }
+                Desk::Find => find(ui),
+                Desk::Overview => {}
+            }
+            compositor::focus(ui.desktop.focused());
+        }
+        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Desk(_), _) => {}
         (_, Some(ui)) if control::is_open() => control::key(ui, k),
         (_, Some(ui)) if !ui.text => {
             return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
@@ -1517,6 +1571,8 @@ fn lock(ui: &mut Ui) {
     if core::mem::replace(&mut ui.text, false) {
         login.toggle_session();
     }
+    carry::end(ui);
+    overview::close(ui);
     ui.gate = Some(Gate::Login(login, Some(account)));
     // Not known yet after a start in text mode.
     ui.desktop.can_lock = true;

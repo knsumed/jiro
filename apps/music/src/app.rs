@@ -123,7 +123,13 @@ pub struct Music<O: Os> {
     failed: usize,
     /// What the window shows of the time, to draw it when it changes.
     shown: (u64, i32),
+    /// What is in `KEPT`.
+    kept: (i32, bool, Repeat),
 }
+
+/// The volume, `shuffle` and `repeat`, as they were left.
+pub const KEPT: &str = "/arcane/home/.music/settings.txt";
+const REPEATS: [(Repeat, &str); 3] = [(Repeat::Off, "off"), (Repeat::All, "all"), (Repeat::One, "one")];
 
 /// Is it a file for this app, by its name?
 fn is_sound(name: &str) -> bool {
@@ -163,19 +169,51 @@ impl<O: Os> Music<O> {
             message: String::new(),
             failed: 0,
             shown: (0, 0),
+            kept: (100, false, Repeat::Off),
         };
-        if !m.load(start) {
-            let folder = start.rsplit_once('/').map_or("/", |p| p.0);
-            // The one asked for, whatever its name ends with.
-            if m.load(folder) && !m.tracks.iter().any(|t| t.path == start) {
-                m.add(String::from(start));
-                m.sort();
-            }
-            if let Some(i) = m.tracks.iter().position(|t| t.path == start) {
-                m.start(i);
+        m.recall();
+        m.go(start);
+        m
+    }
+
+    fn recall(&mut self) {
+        let mut b = [0; 128];
+        let n = self.os.open(KEPT).map_or(0, |mut f| f.read(0, &mut b));
+        for (key, value) in String::from_utf8_lossy(&b[..n]).lines().filter_map(|l| l.split_once(' ')) {
+            match key {
+                "volume" => self.volume = value.parse().map_or(100, |v: i32| v.clamp(0, 100)),
+                "shuffle" => self.shuffle = value == "on",
+                "repeat" => self.repeat = REPEATS.iter().find(|r| r.1 == value).map_or(Repeat::Off, |r| r.0),
+                _ => {}
             }
         }
-        m
+        self.kept = (self.volume, self.shuffle, self.repeat);
+    }
+
+    /// Writes them when one changed, but not while the volume is held.
+    fn keep(&mut self) {
+        let now = (self.volume, self.shuffle, self.repeat);
+        if now != self.kept && self.hand.is_none() {
+            self.kept = now;
+            let repeat = REPEATS.iter().find(|r| r.0 == now.2).map_or("off", |r| r.1);
+            self.os.keep(&format!("volume {}\nshuffle {}\nrepeat {repeat}\n", now.0, if now.1 { "on" } else { "off" }));
+        }
+    }
+
+    /// Opens a folder, or a file to play at once.
+    fn go(&mut self, start: &str) {
+        if self.load(start) {
+            return;
+        }
+        let folder = start.rsplit_once('/').map_or("/", |p| p.0);
+        // The one asked for, whatever its name ends with.
+        if self.load(folder) && !self.tracks.iter().any(|t| t.path == start) {
+            self.add(String::from(start));
+            self.sort();
+        }
+        if let Some(i) = self.tracks.iter().position(|t| t.path == start) {
+            self.start(i);
+        }
     }
 
     /// Takes the sounds of `folder` and of the folders in it; false if there
@@ -660,7 +698,13 @@ impl<O: Os> jui::App for Music<O> {
         }
     }
 
+    fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
+        self.go(&path);
+        Next::Redraw
+    }
+
     fn tick(&mut self) -> Next {
+        self.keep();
         let had = (self.now(), self.at, self.failed);
         if self.playing.is_some() || self.queued > 0 {
             self.send(&[], false);
