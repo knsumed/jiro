@@ -51,6 +51,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "find"
+version = "0.1.0"
+dependencies = [
+ "jinxed",
+ "jrt",
+ "jui",
+ "lang",
+]
+
+[[package]]
 name = "flat"
 version = "0.1.0"
 dependencies = [

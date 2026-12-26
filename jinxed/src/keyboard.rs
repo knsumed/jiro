@@ -66,6 +66,8 @@ pub enum Desk {
     Overview,
     /// Super and an arrow: the window with the keys takes that side.
     Snap(i8, i8),
+    /// Super+Space: the search.
+    Find,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -144,7 +146,7 @@ pub struct Decoder {
     tabs: u8,
     logo: bool,
     /// Print Screen, or the key that turns the sound off, or one of a
-    /// player, or Tab, is down.
+    /// player, or Tab, or Space, is down.
     print: bool,
     /// An accent typed before its letter.
     accent: Option<char>,
@@ -188,7 +190,7 @@ impl Decoder {
             (true, ALT) => self.altgr = !released,
             (false, ALT) => (self.alt, self.tabs) = (!released, 0),
             (true, LSUPER | RSUPER) => self.logo = !released,
-            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) | (false, TAB) => self.print = !released,
+            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) | (false, TAB | 0x39) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             (false, NUM) if !released => self.num = !self.num,
             _ => {}
@@ -216,6 +218,7 @@ impl Decoder {
             (true, 0x4B) if self.logo => return Some(Key::Desk(Desk::Snap(-1, 0))),
             (true, 0x4D) if self.logo => return Some(Key::Desk(Desk::Snap(1, 0))),
             (false, TAB) if self.logo => return (!repeat).then_some(Key::Desk(Desk::Overview)),
+            (false, 0x39) if self.logo => return (!repeat).then_some(Key::Desk(Desk::Find)),
             _ => {}
         }
         // An accent goes on the letter after it; a space gives the accent.

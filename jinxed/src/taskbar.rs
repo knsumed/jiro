@@ -130,7 +130,7 @@ pub fn file_name(item: Item) -> &'static str {
     }
 }
 
-fn app_named(name: &str) -> Option<Item> {
+pub fn app_named(name: &str) -> Option<Item> {
     let own = APPS.iter().map(|a| a.0).chain(MORE.map(|m| m.0));
     own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| launchers::find(name).map(Item::Listed))
 }

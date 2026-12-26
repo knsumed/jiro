@@ -1,0 +1,16 @@
+[package]
+name = "find"
+version = "0.1.0"
+edition = "2021"
+description = "find: programs, files, settings and sums by typing"
+license = "MIT"
+
+[dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }
+# The names of the menu's programs and of the settings' pages.
+jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

@@ -78,6 +78,7 @@ const STORE: &str = "/arcane/system/programs/store.jx";
 const MUSIC: &str = "/arcane/system/programs/music.jx";
 const MONITOR: &str = "/arcane/system/programs/monitor.jx";
 const CALC: &str = "/arcane/system/programs/calc.jx";
+const FIND: &str = "/arcane/system/programs/find.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -1082,6 +1083,30 @@ fn read_launchers() {
     );
 }
 
+/// Syscall `open_item(what)`: what the menu has by that name, or a page of the
+/// settings, as if the user had clicked it there.
+pub fn open_item(what: &str) -> bool {
+    let Some(ui) = ui() else { return false };
+    let page = what.strip_prefix("settings/").map(|n| n.parse().ok().and_then(|n: usize| jinxed::settings::SECTIONS.get(n)));
+    let action = match page {
+        Some(page) => page.map(|p| Action::Settings(p.0)),
+        None => jinxed::taskbar::app_named(what).map(Action::Open),
+    };
+    action.map(|a| act(ui, a)).is_some()
+}
+
+/// Super+Space: the search; again, it goes.
+fn find(ui: &mut Ui) {
+    let there = ui.desktop.windows().find(|w| w.kind == Kind::Find).map(|w| w.id);
+    let had_keys = there.is_some() && there == ui.desktop.focused();
+    if let Some(id) = there {
+        act(ui, Action::Close(id));
+    }
+    if !had_keys {
+        launch(FIND, "");
+    }
+}
+
 /// Starts a program from the menu or the taskbar, without jsh: it may be
 /// waiting for another one.
 fn launch(program: &str, args: &str) {
@@ -1308,6 +1333,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("calc") => Kind::Calc,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
+        Some("find") => Kind::Find,
         _ => listed_kind(task),
     };
     let added = if comes_in_front(ui, task) {
@@ -1484,6 +1510,7 @@ pub fn shortcut(k: Key) -> bool {
                     let action = ui.desktop.snap(dx, dy);
                     act(ui, action);
                 }
+                Desk::Find => find(ui),
                 Desk::Overview => {}
             }
             compositor::focus(ui.desktop.focused());

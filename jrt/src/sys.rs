@@ -62,6 +62,7 @@ pub const MACHINE: u64 = 60;
 pub const STOP: u64 = 61;
 pub const DRAG: u64 = 70;
 pub const DROPPED: u64 = 71;
+const OPEN_ITEM: u64 = 72;
 
 /// jinxed's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -342,6 +343,13 @@ pub fn dropped() -> Option<alloc::string::String> {
     let mut v = Value::zeroed(4096);
     let n = unsafe { call(DROPPED, v.addr(), 0, 0) };
     (n != FAIL).then(|| core::str::from_utf8(&v.bytes_mut()[..n as usize]).ok().map(alloc::string::String::from)).flatten()
+}
+
+/// Opens what the arcane menu has by this name ("files", "browser", an
+/// installed program's), or a page of the settings ("settings/2"). False
+/// while this program's window does not have the keys.
+pub fn open_item(what: &str) -> bool {
+    unsafe { call(OPEN_ITEM, Value::of(what.as_bytes()).addr(), 0, 0) == 0 }
 }
 
 /// Starts the program at `path` for the user, on its own: its window comes

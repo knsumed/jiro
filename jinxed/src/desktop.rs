@@ -218,6 +218,8 @@ pub enum Kind {
     /// in no menu, but have icons.
     View,
     Choose,
+    /// What Super+Space opens: not on the taskbar.
+    Find,
     /// Of a program started from this launcher (`launchers`).
     Listed(u8),
 }
@@ -515,7 +517,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
     match kind {
         Kind::Jyu => Some(Item::Jyu),
         Kind::Paint => Some(Item::Paint),
-        Kind::App | Kind::View | Kind::Choose => None,
+        Kind::App | Kind::View | Kind::Choose | Kind::Find => None,
         Kind::Settings => Some(Item::Settings),
         Kind::Browser => Some(Item::Browser),
         Kind::Files => Some(Item::Files),
@@ -917,7 +919,7 @@ impl Desktop {
         for &item in self.bar.pinned() {
             s.push(Slot::App(item));
         }
-        for w in self.windows.iter().flatten() {
+        for w in self.windows.iter().flatten().filter(|w| w.kind != Kind::Find) {
             s.push(match item_of(w.kind) {
                 Some(item) => Slot::App(item),
                 None => Slot::Window(w.id),
@@ -988,8 +990,8 @@ impl Desktop {
         let k = self.count as i32;
         let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
         let (x, y) = match (owner, kind) {
-            // The settings in the middle of the work area.
-            (_, Kind::Settings) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
+            // The settings and the search in the middle of the work area.
+            (_, Kind::Settings | Kind::Find) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
             (Owner::Jyu, _) => (300, 57),
             // Cascaded, but a big window moves up and left to fit.
             (Owner::Task(_), _) => ((160 + 32 * k).min(work.w - fw).max(0), (90 + 32 * k).min(work.h - fh).max(0)),

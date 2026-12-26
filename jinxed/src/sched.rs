@@ -711,7 +711,9 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
         table().release(slot);
     }
-    if ended == Ended::Report && !service && !session {
+    // The search comes and goes with a key: nothing to tell.
+    let search = t.name() == "find" && outcome == Outcome::Exited(0);
+    if ended == Ended::Report && !service && !session && !search {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {

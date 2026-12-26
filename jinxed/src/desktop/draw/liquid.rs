@@ -184,7 +184,7 @@ fn font_of(w: &Window) -> Font<'static> {
 /// An app's name starts with a capital; anything else is as it is.
 fn title_font(title: &str) -> Font<'static> {
     let of = |name: &str| title.strip_prefix(name).is_some_and(|r| r.is_empty() || r.starts_with(" — "));
-    let app = ["view", t!("applications")].into_iter().chain(MORE.iter().flat_map(|m| [m.1, tr(m.1)])).chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
+    let app = ["view", t!("applications"), t!("find")].into_iter().chain(MORE.iter().flat_map(|m| [m.1, tr(m.1)])).chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
     Font::of(if app { STRONG.capital() } else { STRONG })
 }
 
