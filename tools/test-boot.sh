@@ -3001,9 +3001,17 @@ if [ "$(levels brightness2)" = 50 ]; then echo "PASS [brightness2] as it was lef
 else echo "FAIL [brightness2] the levels set: $(levels brightness2), expected 50"; ok=0; fi
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_DISK=build/brightness-glass.img BOOT_EXTRA="$panel/brightness3.log" boot build/arcane.img brightness-glass \
-  meta_l-a pause1 down pause1 shot:br-glass right pause1 shot:br-glass2 esc $(keys "go settings") pause3 shot:br-glass-page
+  meta_l-a pause1 down pause1 shot:br-glass right pause1 shot:br-glass2 esc $(keys "go settings") pause3 $(mouse 262,209 click pause1) shot:br-glass-page
 same_box br-glass br-glass2 690 130 380 60 not
 rm -rf build/brightness-root build/brightness-disk.img build/brightness-glass.img
+
+# graphics-vmware: VMware's adapter, whose framebuffer UEFI set up: arcane
+# leaves it as it is (the driver of Intel's says no word).
+BOOT_EFI=fat BOOT_VGA=vmware BOOT_WAIT=2 boot build/arcane.img graphics-vmware shot:vmware
+serial_has graphics-vmware "screen: 1280x800"
+colours_in vmware 970 0 310 760 232323 48b4dc c9b98f
+if grep -q "left as the firmware set it" build/graphics-vmware.serial; then echo "FAIL [graphics-vmware] taken for Intel's"; ok=0
+else echo "PASS [graphics-vmware] left alone"; fi
 
 # battery: the machine's ACPI code, with a table more that has a battery,
 # mains, a lid and a temperature (tests/acpi/qemu.asl): in jsh, in the
