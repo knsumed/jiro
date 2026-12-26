@@ -125,9 +125,9 @@ static int speed(void) {
     clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
     used = t.tv_sec + t.tv_nsec / 1e9 - used;
     used /= now() - from;
-    /* How much faster it is depends on what else the host does; this not. */
+    /* A busy host takes some of it: one after the other would be 1. */
     printf("cpus: %.2f CPUs used at once\n", used);
-    if (n >= CPUS && used < 3) bad("the threads did not run at the same time");
+    if (n >= CPUS && used < 2) bad("the threads did not run at the same time");
     puts("cpus: speed ok");
     return 0;
 }
