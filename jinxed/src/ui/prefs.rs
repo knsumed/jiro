@@ -526,7 +526,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         let _ = h.line(&mut said);
     }
     let modes = crate::fb::modes();
-    let monitor = crate::gpu::monitor();
+    let monitor = crate::fb::monitor();
     let facts = Facts {
         screen: (jinxed::desktop::w(), jinxed::desktop::h()),
         display: crate::fb::driver(),

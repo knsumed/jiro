@@ -9,6 +9,7 @@ use crate::gpu;
 
 /// The host's window has another size: the screen follows it.
 pub(super) fn poll(ui: &mut Ui, now: u64) {
+    crate::intel::poll(now);
     crate::lx::drm::poll();
     let Some((w, h)) = gpu::poll(now) else { return };
     let (w, h) = jinxed::virtio_gpu::nearest((w, h));
@@ -16,6 +17,16 @@ pub(super) fn poll(ui: &mut Ui, now: u64) {
         // The size asked about is gone.
         ui.power = None;
     }
+}
+
+/// The screens got a driver only after the desktop was there: the size kept
+/// for them, and all is drawn by it.
+pub(crate) fn driven() {
+    let Some(ui) = ui().filter(|_| fb::active()) else { return };
+    if let Some((w, h)) = ui.prefs.look.screen.filter(|s| fb::modes().as_slice().contains(s)) {
+        let _ = change(ui, w as i32, h as i32);
+    }
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
 }
 
 /// A size chosen in the settings: it goes back if the user does not say

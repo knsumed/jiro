@@ -47,6 +47,7 @@ mod prefs;
 pub mod shot;
 mod size;
 pub use prefs::{set_hardware, Hardware};
+pub(crate) use size::driven;
 
 /// Redraws at most this often (pointer moves are drawn at once).
 const FRAME_MS: u64 = 20;
@@ -426,7 +427,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
     let behind = (crate::gpu::behind() || crate::lx::drm::dying()).then(|| sched::now_ms() + 10);
-    for t in [compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
+    for t in [crate::intel::next_due(), compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))

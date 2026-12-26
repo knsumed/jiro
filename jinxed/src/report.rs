@@ -122,6 +122,7 @@ fn write(o: &mut Text) -> fmt::Result {
         None => writeln!(o, "text")?,
     }
     crate::backlight::report(o)?;
+    crate::intel::report(o)?;
 
     writeln!(o, "\n== ACPI tables ==")?;
     power::firmware(|mem| {

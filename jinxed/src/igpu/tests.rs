@@ -1,5 +1,7 @@
 //! Models of the display engine's registers.
 
+mod engine;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 

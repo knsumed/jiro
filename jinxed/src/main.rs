@@ -440,6 +440,9 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         power::start(&mut log);
         i2cbus::start(&mut log);
         backlight::start(&mut log);
+        if intel::start(&mut log) {
+            ui::driven();
+        }
     }
     suspend::read_settings();
     input::read_taste();

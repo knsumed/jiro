@@ -26,9 +26,21 @@
 //! FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 //! DEALINGS IN THE SOFTWARE.
 
+pub mod ddc;
+pub mod flip;
+pub mod head;
+pub mod mode;
+mod phy;
+mod pll;
+pub mod port;
 pub mod pwm;
+pub mod screens;
+pub mod vbt;
+mod wake;
 #[cfg(test)]
 mod tests;
+
+use crate::device::Regs;
 
 /// Chips whose display engines are alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,4 +106,70 @@ pub fn family(id: u16) -> Option<Family> {
         (&ALDER_LAKE_P, AlderLakeP),
     ];
     all.iter().find(|(ids, _)| ids.contains(&id)).map(|a| a.1)
+}
+
+/// The display engine of one chip.
+#[derive(Clone, Copy)]
+pub struct Chip<R> {
+    pub r: R,
+    pub family: Family,
+    /// PCI's.
+    pub id: u16,
+    /// The crystal, in kHz.
+    reference: u32,
+    /// The PLLs want half of a fraction (Intel's workaround 22010492432).
+    half: bool,
+}
+
+impl<R: Regs> Chip<R> {
+    /// None if arcane leaves this one's pipes to the firmware.
+    pub fn new(r: R, id: u16) -> Option<Chip<R>> {
+        let family = family(id).filter(|f| !matches!(f, Family::Broadwell | Family::Broxton))?;
+        let reference = match r.r32(0x5_1004) >> 29 {
+            _ if family.is_skylake() => 24_000,
+            0 => 24_000,
+            1 => 19_200,
+            2 => 38_400,
+            _ => return None,
+        };
+        let half = match family {
+            Family::JasperLake => id >> 8 == 0x45,
+            Family::TigerLake | Family::AlderLakeS | Family::AlderLakeP => true,
+            _ => false,
+        };
+        Some(Chip { r, family, id, reference, half })
+    }
+
+    /// The outputs whose sockets have a screen in them, a bit for each port.
+    pub fn plugged(&self) -> u16 {
+        let s = self.r.r32(0xC_4000);
+        let bit = |port: u32| match self.family {
+            Family::Skylake => 1 << [24, 21, 22, 23][port as usize & 3],
+            Family::AlderLakeS if port >= 3 => 1 << (21 + port),
+            Family::RocketLake if port >= 3 => 1 << (15 + port),
+            _ => 1 << (16 + port),
+        };
+        (0..8).filter(|p| self.family.drives(*p) && s & bit(*p as u32) != 0).fold(0, |all, p| all | 1 << p)
+    }
+
+    /// The south bridge looks whether there is one.
+    pub fn watch_plugs(&self) {
+        const SOCKETS: u64 = 0xC_4030;
+        let on = if self.family.is_skylake() { 1 << 28 | 1 << 20 | 1 << 12 | 1 << 4 } else { 0x8888 };
+        // The other bits are cleared by writing them.
+        let keep = if self.family.is_skylake() { !0x0303_0303 } else { !0x3333 };
+        self.r.w32(SOCKETS, self.r.r32(SOCKETS) & keep | on);
+        if self.family == Family::AlderLakeS {
+            self.r.w32(SOCKETS + 4, self.r.r32(SOCKETS + 4) & !0x3333 | 0x8888);
+        }
+    }
+}
+
+fn rmw<R: Regs>(r: R, at: u64, clear: u32, set: u32) {
+    r.w32(at, r.r32(at) & !clear | set);
+}
+
+/// Waits until the bits of `mask` are `want`, `us` microseconds at most.
+fn wait<R: Regs>(r: R, us: u32, at: u64, mask: u32, want: u32) -> bool {
+    r.until(us, || r.r32(at) & mask == want)
 }
