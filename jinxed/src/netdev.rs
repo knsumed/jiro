@@ -365,6 +365,9 @@ fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     for (place, c) in nics()[..USB].iter_mut().zip(found) {
         *place = Some(Nic::new(c));
     }
+    // Those that know their card for good keep its frames too, and take none
+    // after a sleep: in the drivers' list, they would go to another.
+    frames.keep(false);
     crate::rtw::init(frames, ram);
     crate::iwl::init(frames, ram);
     crate::mtw::init(frames, ram);

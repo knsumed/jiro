@@ -129,8 +129,9 @@ fn save_pci() {
     for (place, d) in all.iter_mut().zip(pci::devices()) {
         *place = Some((d, core::array::from_fn(|i| d.read(4 * i as u8))));
     }
-    for (d, regs) in all.iter().flatten().filter(|(d, _)| !is_bridge(d)) {
-        d.write(4, regs[1] & 0xFFFF & !0b100);
+    // All of them, more than are put back.
+    for d in pci::devices().filter(|d| !is_bridge(d)) {
+        d.write(4, d.read(4) & 0xFFFF & !0b100);
     }
 }
 
