@@ -11,7 +11,7 @@ use core::task::{Context, Waker};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
-use jinxed::wifi::mediatek::{self, pci::Card, Bus, Model, Op, Wires, CHUNK};
+use jinxed::wifi::mediatek::{self, pci::Card, Bus, Falls, Model, Op, Wires, CHUNK};
 use jinxed::wifi::station::{Peer, Radio};
 
 use crate::air::{self, trouble, Id, Trouble};
@@ -37,9 +37,9 @@ struct Mine {
     bus: NonNull<Bus>,
     task: Option<Pin<&'static mut dyn Future<Output = ()>>>,
     room: Option<u64>,
-    /// It starts then, if it does not run; when it did last.
+    /// It starts then, if it does not run.
     at: u64,
-    last: u64,
+    falls: Falls,
 }
 
 static mut MINE: Option<Mine> = None;
@@ -62,7 +62,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) {
         let regs = Regs::map(&dev, 0, 0, mediatek::pci::WINDOW, frames, ram)?;
         let mem = zeroed(frames, pages(mediatek::pci::MEM as usize))?;
         let bus = NonNull::new(frames.alloc_contiguous(pages(size_of::<Bus>()))? as *mut Bus)?;
-        Some(Mine { dev, model, card: Card::new(regs, mem), bus, task: None, room: None, at: 0, last: 0 })
+        Some(Mine { dev, model, card: Card::new(regs, mem), bus, task: None, room: None, at: 0, falls: Falls::new() })
     };
     match ready() {
         Some(m) => {
@@ -97,7 +97,7 @@ pub fn stop() {
         air::off();
         air::packed();
     }
-    m.at = 0;
+    (m.at, m.falls) = (0, Falls::new());
 }
 
 impl Mine {
@@ -179,8 +179,6 @@ impl Mine {
         let mut log = crate::serial::Serial;
         let id = Id(self.dev.vendor_device());
         let chip = self.chip();
-        self.at = now + if now < self.last + AGAIN_MS { AGAIN_MS } else { RETRY_MS };
-        self.last = now;
         if let Some(file) = chip.and_then(|c| c.lacks()) {
             if air::troubled() != Trouble::NoProgram(file) {
                 let _ = writeln!(log, "wifi: {} needs {}, which is not on the disk (tools/make-wifi-mediatek.sh gets it)", id, file);
@@ -195,6 +193,10 @@ impl Mine {
             }
             let _ = writeln!(log, "). To have it corrected, send this line to arcane's makers.");
             trouble(Trouble::Broken(why));
+            self.at = self.falls.again(now).unwrap_or(u64::MAX);
+            if self.at == u64::MAX {
+                let _ = writeln!(log, "wifi: {} stopped too often, it stays off until a sleep or a restart", id);
+            }
         }
         self.task = None;
         master(&self.dev, false);

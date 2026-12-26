@@ -404,6 +404,7 @@ impl Model {
             0x21 => assert_eq!(b, [0, 1, 0, 0]),
             0x3E => assert_eq!((b[0], b[1], u32_at(b, 4), u32_at(b, 8)), (1, 0, 0x92B, 2)),
             0x46 => assert_eq!(b, [1, 0, 0, 0]),
+            0x05 => assert!(!self.usb && matches!(b, [1 | 2, 0, 0, 0])),
             // CHANNEL_SWITCH and SET_RX_PATH: control, center, 20 MHz,
             // streams, and the receivers as a number or a mask.
             0x08 | 0x4E => {
@@ -418,7 +419,9 @@ impl Model {
 
     fn set(&mut self, c: u8, b: &[u8]) {
         match c {
-            0x1D => assert_eq!((b.len(), &b[..10]), (44, &[5, 0, 10, 0, 0, 0, 2, 0, 0, 0][..])),
+            0x1D => assert_eq!((b.len(), &b[..10]), (44, &[15, 0, 0xFF, 3, 0, 0, 3, 0, 0, 0][..])),
+            // mt7921_mcu_set_rxfilter: MT7921_FILTER_ENABLE
+            0x0A => assert_eq!((b.len(), b[4], u32_at(b, 8), u32_at(b, 12)), (68, 1, 1 << 31, 0)),
             0xCA => assert!(b.len() == 328 && b[8..].starts_with(b"KeepFullPwr 1\0")),
             0x0F => {
                 assert_eq!((b[4], b[5], b[6], b[8], b[9], b[10]), (0, 3, 3, 13, 25, 0));
@@ -484,8 +487,8 @@ impl Model {
                             self.network = (t[12] == 0).then(|| t[14..20].try_into().unwrap());
                         }
                         (15, 8) => {}
-                        // struct rlm_tlv
-                        (2, 16) => assert_eq!(t[4..14], [self.channel, self.channel, 0, 0, 2, 2, 1, 0, 0, 1 + (self.channel > 14) as u8]),
+                        // struct rlm_tlv: rx_streams is a mask, band an nl80211_band.
+                        (2, 16) => assert_eq!(t[4..14], [self.channel, self.channel, 0, 0, 2, 3, 1, 0, 0, (self.channel > 14) as u8]),
                         other => panic!("{other:?}"),
                     }
                 }
@@ -849,7 +852,8 @@ fn starts_and_knows_its_channels() {
             assert_eq!(m.regs[&(0x820E_7000 + half)] & (0xFFF8 | 1 << 23), 1536 << 3);
             assert_eq!(m.regs[&(0x820E_5380 + half)], 1 << 30);
         }
-        assert_eq!(m.regs[&0x820C_D000], 1 << 15 | 1 << 19);
+        // Nothing is taken apart that the chip cannot read.
+        assert_eq!((m.regs[&0x820C_D000], m.regs[&0x820C_D004]), (0, 1536 << 3));
         // Power for every channel, the last list marked.
         let lists: Vec<_> = m.commands.iter().filter(|c| c.0 == POWER).map(|c| &c.1).collect();
         assert_eq!((lists.iter().map(|l| l[4] as usize).sum::<usize>(), lists.iter().filter(|l| l[6] == 1).count(), lists.last().unwrap()[6]), (14 + 45, 1, 1));
@@ -998,14 +1002,14 @@ fn files_that_are_not_there_or_not_good() {
 
 #[test]
 fn a_chip_that_fails_is_found_out() {
-    let m = Model::new(super::Model::Mt7921, false);
-    Pc::ready(m);
-    let all = m.borrow().commands.len();
-    for (model, usb) in [(super::Model::Mt7921, false), (super::Model::Mt7921, true)] {
-        for n in 0..all {
+    for usb in [false, true] {
+        let model = super::Model::Mt7921;
+        // A stick gets fewer commands than a card: no light.
+        let whole = Pc::ready(Model::new(model, usb)).m;
+        for n in 0..whole.borrow().commands.len() {
             for trick in [Trick::Dies(n), Trick::Silent(n), Trick::Refuses(n)] {
                 let m = Model::new(model, usb);
-                let answers = !matches!(Pc::ready(Model::new(model, usb)).m.borrow().commands[n].0, Cmd::Set(_));
+                let answers = !matches!(whole.borrow().commands[n].0, Cmd::Set(_) | LIGHT);
                 m.borrow_mut().trick = trick;
                 let mut pc = Pc::new(m);
                 pc.step(6000);
@@ -1033,6 +1037,19 @@ fn a_chip_that_fails_is_found_out() {
     pc.has_room();
     let _ = pc.send(&[0; 30], false);
     pc.step(9000);
+}
+
+#[test]
+fn a_chip_that_goes_on_failing_is_left_alone() {
+    let mut f = Falls::new();
+    let after = |f: &mut Falls, now| f.again(now).map(|at| at - now);
+    // Once an hour is no reason.
+    (1..20).for_each(|h| assert_eq!(after(&mut f, h * 3_600_000), Some(3000)));
+    let from = 20 * 3_600_000;
+    let all: [_; 7] = core::array::from_fn(|i| after(&mut f, from + i as u64 * 65_000));
+    assert_eq!(all, [Some(3000), Some(60_000), Some(60_000), Some(60_000), Some(60_000), None, None]);
+    // The first one of all, soon after the start of the PC.
+    assert_eq!(after(&mut Falls::new(), 100), Some(3000));
 }
 
 #[test]

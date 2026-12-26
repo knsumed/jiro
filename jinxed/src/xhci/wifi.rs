@@ -258,6 +258,8 @@ impl Kept {
 static mut KEPT: Option<NonNull<Kept>> = None;
 /// When an adapter was started again last.
 static mut AGAIN: u64 = 0;
+/// The same for MediaTek's, since it was plugged in.
+static mut FALLS: mediatek::Falls = mediatek::Falls::new();
 
 fn kept() -> Option<&'static mut Kept> {
     // SAFETY: set once, to frames of its own that are never freed; borrows
@@ -398,6 +400,7 @@ impl Xhci {
         let own = if ends[ASK].dci == 0 { [0, 2, 1, 3] } else { [0, 1, 2, 3] };
         let pipes = own.map(|i| Pipe { every: ends[i].every.map(|e| interval(at.speed, e)), ..Pipe::plain(ends[i].dci, ends[i].mps, &lanes[i].ring) });
         self.bulk_pipes(at, slot, input, 0, &pipes[..ends.iter().filter(|e| e.dci != 0).count()])?;
+        unsafe { *addr_of_mut!(FALLS) = mediatek::Falls::new() };
         self.wifi = Some(Wifi {
             slot,
             id,
@@ -438,6 +441,16 @@ impl Xhci {
     /// The adapter starts from nothing, and is found again by its port: when
     /// its program is stuck, or still runs from before this start.
     fn again(&mut self, w: &mut Wifi, now: u64) {
+        if let (Kind::Mtk(_), None) = (w.kind, w.bad) {
+            // SAFETY: jinxed runs one thing at a time.
+            match unsafe { &mut *addr_of_mut!(FALLS) }.again(now) {
+                Some(at) => w.stage = Stage::File(at),
+                None => {
+                    let _ = writeln!(crate::serial::Serial, "wifi: {} stopped too often, it stays off until it is plugged in again", w.name());
+                }
+            }
+            return;
+        }
         let last = unsafe { &mut *addr_of_mut!(AGAIN) };
         if w.kind != Kind::Ath {
             // `run` turns the chip off first. A pipe that is stuck stays so.

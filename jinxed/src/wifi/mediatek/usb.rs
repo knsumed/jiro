@@ -107,7 +107,7 @@ pub(super) async fn start(b: &Bus) -> bool {
     }
     b.at("its pipes");
     for (ring, at) in [(0, 0x80), (1, 0xC0), (2, 0x100), (3, 0x140), (4, 0x180), (16, 0x280), (17, 0x2C0)] {
-        b.m(0x7C02_4600 + 4 * ring, 0x0FFF_00FF, at << 16 | 4).await;
+        b.m(0x7C02_4600 + 4 * ring, 0xFFFF_00FF, at << 16 | 4).await;
     }
     b.m(RUN, 1 << 27, 0).await;
     b.m(RUN, 0, 1 << 28 | 1 << 21 | 1 << 9 | 1 | 1 << 2).await;

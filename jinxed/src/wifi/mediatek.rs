@@ -166,6 +166,30 @@ struct Answer {
     b: [u8; ANSWER],
 }
 
+/// The times the chip stopped, one soon after the other.
+pub struct Falls {
+    count: u32,
+    last: u64,
+}
+
+impl Falls {
+    pub const fn new() -> Falls {
+        Falls { count: 0, last: 0 }
+    }
+
+    /// It stopped now: when it starts again. None: it did too often.
+    pub fn again(&mut self, now: u64) -> Option<u64> {
+        const SOON_MS: u64 = 300_000;
+        self.count = if now < self.last + SOON_MS { self.count + 1 } else { 1 };
+        self.last = now;
+        match self.count {
+            0 | 1 => Some(now + 3000),
+            2..=5 => Some(now + 60_000),
+            _ => None,
+        }
+    }
+}
+
 /// Between the driver, which moves the bytes, and `run`.
 pub struct Bus {
     model: Cell<Model>,
@@ -228,12 +252,14 @@ enum Cmd {
 
 const PATCH_LOCK: Cmd = Cmd::Plain(0x10);
 const PATCH_DONE: Cmd = Cmd::Plain(0x07);
+const LIGHT: Cmd = Cmd::Ext(0x05);
 const CHANNEL_SWITCH: Cmd = Cmd::Ext(0x08);
 const FACTORY_DATA: Cmd = Cmd::Ext(0x21);
 const PROTECT: Cmd = Cmd::Ext(0x3E);
 const MAC_ON: Cmd = Cmd::Ext(0x46);
 const RX_PATH: Cmd = Cmd::Ext(0x4E);
 const SCAN: Cmd = Cmd::Set(0x03);
+const FILTER: Cmd = Cmd::Set(0x0A);
 const DOMAIN: Cmd = Cmd::Set(0x0F);
 const SCAN_CANCEL: Cmd = Cmd::Set(0x1B);
 const QUEUES: Cmd = Cmd::Set(0x1D);
@@ -891,7 +917,15 @@ async fn begin(b: &Bus) -> Option<u8> {
     channels(b).await;
     b.call(RX_PATH, |w| channel(w, 1, streams, (1 << streams) - 1)).await;
     power(b).await;
-    forget(b, OWN as u32).await;
+    if b.wires == Wires::Pci {
+        // The laptop's light, if it has one: it may be used, and is on.
+        for what in [1, 2] {
+            b.tell(LIGHT, |w| {
+                w.put(&[what, 0, 0, 0]);
+            })
+            .await;
+        }
+    }
     b.at("its address");
     b.order(DEVICE, |w| {
         w.put(&[0, 0, 0, 0]).part(0, 12).put(&[1, 0]).put(&mac);
@@ -902,11 +936,10 @@ async fn begin(b: &Bus) -> Option<u8> {
         network(w, None, 1, 0);
     })
     .await;
-    b.tell(QUEUES, |w| {
-        for _ in 0..4 {
-            w.w16(5).w16(10).w16(0).w16(2).put(&[0, 0]);
-        }
-        w.put(&[0; 4]);
+    forget(b, OWN as u32).await;
+    // Only what is for us, and whole.
+    b.tell(FILTER, |w| {
+        w.put(&[0, 0, 0, 0, 1, 0, 0, 0]).w32(1 << 31).fill(0, 4 + 52);
     })
     .await;
     b.good().then(|| b.mac.set(mac))?;
@@ -946,10 +979,11 @@ async fn awake(b: &Bus) {
 
 /// The registers of the receiver, for both its halves.
 async fn registers(b: &Bus) {
-    // The longest frame, frames of several taken apart, and heads changed for
-    // the stations that want it (ours do not).
+    // The longest frame. Unlike in the source, the chip neither takes apart
+    // frames of several nor changes heads: it cannot read what is encrypted,
+    // as the station has the keys.
     b.m(0x820C_D004, 0xFFF8, 1536 << 3).await;
-    b.m(0x820C_D000, 0, 1 << 15 | 1 << 19).await;
+    b.m(0x820C_D000, 1 << 15 | 1 << 19, 0).await;
     for i in 0..STATIONS {
         forget(b, i).await;
     }
@@ -1041,7 +1075,7 @@ fn rates(r: &Rates, on: u8, basic: bool) -> u16 {
 /// What the program is told of our network: its first part.
 fn network(w: &mut Body, peer: Option<&Peer>, off: u8, on: u8) {
     let of = |f: fn(&Peer) -> u16| peer.map_or(0, f);
-    // 802.11b, g and n, or a and n; then the same without n, as it numbers it.
+    // 802.11b, g and n, or a and n; then the same by other numbers.
     let mode = match on {
         0 => 0,
         c if c > LAST_2GHZ => 1 | 1 << 4,
@@ -1141,9 +1175,9 @@ async fn work(b: &Bus, streams: u8) {
             }
             b.scan.set(None);
             b.tell(SCAN_CANCEL, |w| {
-        w.put(&[seq, 0, 0, 0]);
-    })
-    .await;
+                w.put(&[seq, 0, 0, 0]);
+            })
+            .await;
         }
         let home = b.home.get();
         // Without a number, the station begins again with it.
@@ -1198,7 +1232,7 @@ async fn joined(b: &Bus, p: &Peer, on: u8, streams: u8) {
     })
     .await;
     b.order(NETWORK, |w| {
-        w.put(&[0; 4]).part(2, 16).put(&[on, on, 0, 0, streams, streams, 1, 0, 0, if on > LAST_2GHZ { 2 } else { 1 }, 0, 0]);
+        w.put(&[0; 4]).part(2, 16).put(&[on, on, 0, 0, streams, (1 << streams) - 1, 1, 0, 0, (on > LAST_2GHZ) as u8, 0, 0]);
     })
     .await;
     b.order(STATION, |w| station(w, p, on, Bond::Taken)).await;
@@ -1207,6 +1241,14 @@ async fn joined(b: &Bus, p: &Peer, on: u8, streams: u8) {
         w.put(&[0, OWN as u8]).w16(1).put(&[1, 0x0E, 0, 0]);
         w.part(13, 12 + 40).put(&[OWN as u8, 1]).w16(3).put(&[0; 4]);
         entry(w, &p.bssid, 0x0E, false, 0);
+    })
+    .await;
+    // The waits of ordinary frames: 15 to 1023 slots, after 3.
+    b.tell(QUEUES, |w| {
+        for _ in 0..4 {
+            w.w16(15).w16(1023).w16(0).w16(3).put(&[0, 0]);
+        }
+        w.put(&[0, p.ht as u8, 0, 0]);
     })
     .await;
 }
