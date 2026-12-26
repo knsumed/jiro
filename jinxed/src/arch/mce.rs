@@ -56,11 +56,12 @@ static WHY: AtomicU32 = AtomicU32::new(0);
 /// One came: a device's error, or a button some machines have. It may be in
 /// the middle of anything (at `rip`), so it is only counted here.
 pub fn nmi(rip: u64) {
-    if crate::cpus::found(rip) {
-        return;
-    }
+    // First: this one may stand for one of `found` too, which came before.
     if crate::cpus::stopped() {
         super::halt();
+    }
+    if crate::cpus::found(rip) {
+        return;
     }
     // SAFETY: the chipset's port; reading it changes nothing.
     WHY.store(unsafe { super::inb(0x61) } as u32, Relaxed);
