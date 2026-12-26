@@ -386,6 +386,10 @@ impl<H: Host> Card<H> {
             if flags & 0x40 != 0 && h.qos.is_some() {
                 // The card took them apart, but the head still says several.
                 f[24] &= !0x80;
+                if self.old() == 9 {
+                    // These leave the source's address back to front.
+                    f[16..22].reverse();
+                }
             }
         }
         if h.kind == frame::BEACON && self.joined.get().is_some_and(|j| j.peer.bssid == h.third) {

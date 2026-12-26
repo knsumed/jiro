@@ -69,6 +69,11 @@ struct Model {
     queue: Option<(u64, u64, u16)>,
     /// Frames go out, but the card does not say so.
     stuck: bool,
+    /// A copied part is told in the common register alone.
+    quiet: bool,
+    /// How long it takes to wake, and how long it was given (us).
+    sleepy: u32,
+    given: u32,
     scan: Option<(u8, u64)>,
     scans: Vec<(u8, bool, Vec<Vec<u8>>)>,
     out: Vec<Vec<u8>>,
@@ -242,6 +247,9 @@ impl Model {
             draining: false,
             queue: None,
             stuck: false,
+            quiet: false,
+            sleepy: 0,
+            given: 0,
             scan: None,
             scans: vec![],
             out: vec![],
@@ -284,12 +292,12 @@ impl Model {
         let v = self.reg(at);
         match at {
             _ if self.trick == Trick::Gone => !0,
-            GP => v & !(1 << 27 | 1) | self.awake() as u32 | (self.switch as u32) << 27,
+            GP => v & !(1 << 27 | 1) | (self.awake() && (v & GP_ACCESS == 0 || self.given >= self.sleepy)) as u32 | (self.switch as u32) << 27,
             0x1C44 | 0x1EB0 => !0,
             0x450 => {
                 let at = self.reg(0x448);
-                // One is read before the clock runs, as OpenBSD does.
-                assert!(at & 0xFF_FFFF == 0x0_3440 || self.awake() && self.reg(GP) & GP_ACCESS != 0, "not kept awake");
+                // These before the clock runs, as OpenBSD does.
+                assert!(matches!(at & 0xFF_FFFF, 0x0_3440 | 0x0_4CE0 | 0x0_4D00) || self.awake() && self.reg(GP) & GP_ACCESS != 0, "not kept awake");
                 assert_eq!(at >> 24, 3);
                 match at & 0xFF_FFFF {
                     0xA0_9808 | 0xD0_7824 | 0x0_9808 => 1 << 31,
@@ -323,8 +331,8 @@ impl Model {
                 self.regs.insert(at, v | if v & 1 << 9 != 0 { 1 << 8 } else { 0 });
             }
             0x44C => {
-                assert!(self.awake() && self.reg(GP) & GP_ACCESS != 0, "not kept awake");
                 let to = self.reg(0x444);
+                assert!(to & 0xFF_FFFF == 0x0_3440 || self.awake() && self.reg(GP) & GP_ACCESS != 0, "not kept awake");
                 assert_eq!(to >> 24, 3);
                 self.far.insert(to & 0xFF_FFFF, v);
                 match to & 0xFF_FFFF {
@@ -343,6 +351,12 @@ impl Model {
                 let to = self.reg(0x410);
                 self.inside.insert(to, v);
                 self.regs.insert(0x410, to + 4);
+            }
+            GP => {
+                if v & GP_ACCESS == 0 {
+                    self.given = 0;
+                }
+                self.regs.insert(at, v);
             }
             0x1E20 if v != 0 => self.copy(v),
             0x1AF0 if v == !0 => self.boot_old(),
@@ -452,7 +466,7 @@ impl Model {
             _ => self.loads.push((to, b)),
         }
         if self.trick != Trick::Dead {
-            *self.regs.entry(FH_INT).or_default() |= 1;
+            *self.regs.entry(FH_INT).or_default() |= !self.quiet as u32;
             *self.regs.entry(INT).or_default() |= 1 << 27;
         }
     }
@@ -1046,7 +1060,9 @@ impl Regs for Fake {
     fn w32(&self, at: u64, v: u32) {
         self.0.borrow_mut().write(at, v)
     }
-    fn delay(&self, _: u32) {}
+    fn delay(&self, us: u32) {
+        self.0.borrow_mut().given += us;
+    }
 }
 
 #[repr(align(4096))]
@@ -1463,4 +1479,64 @@ fn an_old_program_of_another_kind_or_cut() {
         f[at] ^= 0xFF;
         after(f);
     }
+}
+
+/// `IWM_HPM_DEBUG` with `IWM_PERSISTENCE_BIT`, and what protects it:
+/// `IWM_PREG_WFPM_ACCESS` in `IWM_PREG_PRPH_WPROT_9000` or `_22000`, all by
+/// their numbers in if_iwmreg.h.
+#[test]
+fn state_kept_through_resets() {
+    for (which, here, not_here) in [(AC9260, 0x4CE0, 0x4D00), (AX200, 0x4D00, 0x4CE0)] {
+        let after = |at, v| {
+            let m = model(which);
+            m.0.borrow_mut().far.extend([(0x3440, 0x1000), (at, v)]);
+            let mut pc = Pc::new(m);
+            pc.step(1000);
+            let kept = m.0.borrow().far[&0x3440];
+            (pc.card.state(), kept)
+        };
+        assert_eq!(after(here, 0x1000), (State::Broken("it keeps its state through resets"), 0x1000));
+        assert_eq!(after(here, 1), (State::Works, 0));
+        assert_eq!(after(not_here, 0x1000), (State::Works, 0));
+    }
+}
+
+/// OpenBSD waits for `IWM_CSR_INT_BIT_FH_TX` (1 << 27) for each part, and
+/// 150 ms for the card to wake.
+#[test]
+fn a_card_that_takes_its_time() {
+    for which in [AC7260, AC8265, AC9260] {
+        let m = model(which);
+        m.0.borrow_mut().quiet = true;
+        m.0.borrow_mut().sleepy = 140_000;
+        Pc::ready(m);
+    }
+}
+
+/// `iwm_flip_address`: the 9000 leaves the third address of a frame it took
+/// apart (`IWM_RX_MPDU_MFLG2_AMSDU`, 0x40) back to front; the later ones do
+/// not.
+#[test]
+fn a_frame_taken_apart() {
+    let third = [1, 2, 3, 4, 5, 6];
+    for (which, want) in [(AC9260, [6, 5, 4, 3, 2, 1]), (AX200, third)] {
+        let pc = Pc::ready(model(which));
+        let f = [&[0x88, 2, 0, 0][..], &OWN, &AP, &third, &[0x10, 0, 0x80, 0], &[7; 20]].concat();
+        let mut b = vec![0; 48];
+        (b[0], b[3], b[12]) = (f.len() as u8, 0x40, 3);
+        b.extend(f);
+        let mut got = vec![];
+        pc.card.frame(&mut b, &mut |f, _, _| got.push(f.to_vec()));
+        assert_eq!((&got[0][16..22], got[0][24]), (&want[..], 0));
+    }
+}
+
+/// `iwx_cfg_so_a0_gf4_a0`: its clock takes 12 ms.
+#[test]
+fn the_clock_of_the_ax411() {
+    let m = model((0x51F0, 0x370, 0x1010_D000));
+    let _pc = Pc::ready(m);
+    let m = m.0.borrow();
+    let (_, b) = m.commands.iter().find(|c| c.0 == SOC).unwrap();
+    assert_eq!(b[4..], 12_000u32.to_le_bytes());
 }

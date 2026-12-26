@@ -220,6 +220,8 @@ const WRITE_AT: u64 = 0x460;
 const RX_WRITE_AT: u64 = 0x1C80;
 
 const INT_ALIVE: u32 = 1;
+/// A part of an old one's program was copied.
+const INT_COPIED: u32 = 1 << 27;
 const INT_ERROR: u32 = 1 << 25 | 1 << 29;
 const GP_AWAKE: u32 = 1;
 const GP_ACCESS: u32 = 1 << 3;
@@ -275,6 +277,7 @@ const C_INIT: u32 = 2;
 const C_PNVM: u32 = 4;
 const C_SCAN: u32 = 8;
 const C_LEARNT: u32 = 16;
+const C_COPIED: u32 = 32;
 
 /// How long an answer may take (ms).
 const PATIENCE: u64 = 2000;
@@ -644,6 +647,9 @@ impl<H: Host> Card<H> {
         }
         if int != 0 {
             self.h.w32(INT, int);
+        }
+        if int & INT_COPIED != 0 {
+            self.came.set(self.came.get() | C_COPIED);
         }
         if int & INT_ERROR != 0 {
             self.tables();

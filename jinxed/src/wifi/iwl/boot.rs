@@ -82,6 +82,7 @@ pub fn chip(id: u16, rev: u32, rf: u32) -> Option<Chip> {
     let soc = match id {
         0x34F0 | 0x3DF0 | 0x4DF0 => Soc { late: 3, clock: 1820, ..INSIDE },
         0x43F0 | 0x51F1 | 0x7A70 => SLOW,
+        _ if rf >> 28 & 1 != 0 && third && !old && !six => Soc { clock: 12_000, ..ALONE },
         _ if third || id == 0x2723 => ALONE,
         _ => INSIDE,
     };
@@ -128,7 +129,7 @@ impl<H: Host> Card<H> {
         }
         self.set(GP, GP_ACCESS);
         self.h.delay(2);
-        self.h.until(15_000, || self.h.r32(GP) & (GP_AWAKE | GP_ASLEEP) == GP_AWAKE)
+        self.h.until(150_000, || self.h.r32(GP) & (GP_AWAKE | GP_ASLEEP) == GP_AWAKE)
     }
 
     fn mask(&self) -> u32 {
@@ -327,7 +328,7 @@ impl<H: Host> Card<H> {
         if !chip.third && matches!(chip.old, 0 | 9) {
             let kept = self.far(KEPT_ON);
             if kept != 0xA5A5_A5A0 && kept & 1 << 12 != 0 {
-                if self.far(0xA0_4D00) & 1 != 0 {
+                if self.far(if chip.old == 9 { 0xA0_4CE0 } else { 0xA0_4D00 }) & 1 << 12 != 0 {
                     return Err(Stop::Fault("it keeps its state through resets"));
                 }
                 self.set_far(KEPT_ON, kept & !(1 << 12));

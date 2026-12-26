@@ -268,6 +268,8 @@ impl<H: Host> Card<H> {
                 self.set_far(0xA0_1FF8, self.far(0xA0_1FF8) | 1);
             }
             self.h.w32(FH_INT, COPIED);
+            self.h.w32(INT, INT_COPIED);
+            self.came.set(self.came.get() & !C_COPIED);
             fence(Ordering::SeqCst);
             self.h.w32(0x1E20, 0);
             self.h.w32(0x19C8, to);
@@ -276,7 +278,8 @@ impl<H: Host> Card<H> {
             self.h.w32(0x194C, n);
             self.h.w32(0x1E28, 1 << 20 | 1 << 12 | 3);
             self.h.w32(0x1E20, 1 << 31 | 1 << 20);
-            let done = || self.h.r32(FH_INT) & COPIED != 0;
+            // OpenBSD waits for the second, which `hear` may have seen first.
+            let done = || self.h.r32(FH_INT) & COPIED != 0 || self.h.r32(INT) & INT_COPIED != 0 || self.came.get() & C_COPIED != 0;
             if !self.h.until(3000, done) && !self.wait(1000, done).await? {
                 return Err(Stop::Fault("it does not take its program"));
             }
