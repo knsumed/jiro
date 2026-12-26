@@ -132,7 +132,7 @@ fn playing() -> Stream {
     let mut s = Stream::new(false);
     assert_eq!(s.prepare(), Err(-EBADFD));
     s.shape((480, 1920)).unwrap();
-    assert_eq!(s.start(0), Err(-EBADFD));
+    assert_eq!(s.start(0, true), Err(-EBADFD));
     s.prepare().unwrap();
     s
 }
@@ -140,7 +140,7 @@ fn playing() -> Stream {
 #[test]
 fn a_program_plays() {
     let mut s = playing();
-    assert_eq!(s.start(0), Err(-EPIPE), "nothing to play");
+    assert_eq!(s.start(0, true), Err(-EPIPE), "nothing to play");
     assert_eq!((s.avail(), s.next(5000)), (1920, (0, 1920)));
     let mut rules = [0; 136];
     put64(&mut rules, 16, 480);
@@ -156,9 +156,9 @@ fn a_program_plays() {
     assert_eq!((s.waiting(), s.avail(), s.ready()), (480, 1440, Some(true)));
     s.moved_by(1440, 3);
     assert_eq!((s.avail(), s.ready(), s.next(9)), (0, Some(false), (480, 0)));
-    s.pause(true).unwrap();
+    s.pause(true, true).unwrap();
     assert!(!s.runs());
-    s.pause(false).unwrap();
+    s.pause(false, true).unwrap();
     for at in [480, 960, 1440] {
         assert_eq!(s.card(480, 4), (at, 480));
     }
@@ -183,7 +183,8 @@ fn a_program_records() {
     s.shape((480, 960)).unwrap();
     s.prepare().unwrap();
     assert_eq!((s.avail(), s.ready()), (0, Some(false)));
-    s.wanted(100, 1);
+    assert!(s.wanted(100));
+    s.start(1, true).unwrap();
     assert_eq!(s.state, State::Running);
     assert_eq!(s.card(480, 2), (0, 480));
     assert_eq!((s.ready(), s.next(2000)), (Some(true), (0, 480)));
@@ -193,12 +194,49 @@ fn a_program_records() {
     assert_eq!(s.card(480, 3), (0, 480));
     assert_eq!(s.state, State::Xrun, "no one read it in time");
     s.prepare().unwrap();
-    s.start(4).unwrap();
+    s.start(4, true).unwrap();
     s.card(480, 5);
     assert_eq!((s.drain(6), s.state), (Ok(After::Done), State::Draining));
     assert!(!s.runs());
     s.moved_by(480, 7);
     assert_eq!((s.state, s.may_move()), (State::Setup, Err(-EBADFD)));
+}
+
+#[test]
+fn nothing_records_unasked() {
+    let ready = || {
+        let mut s = Stream::new(true);
+        s.shape((480, 960)).unwrap();
+        s.prepare().unwrap();
+        s
+    };
+    let mut s = ready();
+    // The program's own ways to start it: none does without leave.
+    s.next(480);
+    s.moved_by(0, 1);
+    assert_eq!((s.start(1, false), s.state, s.heard), (Err(-EACCES), State::Prepared, false));
+    s.start(1, true).unwrap();
+    // It fell behind: it may go on. Taken back, paused or stopped: not.
+    s.card(960, 2);
+    s.card(960, 2);
+    s.prepare().unwrap();
+    assert_eq!((s.state, s.heard), (State::Prepared, true));
+    s.start(3, true).unwrap();
+    s.pause(true, false).unwrap();
+    assert!(!s.heard);
+    assert_eq!((s.pause(false, false), s.state), (Err(-EACCES), State::Paused));
+    // One reads, the leave goes, another thread prepares.
+    s.silence();
+    assert_eq!(s.state, State::Xrun);
+    s.prepare().unwrap();
+    assert!(!s.heard && s.wanted(480) && s.start(4, false).is_err() && !s.runs());
+    for stop in [|s: &mut Stream| s.stop(), |s: &mut Stream| s.drain(5).map(|_| ()), |s: &mut Stream| s.pause(true, false)] {
+        let mut s = ready();
+        s.start(4, true).unwrap();
+        stop(&mut s).unwrap();
+        s.prepare().unwrap();
+        assert!(!s.heard && !s.runs());
+    }
 }
 
 #[test]
@@ -209,7 +247,7 @@ fn both_sides_say_where_they_are() {
     put64(&mut p, 80, 240);
     s.sync(&mut p, |ns| ns).unwrap();
     assert_eq!((s.waiting(), s.avail_min, s.state), (960, 240, State::Prepared), "it starts when told");
-    s.start(1_500_000_000).unwrap();
+    s.start(1_500_000_000, true).unwrap();
     s.card(480, 2_500_000_000);
     p.fill(0xFF);
     put32(&mut p, 0, 1 | 2 | 4);
@@ -248,7 +286,9 @@ fn positions_start_again_at_the_boundary() {
         (s.hw, s.appl) = (s.boundary - 480, s.boundary - 480);
         for _ in 0..8 {
             if capture {
-                s.wanted(1, 0);
+                if s.wanted(1) {
+                    s.start(0, true).unwrap();
+                }
                 s.card(480, 0);
             }
             assert_eq!(s.next(480).1, 480);

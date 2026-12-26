@@ -6,7 +6,7 @@
 
 pub mod i386;
 
-use super::abi::{EBADFD, EBUSY, EINVAL, EPIPE};
+use super::abi::{EACCES, EBADFD, EBUSY, EINVAL, EPIPE};
 
 /// Frames a second, and bytes of one.
 pub const RATE: u32 = 48_000;
@@ -287,6 +287,9 @@ pub struct Stream {
     pub moved: u64,
     /// The clock of its times: 0 the day's, 1 since the PC started.
     pub clock: u32,
+    /// It records, and may go on after it fell behind, even now that the
+    /// screen is locked.
+    pub heard: bool,
 }
 
 /// What `pause`, `drain`... leave to do: nothing, or to wait for the end.
@@ -298,7 +301,7 @@ pub enum After {
 
 impl Stream {
     pub const fn new(capture: bool) -> Stream {
-        Stream { capture, state: State::Open, period: 0, buffer: 0, boundary: 0, start: 1, stop: 0, avail_min: 1, appl: 0, hw: 0, started: 0, moved: 0, clock: 0 }
+        Stream { capture, state: State::Open, period: 0, buffer: 0, boundary: 0, start: 1, stop: 0, avail_min: 1, appl: 0, hw: 0, started: 0, moved: 0, clock: 0, heard: false }
     }
 
     /// Gives it a shape: `refine`'s.
@@ -378,20 +381,26 @@ impl Stream {
             State::Open => Err(-EBADFD),
             State::Running => Err(-EBUSY),
             _ => {
+                self.heard &= self.state != State::Paused;
                 (self.state, self.appl, self.hw) = (State::Prepared, 0, 0);
                 Ok(())
             }
         }
     }
 
-    pub fn start(&mut self, now: u64) -> Result<(), i64> {
+    /// `may`: whether the user lets it record, asked just now; for nothing
+    /// if it plays.
+    pub fn start(&mut self, now: u64, may: bool) -> Result<(), i64> {
         if self.state != State::Prepared {
             return Err(-EBADFD);
+        }
+        if self.capture && !may {
+            return Err(-EACCES);
         }
         if !self.capture && self.waiting() == 0 && self.stop < self.boundary {
             return Err(-EPIPE);
         }
-        (self.state, self.started, self.moved) = (State::Running, now, now);
+        (self.state, self.started, self.moved, self.heard) = (State::Running, now, now, self.capture);
         Ok(())
     }
 
@@ -400,16 +409,17 @@ impl Stream {
         if self.state == State::Open {
             return Err(-EBADFD);
         }
-        self.state = State::Setup;
+        (self.state, self.heard) = (State::Setup, false);
         Ok(())
     }
 
     /// Stops once what is queued is played; what was heard can still be
     /// read.
     pub fn drain(&mut self, now: u64) -> Result<After, i64> {
+        self.heard = false;
         match self.state {
             State::Open => return Err(-EBADFD),
-            State::Prepared if !self.capture && self.waiting() > 0 => self.start(now)?,
+            State::Prepared if !self.capture && self.waiting() > 0 => self.start(now, false)?,
             State::Paused => self.state = State::Running,
             _ => {}
         }
@@ -425,12 +435,16 @@ impl Stream {
         }
     }
 
-    pub fn pause(&mut self, on: bool) -> Result<(), i64> {
+    /// `may`: as for `start`. While it pauses it does not record.
+    pub fn pause(&mut self, on: bool, may: bool) -> Result<(), i64> {
         let (from, to) = if on { (State::Running, State::Paused) } else { (State::Paused, State::Running) };
         if self.state != from {
             return Err(-EBADFD);
         }
-        self.state = to;
+        if self.capture && !on && !may {
+            return Err(-EACCES);
+        }
+        (self.state, self.heard) = (to, self.capture && !on);
         Ok(())
     }
 
@@ -442,6 +456,15 @@ impl Stream {
                 Ok(())
             }
             _ => Err(-EBADFD),
+        }
+    }
+
+    /// The user does not let it record any more: it stops as if it had fallen
+    /// behind, from where it has to start again.
+    pub fn silence(&mut self) {
+        self.heard = false;
+        if matches!(self.state, State::Running | State::Paused) {
+            self.state = State::Xrun;
         }
     }
 
@@ -479,15 +502,13 @@ impl Stream {
             self.state = State::Setup;
         }
         if !self.capture && self.state == State::Prepared && self.waiting() >= self.start {
-            let _ = self.start(now);
+            let _ = self.start(now, true);
         }
     }
 
-    /// A program that is to read `n` frames starts a microphone.
-    pub fn wanted(&mut self, n: u64, now: u64) {
-        if self.capture && self.state == State::Prepared && n >= self.start {
-            let _ = self.start(now);
-        }
+    /// Does a program that is to read `n` frames start a microphone?
+    pub fn wanted(&self, n: u64) -> bool {
+        self.capture && self.state == State::Prepared && n >= self.start
     }
 
     /// The program moves its side back (or `forward`) by up to `n` frames;

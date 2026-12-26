@@ -43,6 +43,7 @@ _Static_assert(sizeof(struct hw) == SIZE(608, 604) && sizeof(struct sync) == SIZ
 #define START _IO('A', 0x42)
 #define DROP _IO('A', 0x43)
 #define DRAIN _IO('A', 0x44)
+#define PAUSE _IOW('A', 0x45, int)
 #define READI _IOR('A', 0x51, struct xfer)
 #define WRITEI _IOW('A', 0x50, struct xfer)
 #define ELEM_READ _IOWR('U', 0x12, struct value)
@@ -165,6 +166,10 @@ static int listens(void) {
     const char *mic = "/dev/snd/pcmC0D0c";
     int fd = stream_of(mic, 0, 480), last = 0, e;
     CHECK(fd >= 0, "stream");
+    /* Two that recorded, one stopped since and one paused, ask anew. */
+    int stopped = stream_of(mic, 0, 480), paused = stream_of(mic, 0, 480);
+    CHECK(stopped >= 0 && paused >= 0 && !heard(stopped) && !heard(paused), "two more hear");
+    CHECK(!ioctl(paused, PAUSE, 1), "pause");
     for (int n = 1;; n++) {
         if ((e = heard(fd)) == EPIPE) {
             printf("snd: a break\n");
@@ -176,6 +181,8 @@ static int listens(void) {
         CHECK(other >= 0, "another stream");
         e = heard(other);
         close(other);
+        CHECK(!ioctl(stopped, DROP) && !ioctl(stopped, PREPARE) && heard(stopped) == e, "one that was stopped, as another");
+        if (e == EACCES) CHECK(ioctl(paused, PAUSE, 0) && (errno == EACCES || errno == EBADFD), "a paused one goes on");
         CHECK(!e || e == EACCES, "another one hears or may not");
         if (e != last) printf("snd: another one %s\n", e ? "may not" : "may again");
         else if (e) printf("snd: the first goes on\n");

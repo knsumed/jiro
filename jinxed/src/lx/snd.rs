@@ -34,12 +34,9 @@ struct Sub {
     s: Stream,
     /// Its ring: a memfd, for programs that map it.
     ring: Option<(u8, u16)>,
-    /// It records, by the user's leave: it may go on after it fell behind,
-    /// even now that the screen is locked.
-    heard: bool,
 }
 
-static mut SUBS: [Sub; ALL] = [const { Sub { used: false, gen: 0, s: Stream::new(false), ring: None, heard: false } }; ALL];
+static mut SUBS: [Sub; ALL] = [const { Sub { used: false, gen: 0, s: Stream::new(false), ring: None } }; ALL];
 /// Who waits for each stream, then for the volume to change.
 static mut WAITERS: [Slots; ALL + 1] = [Slots::EMPTY; ALL + 1];
 
@@ -87,7 +84,7 @@ pub fn open(what: Snd, nonblock: bool) -> Result<Fd, i64> {
     });
     let id = range.start + i.ok_or(-EBUSY)?;
     let s = &mut subs()[id];
-    *s = Sub { used: true, gen: s.gen.wrapping_add(1), s: Stream::new(capture), ring: None, heard: false };
+    *s = Sub { used: true, gen: s.gen.wrapping_add(1), s: Stream::new(capture), ring: None };
     Ok(Fd::Pcm { id: id as u8, gen: s.gen, nonblock })
 }
 
@@ -224,18 +221,18 @@ pub fn held() -> bool {
 pub fn silence() {
     for id in PLAYS..ALL {
         let s = &mut subs()[id];
-        s.heard = false;
-        let _ = s.s.fail();
+        s.s.silence();
         wake(id);
     }
 }
 
-/// Before stream `id` starts to record.
+/// Whether stream `id` may start to record: what `Stream::start` wants to
+/// know, at once after this. It may wait for the user's answer.
 fn begin(lx: &mut Lx, id: u8, gen: u16) -> Result<(), i64> {
-    let heard = |s: &mut Sub| s.heard && crate::ui::locked();
-    if !sub(id, gen).is_some_and(heard) {
+    let heard = sub(id, gen).is_some_and(|s| s.s.heard);
+    if !heard || !crate::ui::locked() {
         super::video::allowed(lx, camera::HEAR)?;
-        if !core::mem::replace(&mut sub(id, gen).ok_or(-EBADFD)?.heard, true) {
+        if !heard {
             camera::hears(&lx.exe);
         }
     }
@@ -390,17 +387,12 @@ fn set_shape(s: &mut Sub, p: &mut [u8; alsa::PARAMS]) -> Result<i64, i64> {
 pub fn pcm(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i64> {
     let Some(&mut Fd::Pcm { id, gen, nonblock }) = lx.fds.get(fd) else { return Err(-EINVAL) };
     let s = sub(id, gen).ok_or(-EBADFD)?;
-    let starts = match s.s.state {
-        State::Prepared => matches!(r, req::START | req::READI),
-        State::Paused => r == req::PAUSE && at == 0,
-        _ => false,
-    };
-    if s.s.capture && starts {
+    let starts = s.s.capture && (r == req::START && s.s.state == State::Prepared || r == req::PAUSE && at == 0 && s.s.state == State::Paused);
+    if starts {
         begin(lx, id, gen)?;
     }
-    if matches!(r, req::DROP | req::DRAIN | req::HW_FREE) {
-        s.heard = false;
-    }
+    // It may be another's after a wait.
+    let s = sub(id, gen).ok_or(-EBADFD)?;
     let now = misc::mono_ns();
     // Its times are the program's clock's: the day's, or since the start.
     let ahead = if s.s.clock == 0 { misc::real_ns() - now } else { 0 };
@@ -428,9 +420,9 @@ pub fn pcm(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i64>
         req::CHANNEL_INFO => alsa::channel_info(arg(lx, root, at)?)?,
         req::PREPARE => s.s.prepare()?,
         req::RESET => s.s.check()?,
-        req::START => s.s.start(now)?,
+        req::START => s.s.start(now, starts)?,
         req::DROP => s.s.stop()?,
-        req::PAUSE => s.s.pause(at != 0)?,
+        req::PAUSE => s.s.pause(at != 0, starts)?,
         req::XRUN => s.s.fail()?,
         req::REWIND | req::FORWARD => {
             let n = arg::<8>(lx, root, at)?;
@@ -478,7 +470,15 @@ fn transfer(lx: &mut Lx, root: u64, (id, gen): (u8, u16), nonblock: bool, buf: u
         if let Err(e) = s.s.may_move() {
             break e;
         }
-        s.s.wanted(frames, misc::mono_ns());
+        if s.s.wanted(frames) {
+            if let Err(e) = begin(lx, id, gen) {
+                break e;
+            }
+            if let Some(s) = sub(id, gen) {
+                let _ = s.s.start(misc::mono_ns(), true);
+            }
+            continue;
+        }
         let (at, n) = s.s.next(frames - done);
         if n == 0 {
             if nonblock {
