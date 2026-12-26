@@ -7,6 +7,7 @@ mod arch;
 mod console;
 mod cputime;
 mod cursor;
+mod camera;
 mod firewall;
 mod disk;
 mod block;
@@ -392,6 +393,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     }
     let net = netdev::init(process::frames(), regions);
     firewall::init();
+    camera::init();
     let _ = match net {
         Some((name, [a, b, c, d, e, f])) => {
             writeln!(log, "network: {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", name, a, b, c, d, e, f)

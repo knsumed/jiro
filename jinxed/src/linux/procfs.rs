@@ -436,6 +436,7 @@ const DEV: &[Entry] = &[
     ("stdout", What::Link(Link::To("/proc/self/fd/1"))),
     ("tty", What::Device),
     ("urandom", What::Device),
+    ("video0", What::Device),
     ("zero", What::Device),
 ];
 

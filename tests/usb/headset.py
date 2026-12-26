@@ -177,7 +177,7 @@ class Headset:
                 self.mic += 1
                 out += (struct.pack("<i", v << 8)[:3] * 2) if self.two else struct.pack("<h", v)
             self.send(ISO, struct.pack("<BBH", 0x82, 0, len(out)) + out)
-        if 0x81 in self.streams:
+        if 0x81 in self.streams and not self.mic_only:
             # Frames in 125 us, in 16.16; frames in a ms, in 10.14.
             v = struct.pack("<I", int(48.1 / 8 * 65536)) if self.two else struct.pack("<I", int(43.95 * 16384))[:3]
             self.send(ISO, struct.pack("<BBH", 0x81, 0, len(v)) + v)
@@ -210,6 +210,7 @@ class Headset:
             self.send(ENDPOINTS, self.endpoints())
             self.send(ALT_STATUS, bytes([0, d[0], d[1]]), id)
         elif kind == START_ISO:
+            print(f"stream {d[0]:x}")
             self.streams.add(d[0])
             self.send(ISO_STATUS, bytes([0, d[0]]), id)
         elif kind == STOP_ISO:
@@ -275,4 +276,5 @@ def main():
     print(f"fed {h.frames / max(h.packets, 1):.3f} frames a packet, {h.packets} packets, {h.odd} odd")
 
 
-main()
+if __name__ == "__main__":
+    main()

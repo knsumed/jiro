@@ -527,6 +527,7 @@ pub fn on_tick(from_program: bool) {
     crate::sound::tick();
     crate::serial::drain();
     crate::input::tick(now_ms());
+    crate::camera::tick(now_ms());
     crate::netdev::poll();
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());
@@ -712,6 +713,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         stop_below(slot);
     }
     crate::sound::ended(t.id, outcome);
+    crate::camera::ended(t.id);
     crate::netdev::ended(t.id);
     let session = crate::lx::bus::ended(t.id) && outcome == Outcome::Exited(0);
     // What it ran apart does not go on without it; and it waits for all of

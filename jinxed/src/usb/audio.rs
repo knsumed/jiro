@@ -104,7 +104,7 @@ pub struct Found {
 }
 
 /// The descriptors of `desc`, one after the other.
-fn each(desc: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
+pub(super) fn each(desc: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
     let mut rest = desc;
     core::iter::from_fn(move || {
         let len = *rest.first()? as usize;
@@ -117,11 +117,11 @@ fn each(desc: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
     })
 }
 
-fn byte(d: &[u8], at: usize) -> u8 {
+pub(super) fn byte(d: &[u8], at: usize) -> u8 {
     d.get(at).copied().unwrap_or(0)
 }
 
-fn word(d: &[u8], at: usize) -> u16 {
+pub(super) fn word(d: &[u8], at: usize) -> u16 {
     byte(d, at) as u16 | (byte(d, at + 1) as u16) << 8
 }
 

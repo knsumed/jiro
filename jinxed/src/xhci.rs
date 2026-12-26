@@ -2,7 +2,7 @@
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks
 //! (`usbdisk`), up to 64 KiB at a time through pages of their own;
 //! one network device (`net`), one Bluetooth adapter (`bt`), one Wi-Fi adapter
-//! (`wifi`), and sound cards (`audio`). What is plugged in after boot is taken when the
+//! (`wifi`), sound cards (`audio`), and a webcam (`video`). What is plugged in after boot is taken when the
 //! timer sees the port change, and let go of when unplugged (`usbbus`):
 //! its slot and pages are given back.
 //! The controller is set up at boot; then the timer reads its event ring
@@ -30,6 +30,7 @@ mod bt;
 mod inputs;
 pub mod net;
 mod uas;
+pub mod video;
 pub mod wifi;
 
 const MAX_DEVICES: usize = input::MAX;
@@ -136,6 +137,7 @@ struct Xhci {
     stranger: Option<(u32, (u16, u16), &'static str)>,
     /// Sound cards, the last one plugged in first.
     audio: [Option<audio::Audio>; audio::MAX],
+    video: Option<video::Video>,
     /// `total` when the network device was first asked something.
     net_from: u64,
     /// How many polls the last `wait` took, and all of them.
@@ -335,6 +337,7 @@ impl Xhci {
             wifi: None,
             stranger: None,
             audio: [const { None }; audio::MAX],
+            video: None,
             net_from: 0,
             polls: 0,
             total: 0,
@@ -674,17 +677,35 @@ impl Xhci {
         let has_inputs = inputs[0].is_some() && !known.is_some_and(|(_, i)| matches!(i.class, Class::Hub | Class::Storage));
         let config = desc[5];
         if lan.is_none() {
-            if let Some(f) = self.find_audio(&mut ep0, slot, buf, speed) {
-                if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
+            let camera = self.find_video(frames, &mut ep0, slot, buf, speed);
+            let sound = self.find_audio(&mut ep0, slot, buf, speed);
+            if let Some(config) = sound.map(|f| f.config).or(camera.map(|c| c.0.config)) {
+                if !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
                     return None;
                 }
-                // The keys of a headset, or a keyboard with a sound card in
-                // it: both, each with its own buffer.
+                // The keys of a headset or a camera, or a keyboard with a
+                // sound card in it: both, each with its own buffer.
                 let keys = has_inputs.then(|| self.state.page_for(frames, slot)).flatten();
                 let keys = keys.and_then(|buf| self.inputs(frames, at, slot, input, &mut ep0, buf, &inputs, found));
-                let sound = self.audio(frames, at, slot, f, keys.unwrap_or(1), input, ep0, buf);
+                if let Some(c) = camera {
+                    self.video(at, slot, c, input, buf);
+                }
+                // A webcam's microphone is a sound card like others: what is
+                // asked of either goes by one of them.
+                let last = keys.unwrap_or(1);
+                let sound = sound.and_then(|f| self.audio(frames, at, slot, f, last, input, &mut ep0, buf));
                 found.sounds += sound.is_some() as u32;
-                return sound.or(keys.map(|_| ()));
+                let video = self.video.as_mut().filter(|_| camera.is_some());
+                let has_video = video.is_some();
+                let mut ep0 = Some(ep0);
+                if let Some(v) = video {
+                    v.last = sound.unwrap_or(last);
+                    v.ep0 = if sound.is_none() { ep0.take() } else { None };
+                }
+                if sound.is_some() {
+                    self.audio[0].as_mut()?.ep0 = ep0;
+                }
+                return (has_video || sound.is_some() || keys.is_some()).then_some(());
             }
         }
         if lan.is_none() && known.is_none() && !has_inputs {
@@ -891,6 +912,7 @@ impl Bus for Xhci {
                 *a = None;
             }
         }
+        self.video.take_if(|v| v.slot == slot);
         let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
         // A slot the controller still has keeps its context where it was.
         if done {
@@ -961,6 +983,9 @@ impl Xhci {
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
             if let Some(a) = self.audio.iter_mut().flatten().find(|a| a.slot == t.slot()) {
                 a.handle(self.db, t, now);
+            }
+            if let Some(v) = self.video.as_mut().filter(|v| v.slot == t.slot()) {
+                v.handle(t, now);
             }
             return false;
         };

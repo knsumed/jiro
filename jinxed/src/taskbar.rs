@@ -17,7 +17,7 @@
 
 use crate::appearance::glass;
 use crate::desktop::{Item, APPS, MORE, TITLE_MAX};
-use crate::gfx::{self, Rect};
+use crate::gfx::{self, Canvas, Color, Rect};
 use crate::launchers;
 use lang::tr;
 
@@ -339,6 +339,8 @@ pub struct Layout {
     pub show_desktop: Option<Rect>,
     pub bell: Rect,
     pub control: Rect,
+    /// There as long as a program sees through the camera.
+    pub camera: Option<Rect>,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
     /// the dock then). Empty in the classic look.
     pub top: Rect,
@@ -362,6 +364,28 @@ pub const TOP_CLOCK_W: i32 = 17 * 8 + 20;
 pub const GROW: i32 = 10;
 /// The name over an icon: its height, and the room for the longest.
 pub const TIP_H: i32 = 26;
+
+static CAMERA: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Does the taskbar say that the camera is on?
+pub fn camera_on() -> bool {
+    CAMERA.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// True if that is news.
+pub fn say_camera(on: bool) -> bool {
+    CAMERA.swap(on, core::sync::atomic::Ordering::Relaxed) != on
+}
+
+/// The sign for it in `r`: a camera, in the red of what records.
+pub fn camera_sign(c: &mut Canvas, r: Rect) {
+    const RED: Color = 0xff4d4d;
+    let (x, y) = (r.x + (r.w - 17) / 2, r.y + (r.h - 10) / 2);
+    c.round(Rect::new(x, y, 12, 10), 2, RED, 255);
+    for i in 0..4 {
+        c.fill(Rect::new(x + 13 + i, y + 4 - i, 1, 2 + 2 * i), RED);
+    }
+}
 
 fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let n = launchers.max(1) as i32;
@@ -387,6 +411,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let volume = take(c.volume, VOLUME_W);
     let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
     let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+    let camera = take(camera_on(), CONTROL);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
     let work = match c.edge {
@@ -408,6 +433,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         show_desktop,
         bell,
         control,
+        camera,
         top: Rect::new(0, 0, w, TOP_H),
         work,
         first,
@@ -431,7 +457,8 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         edge: c.edge,
         screen: (w, h),
         bar,
-        shown: shown || c.visibility == Visibility::Always,
+        // Hidden, it could not say so.
+        shown: shown || c.visibility == Visibility::Always || camera_on(),
         arcane: Rect::EMPTY,
         volume: None,
         battery: None,
@@ -440,6 +467,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         top: Rect::EMPTY,
         bell: Rect::EMPTY,
         control: Rect::EMPTY,
+        camera: None,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
@@ -464,6 +492,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+        l.camera = take(camera_on(), CONTROL);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
         if c.centred {
@@ -484,6 +513,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.volume = take(c.volume, VOLUME_W);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
+        l.camera = take(camera_on(), CONTROL);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;
         if c.centred {

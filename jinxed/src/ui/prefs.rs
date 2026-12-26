@@ -482,16 +482,20 @@ fn let_in(out: &mut [Open; MAX_OPEN]) -> usize {
     let mut n = 0;
     for (port, path) in crate::firewall::rules().each() {
         if let Some(o) = out.get_mut(n) {
-            // The end of a long path says more than its start.
-            let more = path.chars().count().saturating_sub(NAME_MAX - 3);
-            let end = path.char_indices().nth(more).map_or("", |c| &path[c.0..]);
-            let mut to = settings::draw::Buf::<{ 4 * NAME_MAX }>::new();
-            let _ = write!(to, "{}{}", if more > 0 { "…" } else { "" }, end);
-            *o = Open { port, to: Name::new(to.as_str()) };
+            *o = Open { port, to: end_of(path) };
         }
         n += 1;
     }
     n
+}
+
+/// The end of a long path, which says more than its start.
+fn end_of(path: &str) -> Name {
+    let more = path.chars().count().saturating_sub(NAME_MAX - 3);
+    let end = path.char_indices().nth(more).map_or("", |c| &path[c.0..]);
+    let mut to = settings::draw::Buf::<{ 4 * NAME_MAX }>::new();
+    let _ = write!(to, "{}{}", if more > 0 { "…" } else { "" }, end);
+    Name::new(to.as_str())
 }
 
 /// What arcane's disk says of its health, asked again after a minute: the page
@@ -546,6 +550,8 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let n = services(&mut svc);
     let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
     let n_open = let_in(&mut ports);
+    let mut seers = [Name::EMPTY; MAX_SERVICES];
+    let n_seers = seers.iter_mut().zip(crate::camera::allowed()).map(|(s, path)| *s = end_of(path)).count();
     let bluetooth = crate::bluetooth::view();
     let p = &ui.prefs;
     wifi::with_air(|air| {
@@ -560,6 +566,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         wall: crate::firewall::rules().on,
         open: &ports[..n_open.min(MAX_OPEN)],
         n_open,
+        seers: &seers[..n_seers],
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         air: *air,
@@ -660,6 +667,11 @@ fn apply(ui: &mut Ui, e: Effect) {
                 _ => crate::firewall::set_on(matches!(e, Effect::Wall(true))),
             };
             if !kept {
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
+            }
+        }
+        Effect::Blind(i) => {
+            if !crate::camera::forbid(i) {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
         }

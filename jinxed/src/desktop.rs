@@ -212,6 +212,7 @@ pub enum Kind {
     Music,
     Monitor,
     Calc,
+    Camera,
     /// The pictures' window, and the one where a file is chosen: they are
     /// in no menu, but have icons.
     View,
@@ -338,6 +339,7 @@ pub enum Item {
     Music,
     Monitor,
     Calc,
+    Camera,
     /// A program listed in the menu besides these (`launchers`).
     Listed(u8),
 }
@@ -351,7 +353,7 @@ pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Settings, "settings", "system settings"),
 ];
 /// The first ones beside them, in the column of what is installed.
-pub const MORE: [(Item, &str); 4] = [(Item::Store, "store"), (Item::Music, "music"), (Item::Monitor, "monitor"), (Item::Calc, "calc")];
+pub const MORE: [(Item, &str); 5] = [(Item::Store, "store"), (Item::Music, "music"), (Item::Monitor, "monitor"), (Item::Calc, "calc"), (Item::Camera, "camera")];
 pub const PLACES: [(Item, &str); 2] = [(Item::Home, "home"), (Item::System, "system")];
 
 /// The menu's parts, top to bottom.
@@ -506,6 +508,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Music => Some(Item::Music),
         Kind::Monitor => Some(Item::Monitor),
         Kind::Calc => Some(Item::Calc),
+        Kind::Camera => Some(Item::Camera),
         Kind::Listed(l) => Some(Item::Listed(l)),
     }
 }

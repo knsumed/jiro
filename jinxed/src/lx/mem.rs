@@ -563,6 +563,11 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
                 (off, shared) = (at, Some((mem, gen, false)));
                 None
             }
+            Some(&mut Fd::Camera { open, .. }) => {
+                let (mem, gen) = super::video::mapping(open, off, len).and_then(|m| if fl & MAP_SHARED != 0 { Ok(m) } else { Err(-EINVAL) })?;
+                (off, shared) = (0, Some((mem, gen, false)));
+                None
+            }
             Some(Fd::Mem { id, gen, ro, .. }) => {
                 let (id, gen, ro) = (*id, *gen, *ro);
                 if off.checked_add(len).is_none_or(|e| e > super::memfd::SIZE_MAX) {

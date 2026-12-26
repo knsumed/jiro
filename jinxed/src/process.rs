@@ -78,6 +78,7 @@ pub const SYS_DATE: u64 = 58;
 pub const SYS_PLAY: u64 = 59;
 pub const SYS_MACHINE: u64 = 60;
 pub const SYS_STOP: u64 = 61;
+pub const SYS_CAMERA: u64 = 62;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -995,6 +996,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Ok(id) if sched::trusted() && ui::has_keys(sched::current_id()) && sched::stop(id).is_ok() => 0,
             _ => FAIL,
         },
+        SYS_CAMERA => crate::camera::call(a1, a2, user_room(s, a2).filter(|_| a1 == 2)),
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
         SYS_ALONE if a1 != 0 => user_path(s, a1).is_some_and(|p| !crate::lx::in_use(p.as_str())) as u64,
         SYS_ALONE => sched::alone() as u64,

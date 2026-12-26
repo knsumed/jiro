@@ -37,6 +37,7 @@ pub struct Seen {
     queues: u64,
     snd: u64,
     drm: u64,
+    camera: Option<u32>,
     /// Terminals: the masters, and the other ends.
     ptys: [u64; 2],
     opens: opens::Set,
@@ -69,6 +70,7 @@ impl Seen {
             Fd::Queue { id, gen, .. } if mq::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.queues), id as usize),
             Fd::Pcm { id, gen, .. } if snd::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.snd), id as usize),
             Fd::Drm { id, gen, .. } if drm::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.drm), id as usize),
+            Fd::Camera { open, .. } if crate::camera::file() == Some(open) => self.camera = Some(open),
             _ => {}
         }
     }
@@ -142,7 +144,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, queues: 0, snd: 0, drm: 0, ptys: [0; 2],
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, queues: 0, snd: 0, drm: 0, camera: None, ptys: [0; 2],
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {
@@ -192,6 +194,7 @@ pub fn collect() {
         // Before the memory they play from.
         snd::sweep(&s);
         drm::sweep(&s);
+        crate::camera::sweep(s.camera);
         memfd::sweep(&s);
         pty::sweep(&s);
         super::opens::sweep(&s.opens);
@@ -244,6 +247,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Queue { id, gen, .. } => mq::events(id, gen),
         Fd::Pcm { id, gen, .. } => snd::events(id, gen),
         Fd::Ctl { seen, .. } => snd::volume_events(seen),
+        Fd::Camera { open, .. } => super::video::events(open),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
         Fd::Input { id, gen, seen, .. } => pad::events(id, gen, seen),
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
@@ -281,6 +285,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Queue { id, .. } => mq::watch(id),
         Fd::Pcm { id, .. } => snd::watch(id),
         Fd::Ctl { .. } => snd::watch_volume(),
+        Fd::Camera { .. } => super::video::watch(),
         Fd::Signals { mask, .. } => signal::watch(mask),
         Fd::Pid { .. } => super::jobs::watch(),
         Fd::Input { .. } => pad::watch(),
@@ -308,6 +313,7 @@ pub fn unwatch(slot: usize) {
     notify::ended(slot);
     mq::ended(slot);
     snd::ended(slot);
+    super::video::ended(slot);
     signal::unwatch(slot);
     pad::ended(slot);
     epoll::ended(slot);

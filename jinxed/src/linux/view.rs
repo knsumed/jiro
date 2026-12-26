@@ -47,6 +47,8 @@ pub struct View {
     pub net: bool,
     /// It may play sound and listen to the microphone.
     pub sound: bool,
+    /// It may ask to see through the camera.
+    pub camera: bool,
     /// The task that answers on its bus (any, from `read`); 0: it has none.
     pub bus: u32,
 }
@@ -80,15 +82,15 @@ impl View {
         Path::from_str("/dev/input").is_some_and(|p| self.arcane(&p).is_ok_and(|p| within(p.as_str(), abi::PADS).is_some()))
     }
 
-    pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, sound: false, bus: 0 };
+    pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, sound: false, camera: false, bus: 0 };
 
     /// Reads what `flat` asks for, one thing a line, its parts between
     /// tabs: `root PATH`, then `see AT PATH`, `open AT PATH`,
-    /// `file AT PATH`, `net`, `sound` and `bus`. Other lines are for who starts the
+    /// `file AT PATH`, `net`, `sound`, `camera` and `bus`. Other lines are for who starts the
     /// program. None: a line is wrong, or shows what no program may see. In
     /// place: a view is too big for jinxed's stack.
     pub fn read(&mut self, text: &str) -> Option<()> {
-        (self.n, self.net, self.sound, self.bus) = (Cell::new(0), false, false, 0);
+        (self.n, self.net, self.sound, self.camera, self.bus) = (Cell::new(0), false, false, false, 0);
         let path = |p: Option<&str>| whole(p?).filter(|p| !fs::has_private(p.as_str()));
         let mut lines = text.lines();
         self.root = path(lines.next()?.strip_prefix("root\t"))?;
@@ -104,6 +106,10 @@ impl View {
                 }
                 "sound" => {
                     self.sound = true;
+                    continue;
+                }
+                "camera" => {
+                    self.camera = true;
                     continue;
                 }
                 "bus" => {
@@ -214,6 +220,7 @@ pub fn path(view: Option<&View>, cwd: &Path, p: &[u8]) -> Result<abi::Target, i6
     let full = fs::resolve(&v.shown(cwd.as_str()), s).map_err(|_| -ENAMETOOLONG)?;
     match abi::device(full.as_str()) {
         Some(abi::Target::Snd(_)) if !v.sound => Err(-abi::ENOENT),
+        Some(abi::Target::Camera) if !v.camera => Err(-abi::ENOENT),
         Some(abi::Target::Gpu) => Err(-abi::ENOENT),
         // Gamepads, if it is shown their folder.
         Some(abi::Target::Pad(_)) if !v.pads() => Err(-abi::ENOENT),

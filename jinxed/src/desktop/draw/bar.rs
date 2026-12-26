@@ -48,6 +48,9 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     widgets(c, a, s, l);
     crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, s.list);
     crate::control::button(c, l.control, s.control, false);
+    if let Some(r) = l.camera {
+        crate::taskbar::camera_sign(c, r);
+    }
     if let Some(u) = under {
         let mut border = [line; 4];
         border[arcane_corner] = accent();

@@ -42,6 +42,7 @@ pub mod snd;
 pub mod sock;
 mod sysv;
 mod timers;
+pub mod video;
 pub mod tty;
 
 use core::fmt::Write;
