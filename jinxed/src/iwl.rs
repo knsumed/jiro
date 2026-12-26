@@ -218,3 +218,23 @@ pub fn lack(what: &mut Buf<64>) -> Option<&'static str> {
         _ => key!("the Wi-Fi adapter is starting"),
     })
 }
+
+/// Feature `iwl-files`, for the boot tests alone: the smallest and the largest
+/// of Intel's files, unpacked as for a card.
+#[cfg(feature = "iwl-files")]
+pub fn check(log: &mut dyn Write) {
+    let Some(dev) = pci::devices().next() else { return };
+    // Nothing here reads or writes registers.
+    let card = Card::new(Pc { regs: Regs(0), dev }, 0);
+    for name in ["iwlwifi-3160-17.ucode", "iwlwifi-8265-36.ucode"] {
+        let start = crate::rng::tsc();
+        let _ = match card.whole(name) {
+            Some(b) => {
+                let _ = write!(log, "iwl-files: {name}, {} bytes, ", b.len());
+                jinxed::sha256::digest(b).iter().for_each(|b| _ = write!(log, "{b:02x}"));
+                writeln!(log, ", {} ms", crate::arch::clock::us_since(start) / 1000)
+            }
+            None => writeln!(log, "iwl-files: {name} DAMAGED"),
+        };
+    }
+}

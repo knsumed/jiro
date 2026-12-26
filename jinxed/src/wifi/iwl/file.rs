@@ -130,6 +130,15 @@ impl<H: Host> Card<H> {
         Ok(())
     }
 
+    /// The file `name`, unpacked as for a card: for the boot tests.
+    #[cfg(feature = "iwl-files")]
+    pub fn whole(&self, name: &'static str) -> Option<&[u8]> {
+        self.unpack(name).ok()?;
+        let (own, len) = self.unpacked.get();
+        // SAFETY: `unpack` filled as much of the driver's own pages.
+        (own == name).then(|| unsafe { core::slice::from_raw_parts(self.room[2].get().0 as *const u8, len as usize) })
+    }
+
     /// All of `to`, from `at` on in the file.
     pub(super) fn exact(&self, name: &str, at: u32, to: &mut [u8]) -> Did {
         if self.read(name, at, to) == Some(to.len()) { Ok(()) } else { Err(DAMAGED) }

@@ -5115,6 +5115,19 @@ else
   echo "SKIP [wifi] no program for the adapter (tools/make-wifi.sh), or no Python with cryptography"
 fi
 
+# wifi-intel: QEMU has none of Intel's Wi-Fi cards, but jinxed unpacks two of
+# their files (feature iwl-files): each is Intel's own again.
+if [ -d build/wifi-intel-packed ]; then
+  IMG=build/arcane-iwl.img JINXED_FEATURES=iwl-files tools/build.sh >/dev/null || { echo "FAIL: iwl-files build"; exit 1; }
+  boot build/arcane-iwl.img wifi-intel until:iwlwifi-8265-36.ucode
+  for f in iwlwifi-3160-17.ucode iwlwifi-8265-36.ucode; do
+    serial_has wifi-intel "iwl-files: $f, $(stat -c %s "build/wifi-intel/$f") bytes, $(sha256sum "build/wifi-intel/$f" | cut -d' ' -f1)"
+  done
+  rm -f build/arcane-iwl.img
+else
+  echo "SKIP [wifi-intel] no files for Intel's Wi-Fi"
+fi
+
 # wifi-realtek: Realtek's sticks, made of software too (tests/usb/rtwifi.py):
 # the first with WPA3, a hostile neighbour, transfers that lie, a register
 # that is refused, unplugged, WPA2, a suspend; the others join a network that

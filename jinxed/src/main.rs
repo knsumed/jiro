@@ -430,6 +430,8 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let _ = writeln!(log, "keyboard: on ({})", label);
     let _ = writeln!(log, "time zone: {}", jinxed::region::ZONES[jinxed::region::zone()].0);
 
+    #[cfg(feature = "iwl-files")]
+    iwl::check(&mut log);
     #[cfg(feature = "panic-test")]
     unsafe {
         let _ = writeln!(log, "panic-test: reading address 0");
