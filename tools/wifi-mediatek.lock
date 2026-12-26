@@ -1,0 +1,14 @@
+# The programs that MediaTek's Wi-Fi chips MT7920, MT7921 and MT7922 run, from
+# linux-firmware: MediaTek lets them be passed on with its licence, which goes
+# on the disk with them. Not a part of jinxed: they run in the chip. Fetched
+# by tools/make-wifi-mediatek.sh.
+# tag of linux-firmware
+20250509
+# sha256 and name
+a90d3f66704d85889945fec5525ea77622549da83aced1aac99828383f8f1805 LICENCE.mediatek
+1a25219dd5d51b714754603bae351f4acf093efb98f1aec290367fa678c9e474 WIFI_MT7922_patch_mcu_1_1_hdr.bin
+65bb2b993ed98876d6c115c295c2c773f74431761177139bea23409145402aec WIFI_MT7961_patch_mcu_1_2_hdr.bin
+ddd91ec6abe61883313ff336d3deb789b000646ce940b27e2126175ab07d3adb WIFI_MT7961_patch_mcu_1a_2_hdr.bin
+98b319580ecf7a40d9c08a2217fdcab7dacddfcd35aed4c74307dab257b818ec WIFI_RAM_CODE_MT7922_1.bin
+78707a2ad29587cded8696b108b9abfb88e0ea6b60b08cfa22b3b42e67def00a WIFI_RAM_CODE_MT7961_1.bin
+b0f3a8a8644be799b73df7a200d6a80932a055fff1791f65238677119834a5f3 WIFI_RAM_CODE_MT7961_1a.bin
