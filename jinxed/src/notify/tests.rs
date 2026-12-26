@@ -264,11 +264,35 @@ fn where_they_are() {
 }
 
 #[test]
+fn a_question_that_slides_takes_no_click() {
+    let mut n = Notes::new();
+    let above = n.send(3, "x", false, "title\ta", T, 0).unwrap();
+    let id = n.own("let it hear?", "/a", "allow", "camera 1", T, 0);
+    n.tick(0, false, None);
+    n.settle(0);
+    assert!(!n.just_came(id, 1000));
+    // The program takes its own away, or makes it taller.
+    n.send(3, "x", false, &format!("title\tb\nreplace\t{above}"), T, 2000).unwrap();
+    assert!(!n.just_came(id, 2000), "it moved nothing");
+    n.send(3, "x", false, &format!("title\tb\ntext\tmore\nreplace\t{above}"), T, 2000).unwrap();
+    assert!(n.just_came(id, 2000));
+    n.settle(2010);
+    assert!(n.just_came(id, 3009) && !n.just_came(id, 3010));
+    n.close(3, above);
+    assert!(n.just_came(id, 9000), "before anything was drawn");
+    n.settle(9000);
+    assert!(n.just_came(id, 9999) && !n.just_came(id, 10_000));
+}
+
+#[test]
 fn a_question_takes_no_click_at_once() {
     let mut n = Notes::new();
     let id = n.own("let others in?", "port 80", "allow", "firewall 1", T, 5000);
+    n.settle(5000);
     assert!(n.just_came(id, 5999) && !n.just_came(id, 6000), "in the list already");
+    n.settle(9000);
     n.tick(9000, false, None);
+    n.settle(9000);
     assert!(n.just_came(id, 9999) && !n.just_came(id, 10_000), "it shows now");
     assert!(n.of_own("firewall 1").is_some() && n.of_own("firewall 2").is_none());
     // A program's own words are never one of jinxed's.

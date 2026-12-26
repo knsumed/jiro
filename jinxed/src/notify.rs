@@ -241,6 +241,9 @@ pub struct Notes {
     /// `(task, notification, what)`.
     events: [(u32, u32, u8); EVENTS],
     ne: usize,
+    /// Some moved since `settle`, and when the last ones did.
+    stirred: bool,
+    settled: u64,
 }
 
 impl Default for Notes {
@@ -252,7 +255,7 @@ impl Default for Notes {
 impl Notes {
     pub const fn new() -> Notes {
         const S: Sender = Sender { task: 0, left: 0, at: 0 };
-        Notes { list: [NONE; KEPT], n: 0, last_id: 0, unread: 0, senders: [S; SENDERS], all: S, events: [(0, 0, 0); EVENTS], ne: 0 }
+        Notes { list: [NONE; KEPT], n: 0, last_id: 0, unread: 0, senders: [S; SENDERS], all: S, events: [(0, 0, 0); EVENTS], ne: 0, stirred: false, settled: 0 }
     }
 
     /// Oldest first.
@@ -356,6 +359,9 @@ impl Notes {
         let old = self.at(replace).filter(|&i| replace != 0 && note.from != 0 && self.list[i].from == note.from);
         if let Some(i) = old {
             note.id = replace;
+            // As tall as before, it moves no other: one that shows how far
+            // something is changes all the time.
+            self.stirred |= draw::toast_h(&self.list[i]) != draw::toast_h(&note);
             if self.list[i].state == State::Shown {
                 (note.state, note.since) = (State::Shown, now);
                 self.list[i] = note;
@@ -380,11 +386,13 @@ impl Notes {
         (note.state, note.since) = (State::Waiting, now);
         self.list[self.n] = note;
         self.n += 1;
+        self.stirred = true;
         self.unread = self.unread.saturating_add(1);
         note.id
     }
 
     fn forget(&mut self, i: usize) {
+        self.stirred = true;
         self.list.copy_within(i + 1..self.n, i);
         self.n -= 1;
         self.unread = self.unread.min(self.n as u32);
@@ -415,6 +423,7 @@ impl Notes {
     /// The one at `i` does not show any more: it is in the list, if it is
     /// kept.
     fn hide(&mut self, i: usize) {
+        self.stirred = true;
         self.list[i].state = State::Past;
         if self.list[i].passing {
             self.over(i, EXPIRED);
@@ -443,7 +452,15 @@ impl Notes {
     /// Did `id` just come, or come in sight? A click on it then may have been
     /// for what was there before.
     pub fn just_came(&self, id: u32, now: u64) -> bool {
-        self.at(id).is_some_and(|i| now < self.list[i].since + SETTLE_MS)
+        self.stirred || self.at(id).is_some_and(|i| now < self.list[i].since.max(self.settled) + SETTLE_MS)
+    }
+
+    /// Before the notes are looked at or drawn at `now`: those that slid are
+    /// in their new places from now on.
+    pub fn settle(&mut self, now: u64) {
+        if core::mem::take(&mut self.stirred) {
+            self.settled = now;
+        }
     }
 
     /// The user is done with one.
@@ -534,7 +551,7 @@ impl Notes {
                 i = self.at(id).unwrap_or(0);
             }
             (self.list[i].state, self.list[i].since) = (State::Shown, now);
-            changed = true;
+            (self.stirred, changed) = (true, true);
         }
         changed
     }

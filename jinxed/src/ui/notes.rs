@@ -343,6 +343,7 @@ pub(super) fn poll(ui: &mut Ui, now: u64) {
         _ => None,
     };
     let quiet = ui.desktop.bar.quiet;
+    notes().settle(now);
     if !v.open && notes().tick(now, quiet, held) || v.changed {
         v.top = v.top.min(draw::list_end(notes(), &ui.desktop));
         damage(ui);

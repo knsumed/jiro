@@ -40,7 +40,7 @@ fn cols(w: i32) -> usize {
     ((w - 2 * PAD) / CELL_W) as usize
 }
 
-fn toast_h(n: &Note) -> i32 {
+pub(super) fn toast_h(n: &Note) -> i32 {
     let lines = wrap(n.text.as_str(), cols(TOAST_W)).take(TOAST_LINES).count() as i32;
     8 + CELL_H + 4 + title_h(n) + lines * CELL_H + buttons_h(n) + 10
 }
