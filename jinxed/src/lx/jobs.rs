@@ -320,7 +320,7 @@ fn prlimit(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let which = usize::try_from(a[1]).ok().filter(|w| *w < LIMITS).ok_or(-EINVAL)?;
     let old = at(slot).limits[which];
     if a[2] != 0 {
-        let b = user(lx, root, a[2], 16, false).ok_or(-EFAULT)?;
+        let b = bytes::<16>(lx, root, a[2]).ok_or(-EFAULT)?;
         let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
         at(slot).set_limit(which, [w(0), w(8)])?;
         let linux = sched::linux_of(slot);

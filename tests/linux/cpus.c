@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -594,6 +595,27 @@ static void new_pages(void) {
     pthread_join(t, 0);
 }
 
+/* The limit of files changes after it was checked: it may not pass the
+ * highest one the program has. */
+static struct rlimit files = {10, 64};
+static void *raises(void *arg) {
+    while (now() < until)
+        for (int i = 0; i < 1000000; i++) *(volatile rlim_t *)&files.rlim_cur = i % 2 ? 200 : 10;
+    return arg;
+}
+
+static void limits(void) {
+    pthread_t t;
+    struct rlimit most = {64, 64};
+    if (setrlimit(RLIMIT_NOFILE, &most) || pthread_create(&t, 0, raises, 0)) bad("setrlimit");
+    while (now() < until)
+        for (int i = 0; i < 100; i++) {
+            syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, &files, 0);
+            if (fcntl(0, F_DUPFD, 100) >= 0) bad("more files than the highest limit");
+        }
+    pthread_join(t, 0);
+}
+
 /* --- storm --- */
 
 /* A fork bomb, killed whole once the table is full; before that some of it
@@ -663,7 +685,7 @@ int main(int argc, char **argv) {
         if (!all(parts, 7)) return 1;
         puts("cpus: stress ok");
     } else if (!strcmp(what, "hostile")) {
-        void (*const parts[])(void) = {races, frames, stale, takes, new_pages};
+        void (*const parts[])(void) = {races, frames, stale, takes, new_pages, limits};
         /* The clock keeps up with the CPU's counter, though the CPU that
          * counts its ticks waits for the others most of the time. */
         double start = now(), quiet;
@@ -671,7 +693,7 @@ int main(int argc, char **argv) {
         while (now() < start + 1) ;
         quiet = (__rdtsc() - from) / (now() - start);
         until = now() + seconds;
-        if (!all(parts, 5)) return 1;
+        if (!all(parts, 6)) return 1;
         double lost = 1 - quiet * (now() - start) / (__rdtsc() - from);
         printf("cpus: the clock lost %.1f %%\n", lost * 100);
         if (lost > 0.05 || lost < -0.05) bad("the clock does not keep up");
