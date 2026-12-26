@@ -1323,12 +1323,12 @@ open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
 print("\n".join(parts[1:] + [name]), file=open("build/many-names.txt", "w"))
 PY
 rm -f build/many-disk.img
-jfs/target/release/mkjfs --sectors 65536 build/many-disk.img build/many-root >/dev/null
+jfs/target/release/mkjfs --sectors 131072 build/many-disk.img build/many-root >/dev/null
 mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/arcane.img many pause5 $(keys "ls many/f42" "cd deep" \
   "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /arcane/home" "write new.txt kept" "disk")
-serial_has many "disk: 32 MiB, $(disk_files 6001) files"
+serial_has many "disk: 64 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/arcane/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
@@ -2089,7 +2089,7 @@ fi
 part_disk() {
   python3 -c '
 import struct, sys
-disk = bytearray(64 << 20)
+disk = bytearray(128 << 20)
 def entry(kind, start, n):
     return bytes([0, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", start, n)
 disk[446:478] = entry(0xEF, 2048, 32768) + entry(0x4A, 34816, len(disk) // 512 - 34816)
@@ -2420,6 +2420,18 @@ serial_has usb-net-only "network: none"
 serial_has usb-net-only "network: now USB (RNDIS)"
 serial_has usb-net-only "address: 10.0.2.15"
 serial_has usb-net-only "4 of 4 answered"
+
+# usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
+# QEMU's option for each, on "bus=...,port=..." given after.
+usb_devices() {
+  # Those of the last ones would say that these are there already.
+  rm -f build/usbdev/*.sock
+  python3 tests/usb/devices.py build/usbdev "$@" &
+  usb_pid=$!
+  for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
+  sleep 0.2
+}
+usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
 
 # usb-adapters: Ethernet adapters with a chip of ASIX's (its own language) or
 # Realtek's (its second configuration, CDC ECM), made of software
@@ -4001,18 +4013,6 @@ serial_has usb-ich9 "usb: EHCI, 6 ports, 0 keyboards, 0 mice, 0 hubs"
 serial_has usb-ich9 "usb: UHCI, 2 ports, 1 keyboards, 1 mice, 1 hubs"
 serial_has usb-ich9 "usb: UHCI port 1: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-ich9 "usb: EHCI port 3: 0 keyboards, 0 mice, 0 hubs, 1 disks"
-
-# usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
-# QEMU's option for each, on "bus=...,port=..." given after.
-usb_devices() {
-  # Those of the last ones would say that these are there already.
-  rm -f build/usbdev/*.sock
-  python3 tests/usb/devices.py build/usbdev "$@" &
-  usb_pid=$!
-  for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
-  sleep 0.2
-}
-usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
 
 # The socket tests/usb/qmp.py talks to.
 qmp() { echo "-qmp unix:build/qmp.sock,server=on,wait=off"; }
