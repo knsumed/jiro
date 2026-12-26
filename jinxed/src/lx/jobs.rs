@@ -12,7 +12,7 @@ use jinxed::linux::pending::{self as pend, Info};
 use jinxed::linux::signal::NSIG;
 use jinxed::tasks::{Slots, WaitChild, JSH, MAX_TASKS};
 
-use super::mem::user;
+use super::mem::{bytes, user};
 use super::{proc, ptrace, signal, Lx};
 use crate::process::Space;
 use crate::{cputime, sched};
@@ -245,6 +245,11 @@ pub fn process(lx: &Lx, pid: u64) -> Result<usize, i64> {
     let id = if pid == 0 { lx.leader } else { pid };
     let slot = sched::any_slot(id).ok_or(-ESRCH)?;
     if slot == jinxed::tasks::JSH || sched::group_in(slot) != sched::current_group() { Err(-ESRCH) } else { Ok(slot) }
+}
+
+/// The same for a call that is about one thread: 0 is the calling one.
+fn thread(lx: &Lx, id: u64) -> Result<usize, i64> {
+    if id as u32 == 0 { Ok(sched::current_slot()) } else { process(lx, id) }
 }
 
 /// The CPU time, in ns, of the program whose main thread is in `leader`.
@@ -558,7 +563,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         })(),
         nr::SCHED_SETATTR => (|| {
             let slot = process(lx, a[0])?;
-            let b = user(lx, root, a[1], ATTR, false).ok_or(-EFAULT)?;
+            let b: [u8; ATTR as usize] = bytes(lx, root, a[1]).ok_or(-EFAULT)?;
             let w = |k: usize| u32::from_le_bytes(b[k..k + 4].try_into().unwrap());
             let (p, nice) = (policy(w(4) as u64, w(20))?, w(16) as i32);
             let j = at(slot);
@@ -568,18 +573,20 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             (j.policy, j.nice) = (p, nice.min(19));
             Ok(0)
         })(),
-        // One processor: number 0.
-        nr::SCHED_GETAFFINITY => process(lx, a[0]).and_then(|_| if a[1] < 8 || a[1] % 8 != 0 { Err(-EINVAL) } else { put(lx, root, a[2], &1u64.to_le_bytes()).map(|_| 8) }),
+        nr::SCHED_GETAFFINITY => thread(lx, a[0]).and_then(|slot| if a[1] < 8 || a[1] % 8 != 0 { Err(-EINVAL) } else { put(lx, root, a[2], &sched::allowed(slot).to_le_bytes()).map(|_| 8) }),
         nr::SCHED_SETAFFINITY => (|| {
-            process(lx, a[0])?;
-            let b = user(lx, root, a[2], a[1].min(128), false).ok_or(-EFAULT)?;
-            if b.first().is_some_and(|b| b & 1 != 0) { Ok(0) } else { Err(-EINVAL) }
+            let slot = thread(lx, a[0])?;
+            // Room for more CPUs than there can be: the rest says nothing.
+            let given = user(lx, root, a[2], a[1].min(8), false).ok_or(-EFAULT)?;
+            let mut b = [0; 8];
+            b[..given.len()].copy_from_slice(given);
+            if sched::allow(slot, u64::from_le_bytes(b)) { Ok(0) } else { Err(-EINVAL) }
         })(),
         nr::GETCPU => {
             let mut r = Ok(0);
-            for p in [a[0], a[1]] {
+            for (p, n) in [(a[0], crate::cpus::me() as u32), (a[1], 0)] {
                 if p != 0 {
-                    r = r.and(put(lx, root, p, &[0; 4]));
+                    r = r.and(put(lx, root, p, &n.to_le_bytes()));
                 }
             }
             r

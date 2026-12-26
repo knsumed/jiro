@@ -22,7 +22,7 @@ use jinxed::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_S
 use jinxed::tasks::{Outcome, MAX_TASKS};
 use jinxed::xstate;
 
-use super::mem::user;
+use super::mem::{bytes, user};
 use super::Lx;
 use crate::arch::idt::ExceptionFrame;
 use crate::arch::syscall64::Regs;
@@ -415,6 +415,7 @@ fn stop(at: u64, lx: &mut Lx, n: u32) {
     }
     if !lx.stopped {
         lx.stopped = true;
+        sched::each_thread(at, sched::poke);
         super::jobs::told(at, n);
     }
 }
@@ -691,7 +692,10 @@ pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
     // from another group, or as the child of a program there.
     let mut left = [0u32; MAX_TASKS];
     let mut n = 0;
-    for l in super::all().filter(|l| guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
+    // shortcut: with one stopped, the end of each of n programs takes n * n
+    // steps under jinxed's lock; look at the stopped groups only if it shows.
+    let any = super::all().any(|o| o.stopped);
+    for l in super::all().filter(|l| any && guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
         let same = |o: &&Lx| o.pgid() == l.pgid() && o.sid() == l.sid();
         let kept = super::all().filter(same).any(|o| o.leader != lx.leader && guardian(o).is_some_and(|g| g != slot));
         if !kept && !left[..n].contains(&l.pgid()) && super::all().filter(same).any(|o| o.stopped) {
@@ -1064,7 +1068,7 @@ pub fn tick(now: u64) {
 /// handler returned). A frame it could not go on with ends the program.
 #[inline(never)]
 pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
-    let restored = user(lx, s.root, r.rsp, sig::UC_READ, false).and_then(|uc| sig::restore(uc, &from_regs(r)));
+    let restored = bytes::<{ sig::UC_READ as usize }>(lx, s.root, r.rsp).and_then(|uc| sig::restore(&uc, &from_regs(r)));
     let Some((c, mask, fp)) = restored else {
         sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };

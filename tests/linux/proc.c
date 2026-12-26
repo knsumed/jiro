@@ -198,7 +198,10 @@ static void devices(void) {
     for (struct dirent *e; (e = readdir(d)); ) top += !strcmp(e->d_name, "proc") + !strcmp(e->d_name, "sys") + !strcmp(e->d_name, "dev");
     closedir(d);
     CHECK(top == 3, "in / once each");
-    CHECK(sysconf(_SC_NPROCESSORS_ONLN) == 1 && !strcmp(slurp("/sys/devices/system/cpu/online", 9), "0\n"), "one CPU");
+    char cpus[32] = "0\n";
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n > 1) snprintf(cpus, sizeof cpus, "0-%ld\n", n - 1);
+    CHECK(n >= 1 && !strcmp(slurp("/sys/devices/system/cpu/online", 9), cpus), "as many CPUs everywhere");
     CHECK(strstr(slurp("/proc/cpuinfo", 100), "\nflags\t\t: fpu ") && strstr(slurp("/proc/meminfo", 100), "MemTotal: "), "cpuinfo, meminfo");
     CHECK(!strcmp(slurp("/sys/class/net/lo/operstate", 9), "unknown\n"), "lo");
 }

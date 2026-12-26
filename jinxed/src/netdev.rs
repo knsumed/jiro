@@ -35,7 +35,7 @@ use crate::r8169::{self, R8169};
 use crate::virtio_net::VirtioNet;
 use crate::air as wifi;
 use crate::xhci::net as usb;
-use crate::{arch::irq, sched};
+use crate::sched;
 
 /// Connections arcane programs may hold at once: who owns each, and its
 /// socket in the stack, two while it is not known which one will answer.
@@ -602,8 +602,7 @@ fn wait<T>(ms: u64, mut step: impl FnMut(&mut Stack, u64) -> Poll<T>, timeout: T
             return timeout;
         }
         if sched::now_ms() < start + EAGER_MS {
-            // The clock's tick must come in, or this never ends.
-            irq::window();
+            // The clock's tick must come in, or this never ends: it does here.
             sched::yield_now();
         } else {
             sched::sleep(10);

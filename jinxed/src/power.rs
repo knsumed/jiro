@@ -17,7 +17,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::{self, clock, wake, inb, inl, inw, irq, outb, outl, outw};
-use crate::{backlight, disk, mmio, process, rtc, sched, serial, ui};
+use crate::{backlight, cpus, disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
 /// type's place; sleep now.
@@ -154,9 +154,10 @@ impl aml::Host for Hardware {
     }
 
     fn ticks(&mut self) -> u64 {
-        // The clock goes on, in a loop that only waits for it.
+        // The clock goes on, in a loop that only waits for it. Not `now_ms`:
+        // the first CPU counts it, and may wait for the one that is here.
         irq::window();
-        sched::now_ms() * 10_000
+        clock::us_since(0) * 10
     }
 
     fn lock(&mut self, take: bool) -> bool {
@@ -459,6 +460,7 @@ pub fn woken() {
 
 /// Turns the machine off. Returns if it is still on.
 pub fn shut_down() {
+    let cpus = cpus::alone();
     flush();
     let p = unsafe { *addr_of_mut!(POWER) };
     crate::kept::end(End::Clean);
@@ -481,6 +483,7 @@ pub fn shut_down() {
         outw(0xB004, 0x2000);
     }
     delay_ms(100);
+    cpus::again(cpus.unwrap_or(0));
 }
 
 /// Starts the machine again, once the files are safe.
@@ -493,6 +496,7 @@ pub fn restart() -> ! {
 }
 
 pub fn reset() -> ! {
+    cpus::stop_others();
     // SAFETY: the reset register the tables name, then the ways of older
     // machines: the keyboard controller, the chipset's port 0xCF9, and an
     // exception no gate can take.

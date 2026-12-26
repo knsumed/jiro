@@ -721,11 +721,14 @@ fn play(mut data: &[u8]) -> u64 {
 fn machine(buf: &mut [u8]) -> Option<usize> {
     let f = frames();
     let (high_free, high) = f.high_counts();
-    let (cpu, idle, _) = cputime::machine();
+    let mut cpu = [0; 3];
+    for (_, spent) in crate::lx::procfs::spent() {
+        cpu.iter_mut().zip(spent).for_each(|(all, one)| *all += one);
+    }
     let [received, _, sent, _] = netdev::traffic();
     let m = watch::Machine {
         ms: sched::now_ms(),
-        cpu: [cpu[0], cpu[1], idle],
+        cpu,
         memory: [(f.total_count() + high) * PAGE, (f.free_count() + high_free) * PAGE],
         net: [received, sent],
         disk: [0, 1].map(|i| crate::block::MOVED[i].load(Relaxed)),
@@ -819,6 +822,7 @@ fn net_result(r: Result<u64, NetError>) -> u64 {
 
 #[no_mangle]
 extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    let _kernel = crate::cpus::enter();
     let _jinxed = crate::cputime::enter();
     let Some(s) = sched::current_space() else { return FAIL };
     if s.linux != 0 {

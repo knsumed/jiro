@@ -510,7 +510,11 @@ pub fn semctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         }
         17 => {
             s.head.may(2)?;
-            let from = user(lx, root, arg, s.n as u64 * 2, false).ok_or(-EFAULT)?;
+            let mut from = [0; SET_MAX * 2];
+            let from = &mut from[..s.n * 2];
+            if !mem::read_into(lx, root, arg, from) {
+                return Err(-EFAULT);
+            }
             let values = || from.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as u32);
             if values().any(|v| v > SEM_MAX as u32) {
                 return Err(-ERANGE);

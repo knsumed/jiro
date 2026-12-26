@@ -42,6 +42,29 @@ pub fn middle(mut m: [Option<u64>; 3]) -> Option<u64> {
     m[1]
 }
 
+/// Does the CPU's counter run at one speed, whatever the CPU does, so that it
+/// can tell the time? By what CPUID says: leaf 1's `ecx` (a hypervisor, which
+/// sees to it), and `edx` of leaf 8000_0007h, if `most`, the last such leaf,
+/// says it is there ("invariant TSC"). Many CPUs from before 2008 would go
+/// slower to save power, and their counter with them.
+pub fn steady(ecx: u32, most: u32, edx: impl FnOnce() -> u32) -> bool {
+    ecx >> 31 != 0 || most >= 0x8000_0007 && edx() >> 8 & 1 != 0
+}
+
+/// How many ticks of `period` cycles a tick at `now` stands for: some may not
+/// have come, while interrupts were off. `last`: up to when they are counted
+/// (0: this is the first). One that comes late and the next one soon after
+/// it are two.
+pub fn passed(last: &mut u64, now: u64, period: u64) -> u64 {
+    if *last == 0 {
+        *last = now.saturating_sub(period);
+    }
+    let n = (now.saturating_sub(*last) / period).max(1);
+    // Not far ahead: a counter that was set back, or runs slower, is followed.
+    *last = (*last + n * period).min(now + period);
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +77,29 @@ mod tests {
         assert_eq!(khz(24_000_000, 0, 14_318_180), None);
         assert_eq!(khz(24_000_000, u64::MAX, 14_318_180), None);
         assert_eq!(khz(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn only_a_steady_counter_tells_the_time() {
+        assert!(steady(0, 0x8000_0008, || 1 << 8), "invariant");
+        assert!(steady(1 << 31, 0x8000_0004, || panic!("no such leaf")), "a hypervisor");
+        assert!(!steady(0, 0x8000_0008, || !(1 << 8)), "the leaf's other bits");
+        assert!(!steady(0, 0x8000_0004, || panic!("no such leaf")));
+        assert!(!steady(!(1 << 31), 0, || panic!("no such leaf")), "no such leaves at all");
+    }
+
+    #[test]
+    fn ticks_that_did_not_come_are_counted_once() {
+        let mut last = 0;
+        let mut at = |now| passed(&mut last, now, 10);
+        assert_eq!(at(1000), 1);
+        assert_eq!(at(1010), 1);
+        assert_eq!(at(1055), 4, "three were lost");
+        assert_eq!(at(1060), 1, "the next is on time");
+        assert_eq!(at(1078), 1, "late");
+        assert_eq!(at(1080), 1, "and that one not");
+        assert_eq!(at(1090), 1);
+        assert_eq!((at(50), at(60), at(90)), (1, 1, 2), "a counter set back");
     }
 
     #[test]

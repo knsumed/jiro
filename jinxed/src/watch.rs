@@ -3,7 +3,7 @@
 //! tabs.
 //!
 //! `<ms since the start> <ns programs used> <ns jinxed used for them> <ns
-//! nobody used> <bytes of memory> <bytes free> <bytes received> <sent>
+//! nobody used> (of all CPUs together) <bytes of memory> <bytes free> <bytes received> <sent>
 //! <read from disks> <written> <tenths of a degree, 0: not known>`, then `<task> <kind> <ns of CPU> <bytes of
 //! memory> <name>`. The kind: `a` one of arcane's, `l` a Linux program,
 //! `s` a service, `j` jsh, `m` who asks. The numbers only go up, so what is

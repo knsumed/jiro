@@ -9,10 +9,13 @@
 //! before those that did not.
 //!
 //! Task 0 is jsh: the boot thread, on the boot stack, with the kernel's page
-//! tables. All of this runs with interrupts off, except while idle.
+//! tables, on the first CPU. All of this runs with interrupts off and with
+//! jinxed's lock (`cpus`), except while idle. A program may run on any CPU,
+//! and go on on another after a switch.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use lang::{sayln, t, tr};
 
@@ -22,6 +25,7 @@ use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake
 
 use crate::arch::syscall64::Regs;
 use crate::arch::{self, fpu, gdt, intr, irq, pit, switch};
+use crate::cpus::{self, MAX_CPUS};
 use crate::console::ProgramOut;
 use crate::cputime;
 use crate::process::{self, LoadError, Space};
@@ -67,8 +71,17 @@ struct Slot {
 
 static mut TABLE: Table = Table::new();
 static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: 0, fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false, trusted: false }; MAX_TASKS];
-static mut CURRENT: usize = JSH;
+/// The task each CPU runs (None: it has none, and `idle` runs), and the stack
+/// pointer of its `idle` meanwhile.
+static mut CURRENT: [Option<usize>; MAX_CPUS] = {
+    let mut all = [None; MAX_CPUS];
+    all[0] = Some(JSH);
+    all
+};
+static mut RESTING: [u64; MAX_CPUS] = [0; MAX_CPUS];
 static mut TICKS: u64 = 0;
+/// How many times a CPU went from one task to another.
+static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
 fn table() -> &'static mut Table {
     unsafe { &mut *addr_of_mut!(TABLE) }
@@ -78,8 +91,21 @@ fn slots() -> &'static mut [Slot; MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(SLOTS) }
 }
 
+/// The slot of the task this CPU runs, if it has one now.
+pub fn running_here() -> Option<usize> {
+    // SAFETY: only this CPU changes it.
+    unsafe { (*addr_of_mut!(CURRENT))[cpus::me()] }
+}
+
+/// Does `cpu` have nothing to run?
+pub fn idle_on(cpu: usize) -> bool {
+    // SAFETY: only read, and no CPU changes its own without jinxed's lock.
+    unsafe { (*addr_of_mut!(CURRENT))[cpu].is_none() }
+}
+
+/// The same; jsh's if none (an interrupt while the CPU has nothing to do).
 fn current() -> usize {
-    unsafe { CURRENT }
+    running_here().unwrap_or(JSH)
 }
 
 /// Since boot, in ms, but for the time the machine slept.
@@ -253,8 +279,11 @@ pub fn has_ended(id: u32) -> bool {
     table().find(id).is_none_or(|s| matches!(table().get(s).state, State::Ended(_)))
 }
 
+/// It goes on if it waits; and if it runs on another CPU, it looks at its
+/// signals soon.
 pub fn wake_slot(slot: usize) {
     table().wake(slot);
+    poke(slot);
 }
 
 /// A child that ended of the program whose main thread is task `leader`
@@ -387,49 +416,100 @@ pub fn replace_space(new: Space, name: &str) -> Space {
     old
 }
 
-/// Runs the next ready task (the current one if it is the only one), or
-/// sleeps until an interrupt makes one ready. Interrupts must be off.
+/// Runs the next ready task on this CPU (the current one if it is the only
+/// one), or none (`idle`) until there is one. Interrupts must be off.
 fn schedule() {
-    loop {
-        let cur = current();
-        if let Some(next) = table().next_task(cur) {
-            if next != cur {
-                switch_to(cur, next);
-            }
-            return;
-        }
-        cputime::idle(irq::wait);
+    let (cpu, cur) = (cpus::me(), running_here());
+    let next = table().next_task(cpu, cur);
+    if next != cur {
+        switch_to(cpu, cur, next);
     }
 }
 
-fn switch_to(cur: usize, next: usize) {
-    cputime::switched(cur);
+/// The task `cpu` runs, for `cpus::explain`.
+pub fn doing(cpu: usize) -> impl core::fmt::Display {
+    // SAFETY: only read.
+    let slot = unsafe { (*addr_of_mut!(CURRENT))[cpu] };
+    core::fmt::from_fn(move |f| match slot.map(|s| table().get(s)) {
+        Some(t) => write!(f, "runs {} ({}, {:?})", t.id, t.name(), t.state),
+        None => write!(f, "runs nothing"),
+    })
+}
+
+/// The tasks that could run and have no CPU, for `cpus::explain`.
+pub fn tell_ready(out: &mut dyn Write) {
+    let _ = write!(out, "stall: {} tasks wait for a CPU:", table().waiting().count());
+    for s in table().waiting().take(8) {
+        let _ = write!(out, " {} ({}, CPUs {:#x})", table().get(s).id, table().get(s).name(), table().allowed(s));
+    }
+    let _ = writeln!(out);
+}
+
+/// From the timer: a task that could run has no CPU, and none changes its
+/// task. Told once (`cpus::explain`). By the ticks that came, not the time,
+/// which jumps when a virtual machine stood still.
+fn stalled() {
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    static TIMES: AtomicU64 = AtomicU64::new(0);
+    let n = SWITCHES.load(Relaxed);
+    if SEEN.swap(n, Relaxed) != n || table().waiting().next().is_none() {
+        TIMES.store(0, Relaxed);
+    } else if TIMES.fetch_add(1, Relaxed) > cpus::STALL_MS * pit::HZ as u64 / 1000 {
+        cpus::explain(format_args!("no CPU took another task for {} ms", cpus::STALL_MS));
+    }
+}
+
+/// What a CPU does on its own stack, with the kernel's page tables, when no
+/// task can run there: a task that waits is not on any CPU, and another may
+/// go on with it.
+pub fn idle() -> ! {
+    loop {
+        schedule();
+        if running_here().is_none() {
+            cpus::rest();
+        }
+    }
+}
+
+/// From `cur` to `next` on this CPU, `cpu` (None: its `idle`). Comes back when
+/// `cur` runs again, which may be on another CPU.
+fn switch_to(cpu: usize, cur: Option<usize>, next: Option<usize>) {
+    cputime::switch();
+    SWITCHES.fetch_add(1, Relaxed);
+    table().switched(cpu, cur, next);
     let s = slots();
-    let root = s[next].space.map_or(process::kernel_root(), |sp| sp.root);
+    let root = next.and_then(|n| s[n].space).map_or(process::kernel_root(), |sp| sp.root);
     if arch::cr3() != root {
         unsafe { arch::load_cr3(root) };
     }
-    if next != JSH {
-        gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
-    }
+    // SAFETY: jinxed runs one thing at a time.
+    let (resting, running) = unsafe { (&mut (*addr_of_mut!(RESTING))[cpu], &mut (*addr_of_mut!(CURRENT))[cpu]) };
+    *running = next;
     unsafe {
-        fpu::keep(s[cur].fpu as *mut u8);
-        fpu::load(s[next].fpu as *const u8);
-        // Always: a program can change its FS base without jinxed (loading
-        // a segment into FS), and the next one must get its own back. The
-        // selectors it loaded (an i386 program's thread data in GS) are
-        // still in the registers: jinxed does not touch them.
-        let (fs, gs, ds, es): (u16, u16, u16, u16);
-        core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", "mov {2:x}, ds", "mov {3:x}, es", out(reg) fs, out(reg) gs, out(reg) ds, out(reg) es, options(nostack, nomem));
-        (s[cur].fs_sel, s[cur].gs_sel, s[cur].ds_sel, s[cur].es_sel) = (fs, gs, ds, es);
-        core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
-        arch::wrmsr(arch::FS_BASE, s[next].fs_base);
-        arch::wrmsr(arch::GS_BASE, s[next].gs_base);
-        gdt::set_tls(s[next].tls);
-        load_selectors(s[next].fs_sel, s[next].gs_sel, s[next].tls);
-        load_data(s[next].ds_sel, s[next].es_sel, s[next].tls);
-        CURRENT = next;
-        switch::switch(&mut s[cur].rsp, s[next].rsp);
+        if let Some(cur) = cur {
+            fpu::keep(s[cur].fpu as *mut u8);
+            // The selectors it loaded (an i386 program's thread data in GS)
+            // are still in the registers: jinxed does not touch them.
+            let (fs, gs, ds, es): (u16, u16, u16, u16);
+            core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", "mov {2:x}, ds", "mov {3:x}, es", out(reg) fs, out(reg) gs, out(reg) ds, out(reg) es, options(nostack, nomem));
+            (s[cur].fs_sel, s[cur].gs_sel, s[cur].ds_sel, s[cur].es_sel) = (fs, gs, ds, es);
+        }
+        if let Some(next) = next {
+            if next != JSH {
+                gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
+            }
+            fpu::load(s[next].fpu as *const u8);
+            // Always: a program can change its FS base without jinxed (loading
+            // a segment into FS), and the next one must get its own back.
+            core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
+            arch::wrmsr(arch::FS_BASE, s[next].fs_base);
+            arch::wrmsr(arch::GS_BASE, s[next].gs_base);
+            gdt::set_tls(s[next].tls);
+            load_selectors(s[next].fs_sel, s[next].gs_sel, s[next].tls);
+            load_data(s[next].ds_sel, s[next].es_sel, s[next].tls);
+        }
+        let to = next.map_or(*resting, |n| s[n].rsp);
+        switch::switch(cur.map_or(resting, |c| &mut s[c].rsp), to);
     }
 }
 
@@ -510,11 +590,11 @@ pub fn selectors() -> (u16, u16) {
     (gs, fs)
 }
 
-/// Timer interrupt. A program interrupted in ring 3 goes to the back of
-/// the queue.
-pub fn on_tick(from_program: bool) {
+/// Timer interrupt, on the first CPU. A program interrupted in ring 3 goes to
+/// the back of the queue. `ticks`: with those before it that did not come.
+pub fn on_tick(from_program: bool, ticks: u64) {
     let _jinxed = from_program.then(cputime::enter);
-    unsafe { TICKS += 1 };
+    unsafe { TICKS += ticks };
     cputime::tick(now_ms());
     // Going to sleep, or waking: the devices are not there.
     if crate::suspend::busy() || intr::trying() {
@@ -531,9 +611,69 @@ pub fn on_tick(from_program: bool) {
     crate::netdev::poll();
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());
+    stalled();
     if from_program {
-        table().slice_over();
+        table().slice_over(0);
         schedule();
+    }
+}
+
+/// The end of a turn on another CPU, whose program was interrupted.
+pub fn on_turn() {
+    let _jinxed = cputime::enter();
+    table().slice_over(cpus::me());
+    schedule();
+}
+
+/// Another CPU has something for the running program: maybe it may not run
+/// here any more.
+pub fn on_poke() {
+    let _jinxed = cputime::enter();
+    if table().allowed(current()) >> cpus::me() & 1 == 0 {
+        schedule();
+    }
+}
+
+/// The task this CPU ran was ended by another one, which has freed all it had
+/// but its kernel stack: on to the next.
+pub fn leave() -> ! {
+    loop {
+        schedule();
+    }
+}
+
+/// The CPUs that run tasks from now on. Those of the others wait for one.
+pub fn cpus(all: u64) {
+    table().cpus = all;
+}
+
+/// Which of the CPUs `idle` have something to do now (`Table::to_wake`).
+pub fn to_wake(idle: u64) -> u64 {
+    table().to_wake(idle)
+}
+
+/// The CPUs the task in `slot` may run on.
+pub fn allowed(slot: usize) -> u64 {
+    table().allowed(slot)
+}
+
+/// Sets them; false if none of `cpus` is there.
+pub fn allow(slot: usize, cpus: u64) -> bool {
+    let done = table().allow(slot, cpus);
+    if slot == current() {
+        if table().allowed(slot) >> cpus::me() & 1 == 0 {
+            schedule();
+        }
+    } else {
+        poke(slot);
+    }
+    done
+}
+
+/// The task in `slot` looks at its signals, and at where it may run, soon.
+pub fn poke(slot: usize) {
+    if let Some(cpu) = table().cpu_of(slot) {
+        cpus::poke(cpu);
     }
 }
 
@@ -611,6 +751,8 @@ pub fn wake_output() {
 
 pub fn yield_now() {
     schedule();
+    // Alone in the queue it goes on: the clock and the other CPUs go first.
+    cpus::breathe();
 }
 
 pub fn sleep(ms: i64) {
@@ -668,9 +810,7 @@ pub fn end_current(outcome: Outcome) -> ! {
     // Its tables are about to be freed: leave them first.
     unsafe { arch::load_cr3(process::kernel_root()) };
     let _ = finish(me, outcome);
-    loop {
-        schedule();
-    }
+    leave()
 }
 
 /// Called by the exception handler when a program faults.
@@ -689,6 +829,10 @@ pub fn end_process(outcome: Outcome) -> ! {
 
 /// Frees a task's memory and records how it ended. True if jsh reported it.
 fn finish(slot: usize, outcome: Outcome) -> bool {
+    // It may run on another CPU: not any more, and not in its memory.
+    if let Some(cpu) = table().cpu_of(slot) {
+        cpus::evict(cpu);
+    }
     // A Linux process (not a thread) ends: its parent hears it (SIGCHLD).
     if linux_of(slot) != 0 && !table().get(slot).thread {
         crate::lx::signal::child_ended(slot, table().get(slot).id, outcome);
@@ -826,7 +970,7 @@ pub fn list(out: &mut impl Write) {
     let _ = writeln!(out, "{}  {}  {}", task, state, t!("program"));
     for (slot, t) in table().used() {
         let state = match t.state {
-            _ if slot == current() => t!("running"),
+            State::Ready if table().cpu_of(slot).is_some() => t!("running"),
             State::Ready => t!("ready"),
             State::Blocked(w) if w.until.is_some() => t!("sleeping"),
             State::Blocked(w) if w.task.is_some() || w.child.is_some() => t!("waiting"),
@@ -863,5 +1007,8 @@ pub fn init() {
     }
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };
+    let rest = cpus::stack(0).expect("no memory for the first CPU's stack");
+    // SAFETY: a stack of its own, and nobody else runs yet.
+    unsafe { (*addr_of_mut!(RESTING))[0] = switch::stack_for(rest, idle) };
     cputime::start();
 }

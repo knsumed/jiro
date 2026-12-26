@@ -589,6 +589,7 @@ fn current() -> Option<(&'static mut Space, &'static mut Lx)> {
 
 #[no_mangle]
 extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
+    let _kernel = crate::cpus::enter();
     let Some((s, lx)) = current() else {
         sched::crashed(lang::key!("Linux system call from an arcane program"), r.rip, 0);
     };
@@ -734,7 +735,8 @@ fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
         nr::OPENAT | nr::NEWFSTATAT | nr::FACCESSAT | nr::FACCESSAT2 | nr::READLINKAT | nr::MKDIRAT | nr::UNLINKAT | nr::STATX => Some(a[1]),
         _ => None,
     };
-    let name = path.and_then(|p| mem::cstr(lx, s.root, p, 200).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
+    let mut name = [0; 200];
+    let name = path.and_then(|p| mem::cstr(lx, s.root, p, &mut name).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
     let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], a[3], a[4], name);
     // What a program says on stdout or stderr, even through a pipe.
     if n == nr::WRITE && (a[0] == 1 || a[0] == 2) {

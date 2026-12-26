@@ -52,6 +52,8 @@ pub struct Facts<'a> {
     pub accent: Color,
     /// The CPU's brand string (see `brand`); empty if it has none.
     pub cpu: &'a str,
+    /// How many of them run programs.
+    pub cpus: usize,
     pub memory_used: u64,
     pub memory_total: u64,
     pub disk_used: u64,
@@ -234,6 +236,7 @@ fn value(out: &mut impl Write, key: &str, f: &Facts) -> fmt::Result {
         "theme" => say!(out, "dark / {}", format_args!("#{:06x}", f.accent & 0xFF_FFFF)),
         "font" => out.write_str(if graphics { "dejavu sans mono 13" } else { "vga 8x16" }),
         "cpu" if f.cpu.is_empty() => out.write_str(t!("unknown")),
+        "cpu" if f.cpus > 1 => write!(out, "{} x {}", f.cpus, f.cpu),
         "cpu" => out.write_str(f.cpu),
         "memory" => write!(out, "{} / {}", Size(f.memory_used), Size(f.memory_total)),
         "disk" => {

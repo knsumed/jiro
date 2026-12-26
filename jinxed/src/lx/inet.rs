@@ -34,7 +34,7 @@ use jinxed::net::{clash, hears, Addr as Ip, Error, Listener, Poll, Socket};
 use jinxed::linux::procfs;
 
 use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
-use super::mem::user;
+use super::mem::{bytes, read_into, user};
 use super::{Lx, IO_MAX};
 use crate::{firewall, netdev, process, sched};
 
@@ -380,7 +380,11 @@ fn addr_in(lx: &mut Lx, root: u64, s: &Inet, addr: u64, len: u64) -> Result<Opti
     if len < 2 {
         return Err(-EINVAL);
     }
-    let a = user(lx, root, addr, len.min(28), false).ok_or(-EFAULT)?;
+    let mut a = [0; 28];
+    let a = &mut a[..len.min(28) as usize];
+    if !read_into(lx, root, addr, a) {
+        return Err(-EFAULT);
+    }
     let port = |a: &[u8]| u16::from_be_bytes([a[2], a[3]]);
     match u16::from_le_bytes([a[0], a[1]]) as u64 {
         0 => Ok(None),
@@ -1380,7 +1384,7 @@ pub(super) fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64,
     if len < 16 {
         return Err(-EINVAL);
     }
-    let b = user(lx, root, at, 16, false).ok_or(-EFAULT)?;
+    let b: [u8; 16] = bytes(lx, root, at).ok_or(-EFAULT)?;
     let (sec, usec) = (i64::from_le_bytes(b[..8].try_into().unwrap()), i64::from_le_bytes(b[8..].try_into().unwrap()));
     if sec < 0 || !(0..1_000_000).contains(&usec) {
         return Err(-EDOM);

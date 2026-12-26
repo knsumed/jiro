@@ -29,6 +29,7 @@ impl Write for Both<'_> {
 }
 
 fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
+    crate::cpus::stop_others();
     let graphics = crate::fb::active();
     // SAFETY: the panic stops everything else; CELLS is used only here.
     let mut s = if graphics { Screen::new(unsafe { &mut *addr_of_mut!(CELLS) }) } else { screen() };
@@ -75,8 +76,10 @@ fn last_messages(s: &mut Screen) {
 extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
     if frame.vector == 2 {
-        return arch::mce::nmi();
+        return arch::mce::nmi(frame.rip);
     }
+    // A fault in jinxed itself ends in the panic screen, whoever has the lock.
+    let _kernel = (frame.cs & 3 == 3 && frame.vector != 18).then(crate::cpus::enter);
     // A Linux program touching memory it may use, for the first time.
     if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
         return;
@@ -103,7 +106,7 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
         crate::sched::crashed(name, frame.rip, arch::cr2());
     }
     show(|o| {
-        writeln!(o, "exception: {}", name)?;
+        writeln!(o, "exception: {}, CPU {}", name, crate::cpus::me())?;
         writeln!(o, "vector:    {}", frame.vector)?;
         writeln!(o, "error:     {:#x}", frame.error)?;
         writeln!(o, "rip:       {:#x}", frame.rip)?;
@@ -123,9 +126,10 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
     let _ = write!(out, "[{}] crash: {} at {:#x} rsp {:#x} cr2 {:#x}", crate::sched::current_id(), name, frame.rip, frame.rsp, arch::cr2());
     // The rest names the program's files: it is not kept.
     let mut rest = crate::serial::Echo;
-    // An invalid opcode was fetched, so its page is mapped: the bytes from
-    // 48 before it (in the same page) to 4 after (to the page end).
-    if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 {
+    // An invalid opcode was fetched, so its page is mapped, unless another
+    // thread took it away since: the bytes from 48 before it (in the same
+    // page) to 4 after (to the page end).
+    if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 && crate::lx::mem::mapped(arch::cr3(), frame.rip & !4095) {
         let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
         let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
         let _ = write!(rest, " bytes from {:#x}:", from);

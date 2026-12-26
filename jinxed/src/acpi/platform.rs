@@ -20,11 +20,36 @@ pub struct Route {
 }
 
 pub const MAX_IO_APICS: usize = 8;
+/// CPUs (with their threads) that jinxed can use: a bit each in a `u64`.
+pub const MAX_CPUS: usize = 64;
+
+/// The numbers of the CPUs' local APICs, as the tables give them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cpus {
+    ids: [u32; MAX_CPUS],
+    n: usize,
+}
+
+impl Cpus {
+    pub fn ids(&self) -> &[u32] {
+        &self.ids[..self.n]
+    }
+
+    /// Each once: a CPU may be there as a local APIC and as an x2APIC.
+    fn add(&mut self, id: u32) {
+        if self.n < MAX_CPUS && !self.ids().contains(&id) {
+            self.ids[self.n] = id;
+            self.n += 1;
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Platform {
     /// The local APIC's registers (0: no table says).
     pub lapic: u64,
+    /// The CPUs that can be started, the first among them.
+    pub cpus: Cpus,
     pub io_apics: [IoApic; MAX_IO_APICS],
     pub irqs: [Route; 16],
     /// The local APIC's input (LINT0 or LINT1) that non-maskable interrupts
@@ -45,6 +70,7 @@ impl Platform {
     /// A PC whose tables say nothing.
     pub const OLD: Platform = Platform {
         lapic: 0,
+        cpus: Cpus { ids: [0; MAX_CPUS], n: 0 },
         io_apics: [IoApic { at: 0, base: 0 }; MAX_IO_APICS],
         irqs: {
             let mut all = [Route { gsi: 0, low: false, level: false }; 16];
@@ -79,6 +105,10 @@ impl Platform {
                 break;
             }
             match (kind, len) {
+                // "Enabled" only: one that is only "online capable" is not
+                // there, or a slot for one that may be put in later.
+                (0, 8..) if t[at + 4] & 1 != 0 && t[at + 3] != 0xFF => self.cpus.add(t[at + 3] as u32),
+                (9, 16..) if t[at + 8] & 1 != 0 && u32_at(t, at + 4) != u32::MAX => self.cpus.add(u32_at(t, at + 4)),
                 (1, 12..) if n < MAX_IO_APICS && u32_at(t, at + 4) != 0 => {
                     self.io_apics[n] = IoApic { at: u32_at(t, at + 4) as u64, base: u32_at(t, at + 8) };
                     n += 1;
@@ -88,7 +118,7 @@ impl Platform {
                     let (low, level) = how(at + 8);
                     self.irqs[t[at + 3] as usize] = Route { gsi: u32_at(t, at + 4), low, level };
                 }
-                // For all CPUs or for one: jinxed runs on the first only, and
+                // For all CPUs or for one: only the first listens to it, and
                 // no machine wires them differently.
                 (4, 6..) if t[at + 5] < 2 => self.nmi = Some((t[at + 5], how(at + 3).0)),
                 (5, 12..) => self.lapic = u64_at(t, at + 4),

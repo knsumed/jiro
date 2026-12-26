@@ -8,6 +8,7 @@ use core::fmt::{self, Write};
 
 use super::ipc;
 use super::abi::{self, UID};
+use crate::acpi::platform::MAX_CPUS;
 use super::{fds::MAX_FDS, opens, vma::{Kind, Vma, MAX_AREAS}, PAGE, USER_LOW};
 use crate::memory::paging::{PageTables, PhysMem};
 use crate::net::Addr;
@@ -121,6 +122,8 @@ pub enum More {
     Pads,
     /// The pseudo-terminals, by number.
     Terminals,
+    /// The CPUs: `cpu0` and up.
+    Cpus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +189,12 @@ pub enum File {
     Sectors,
     /// Where the host's GPU is on the PCI bus.
     GpuPlace,
+    /// The number of a CPU; and it, or all of them, as a mask and as a list.
+    CpuNumber,
+    CpuMask,
+    CpuList,
+    AllCpusMask,
+    AllCpusList,
 }
 
 const fn dir(entries: &'static [Entry]) -> What {
@@ -330,7 +339,7 @@ const SYS: &[Entry] = &[
     // No battery driver: a PC on mains power, as far as jinxed knows.
     ("class", dir(&[("drm", dir(&[("renderD128", What::Link(Link::To(GPU)))])), ("net", What::Dir(&[], More::Nets)), ("power_supply", dir(&[]))])),
     ("dev", dir(&[("char", dir(&[("226:128", dir(GPU_NODE))]))])),
-    ("devices", dir(&[("system", dir(&[("cpu", dir(CPUS))]))])),
+    ("devices", dir(&[("system", dir(&[("cpu", What::Dir(CPUS, More::Cpus))]))])),
     ("kernel", dir(&[("mm", dir(&[("transparent_hugepage", dir(&[("enabled", What::Text("always madvise [never]\n"))]))]))])),
 ];
 
@@ -366,31 +375,29 @@ pub fn is_gpu_in(path: &str, name: &str) -> bool {
 }
 
 const CPUS: &[Entry] = &[
-    (
-        "cpu0",
-        dir(&[(
-            "topology",
-            dir(&[
-                ("core_cpus", What::Text("1\n")),
-                ("core_cpus_list", What::Text("0\n")),
-                ("core_id", What::Text("0\n")),
-                ("core_siblings", What::Text("1\n")),
-                ("core_siblings_list", What::Text("0\n")),
-                ("die_id", What::Text("0\n")),
-                ("package_cpus", What::Text("1\n")),
-                ("package_cpus_list", What::Text("0\n")),
-                ("physical_package_id", What::Text("0\n")),
-                ("thread_siblings", What::Text("1\n")),
-                ("thread_siblings_list", What::Text("0\n")),
-            ]),
-        )]),
-    ),
-    ("kernel_max", What::Text("0\n")),
+    ("kernel_max", What::Number(MAX_CPUS as u64 - 1)),
     ("offline", What::Text("\n")),
-    ("online", What::Text("0\n")),
-    ("possible", What::Text("0\n")),
-    ("present", What::Text("0\n")),
+    ("online", What::File(File::AllCpusList)),
+    ("possible", What::File(File::AllCpusList)),
+    ("present", What::File(File::AllCpusList)),
 ];
+
+const CPU: &[Entry] = &[(
+    "topology",
+    dir(&[
+        ("core_cpus", What::File(File::CpuMask)),
+        ("core_cpus_list", What::File(File::CpuList)),
+        ("core_id", What::File(File::CpuNumber)),
+        ("core_siblings", What::File(File::AllCpusMask)),
+        ("core_siblings_list", What::File(File::AllCpusList)),
+        ("die_id", What::Text("0\n")),
+        ("package_cpus", What::File(File::AllCpusMask)),
+        ("package_cpus_list", What::File(File::AllCpusList)),
+        ("physical_package_id", What::Text("0\n")),
+        ("thread_siblings", What::File(File::CpuMask)),
+        ("thread_siblings_list", What::File(File::CpuList)),
+    ]),
+)];
 
 const INTERFACE: &[Entry] = &[
     ("address", What::File(File::Address)),
@@ -454,7 +461,7 @@ pub struct Node<'a> {
     /// `task`.
     pub pid: u32,
     pub tid: u32,
-    /// The open file.
+    /// The open file, or the CPU.
     pub fd: u32,
     /// The interface, the disk or the shared memory.
     pub name: &'a str,
@@ -490,6 +497,10 @@ pub fn find(path: &str) -> Option<Node<'_>> {
                 More::Terminals => {
                     node.fd = number(part).filter(|n| *n < 256)?;
                     What::Terminal
+                }
+                More::Cpus => {
+                    node.fd = part.strip_prefix("cpu").and_then(number).filter(|n| (*n as usize) < MAX_CPUS)?;
+                    dir(CPU)
                 }
                 More::Pads => {
                     node.fd = part.strip_prefix("event").and_then(number).filter(|n| *n < 10)?;
@@ -540,6 +551,8 @@ pub struct Task<'a> {
     pub leader: u32,
     pub parent: u32,
     pub name: &'a [u8],
+    /// The CPUs it may run on.
+    pub cpus: u64,
     /// `R`, `S`, `T` or `Z`.
     pub state: u8,
     pub group: u32,
@@ -632,7 +645,36 @@ pub fn status(w: &mut Window, t: &Task) {
         let _ = writeln!(w, "{name}:\t{:016x}", 0);
     }
     let _ = write!(w, "NoNewPrivs:\t{}\nSeccomp:\t{}\nSeccomp_filters:\t{}\n", t.kept[1], t.kept[2], t.kept[3]);
-    w.raw(b"Cpus_allowed:\t1\nCpus_allowed_list:\t0\nMems_allowed:\t1\nMems_allowed_list:\t0\n");
+    w.raw(b"Cpus_allowed:\t");
+    cpu_mask(w, t.cpus);
+    w.raw(b"Cpus_allowed_list:\t");
+    cpu_list(w, t.cpus);
+    w.raw(b"Mems_allowed:\t1\nMems_allowed_list:\t0\n");
+}
+
+/// CPUs (a bit each) in hex, in words of 32 bits as Linux has them.
+pub fn cpu_mask(w: &mut Window, cpus: u64) {
+    let _ = match cpus >> 32 {
+        0 => writeln!(w, "{cpus:x}"),
+        high => writeln!(w, "{high:x},{:08x}", cpus as u32),
+    };
+}
+
+/// CPUs as a list: `0-3,6`.
+pub fn cpu_list(w: &mut Window, cpus: u64) {
+    let (mut left, mut comma) = (cpus, "");
+    while left != 0 {
+        let from = left.trailing_zeros();
+        let n = (left >> from).trailing_ones();
+        let _ = write!(w, "{comma}{from}");
+        if n > 1 {
+            let _ = write!(w, "-{}", from + n - 1);
+        }
+        comma = ",";
+        // All 64 of them: no shift by 64.
+        left = left.checked_shr(from + n).map_or(0, |v| v << (from + n));
+    }
+    w.raw(b"\n");
 }
 
 /// In pages. What is shared of the resident ones is not told apart.
@@ -849,9 +891,16 @@ pub fn mount(w: &mut Window, m: &Mount, n: Option<u32>) {
     }
 }
 
-/// The CPU, as CPUID tells of it.
+/// A CPU, as CPUID tells of it.
+///
+/// shortcut: the threads of one core are told as cores of their own, so that
+/// nobody sleeps on one to spare the other; read the topology when tasks are
+/// placed by it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Cpu<'a> {
+    /// Which one, of how many.
+    pub number: u32,
+    pub count: u32,
     pub vendor: [u8; 12],
     /// The highest leaf, and leaf 1's EAX.
     pub level: u32,
@@ -918,7 +967,7 @@ pub fn cpu(w: &mut Window, c: &Cpu) {
     // the extended model for 6 and 15 (and AMD's, all 15).
     let model = if family == 6 || family == 15 { model | (s >> 16 & 0xf) << 4 } else { model };
     let family = if family == 15 { family + (s >> 20 & 0xff) } else { family };
-    let _ = write!(w, "processor\t: 0\nvendor_id\t: ");
+    let _ = write!(w, "processor\t: {}\nvendor_id\t: ", c.number);
     w.raw(&c.vendor);
     let _ = write!(w, "\ncpu family\t: {family}\nmodel\t\t: {model}\nmodel name\t: ");
     w.raw(if c.name.is_empty() { "unknown" } else { c.name }.as_bytes());
@@ -926,7 +975,7 @@ pub fn cpu(w: &mut Window, c: &Cpu) {
     if c.cache > 0 {
         let _ = writeln!(w, "cache size\t: {} KB", c.cache);
     }
-    let _ = write!(w, "physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\napicid\t\t: 0\ninitial apicid\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: {}\nwp\t\t: yes\nflags\t\t:", c.level);
+    let _ = write!(w, "physical id\t: 0\nsiblings\t: {1}\ncore id\t\t: {0}\ncpu cores\t: {1}\napicid\t\t: {0}\ninitial apicid\t: {0}\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: {2}\nwp\t\t: yes\nflags\t\t:", c.number, c.count, c.level);
     for (names, bits) in FEATURES.iter().zip(c.features) {
         for (_, name) in names.iter().enumerate().filter(|(i, n)| bits >> i & 1 != 0 && !n.is_empty() && needs(n) & !c.saved == 0) {
             let _ = write!(w, " {name}");
@@ -961,10 +1010,6 @@ pub fn memory(w: &mut Window, total: u64, free: u64, programs: u64, shared: u64)
 /// What the whole PC did since it started.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Machine {
-    /// CPU time in ns: programs, jinxed, nobody.
-    pub user: u64,
-    pub system: u64,
-    pub idle: u64,
     /// The clock's interrupts, and the changes of task.
     pub interrupts: u64,
     pub switches: u64,
@@ -974,9 +1019,16 @@ pub struct Machine {
     pub running: u32,
 }
 
-pub fn machine(w: &mut Window, m: &Machine) {
-    for name in ["cpu ", "cpu0"] {
-        let _ = writeln!(w, "{name} {} 0 {} {} 0 0 0 0 0 0", ticks(m.user), ticks(m.system), ticks(m.idle));
+/// `cpus`: the number of each CPU, and its time in ns: programs', jinxed's,
+/// nobody's.
+pub fn machine(w: &mut Window, m: &Machine, cpus: impl Iterator<Item = (usize, [u64; 3])> + Clone) {
+    let line = |w: &mut Window, t: [u64; 3]| writeln!(w, " {} 0 {} {} 0 0 0 0 0 0", ticks(t[0]), ticks(t[1]), ticks(t[2]));
+    let all = cpus.clone().fold([0; 3], |a, (_, t)| [a[0] + t[0], a[1] + t[1], a[2] + t[2]]);
+    w.raw(b"cpu ");
+    let _ = line(w, all);
+    for (n, t) in cpus {
+        let _ = write!(w, "cpu{n}");
+        let _ = line(w, t);
     }
     let _ = writeln!(w, "intr {0} {0}\nctxt {1}\nbtime {2}\nprocesses {3}\nprocs_running {4}\nprocs_blocked 0", m.interrupts, m.switches, m.boot, m.started, m.running);
 }

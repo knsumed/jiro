@@ -163,7 +163,7 @@ fn the_code_and_the_events() {
 
 mod platforms {
     use super::*;
-    use crate::acpi::platform::{names, read, IoApic, Platform, Route};
+    use crate::acpi::platform::{MAX_CPUS, names, read, IoApic, Platform, Route};
 
     fn madt(flags: u32, entries: &[&[u8]]) -> Vec<u8> {
         let mut b = 0xFEE0_0000u32.to_le_bytes().to_vec();
@@ -206,6 +206,7 @@ mod platforms {
         assert_eq!(p.nmi, Some((1, false)));
         assert_eq!(p.hpet, 0xFED0_0000);
         assert!(p.old_pics && !p.reduced);
+        assert_eq!(p.cpus.ids(), [0]);
         let mut n = Vec::new();
         names(&mut m, 0xF_5AD0, |name, _, len, _| n.push((*name, len)));
         assert_eq!(n[0].0, *b"FACP");
@@ -224,10 +225,28 @@ mod platforms {
     }
 
     #[test]
+    fn the_cpus_that_can_be_started() {
+        let cpu = |id: u8, flags: u8| vec![0, 8, 9, id, flags, 0, 0, 0];
+        let x2 = |id: u32, flags: u8| {
+            let mut b = vec![9, 16, 0, 0];
+            b.extend_from_slice(&id.to_le_bytes());
+            b.extend_from_slice(&[flags, 0, 0, 0, 9, 0, 0, 0]);
+            b
+        };
+        // Not there, "online capable" only, no number, and one told twice.
+        let all = [cpu(0, 1), cpu(2, 1), cpu(4, 0), cpu(6, 2), cpu(255, 1), x2(2, 1), x2(0x1_0004, 1), x2(u32::MAX, 1)];
+        let list: Vec<&[u8]> = all.iter().map(|e| &e[..]).collect();
+        assert_eq!(read(&mut with(&[madt(1, &list)]), 0xF_5AD0).cpus.ids(), [0, 2, 0x1_0004]);
+        let many: Vec<Vec<u8>> = (0..200).map(|i| x2(i, 1)).collect();
+        let list: Vec<&[u8]> = many.iter().map(|e| &e[..]).collect();
+        assert_eq!(read(&mut with(&[madt(1, &list)]), 0xF_5AD0).cpus.ids().len(), MAX_CPUS);
+    }
+
+    #[test]
     fn a_madt_that_lies_ends_where_it_does() {
         // An entry of length 0 would never end; one longer than the table;
         // an old interrupt that is none; short entries.
-        for bad in [&[1u8, 0, 0, 0][..], &[1, 200, 0, 0], &[2, 10, 0, 77, 2, 0, 0, 0, 0, 0], &[1, 4, 0, 0], &[2, 2], &[4, 6, 0, 0, 0, 9], &[1]] {
+        for bad in [&[1u8, 0, 0, 0][..], &[1, 200, 0, 0], &[2, 10, 0, 77, 2, 0, 0, 0, 0, 0], &[1, 4, 0, 0], &[2, 2], &[0, 4, 1, 1], &[9, 8, 0, 0, 1, 0, 0, 0], &[4, 6, 0, 0, 0, 9], &[1]] {
             let p = read(&mut with(&[madt(1, &[bad])]), 0xF_5AD0);
             assert_eq!(p, Platform { lapic: 0xFEE0_0000, ..Platform::OLD });
         }

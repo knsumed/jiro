@@ -13,7 +13,7 @@ use jinxed::linux::PAGE;
 use jinxed::tasks::Slots;
 
 use super::io::{self, Seen, POLLIN, POLLNVAL, POLLOUT};
-use super::mem::{cstr, user};
+use super::mem::{bytes, cstr, user};
 use super::{misc, shm, signal, Lx};
 use crate::{process, sched};
 
@@ -78,8 +78,8 @@ fn wake(q: &Queue) {
     }
 }
 
-fn name(lx: &mut Lx, root: u64, at: u64) -> Result<&'static [u8], i64> {
-    let name = cstr(lx, root, at, NAME_MAX as u64)?;
+fn name<'a>(lx: &mut Lx, root: u64, at: u64, buf: &'a mut [u8; NAME_MAX + 1]) -> Result<&'a [u8], i64> {
+    let name = cstr(lx, root, at, buf)?;
     match name {
         b"" => Err(-ENOENT),
         b"." | b".." => Err(-EACCES),
@@ -97,7 +97,8 @@ pub fn open(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     const CREAT: u64 = 0o100;
     const EXCL: u64 = 0o200;
     let (flags, access) = (a[1], a[1] & 3);
-    let name = name(lx, root, a[0])?;
+    let mut buf = [0; NAME_MAX + 1];
+    let name = name(lx, root, a[0], &mut buf)?;
     if access == 3 {
         return Err(-EINVAL);
     }
@@ -117,7 +118,7 @@ pub fn open(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         }
         let (mut most, mut size) = (MQ_LETTERS, MQ_SIZE);
         if a[3] != 0 {
-            let b = user(lx, root, a[3], 64, false).ok_or(-EFAULT)?;
+            let b: [u8; 64] = bytes(lx, root, a[3]).ok_or(-EFAULT)?;
             let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
             (most, size) = (w(8), w(16));
             if most == 0 || most > MQ_LETTERS || size == 0 || size > MQ_SIZE {
@@ -154,7 +155,8 @@ pub fn open(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
 
 /// `mq_unlink`.
 pub fn unlink(lx: &mut Lx, root: u64, at: u64) -> Result<i64, i64> {
-    let name = name(lx, root, at)?;
+    let mut buf = [0; NAME_MAX + 1];
+    let name = name(lx, root, at, &mut buf)?;
     all()[find(lx.view, name).ok_or(-ENOENT)?].name = 0;
     io::collect();
     Ok(0)

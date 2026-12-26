@@ -12,7 +12,7 @@ use lang::key;
 use jinxed::memory::PAGE;
 
 use crate::arch::{intr, irq, ps2mouse};
-use crate::{backlight, block, disk, fb, hcd, i2cbus, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
+use crate::{backlight, block, cpus, disk, fb, hcd, i2cbus, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
 
 /// Why the machine did not sleep.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,6 +173,18 @@ pub fn now() -> Result<u64, Why> {
         ui::idle::dark();
         return Err(Why::NoState);
     }
+    // The state is for one CPU: the others have to be stopped, and lose theirs.
+    let Some(cpus) = cpus::alone() else {
+        serial::write_str("suspend: a CPU did not stop: not asleep\n");
+        return Err(Why::Refused);
+    };
+    let slept = sleep();
+    cpus::again(cpus);
+    slept
+}
+
+/// `now`, on the only CPU that runs.
+fn sleep() -> Result<u64, Why> {
     // Before the disks are looked after: what comes after must be short.
     let kept = media::flush() && {
         lx::shared::write_all();
@@ -210,6 +222,8 @@ pub fn now() -> Result<u64, Why> {
         ps2mouse::keyboard_on(c);
     }
     irq::keys_before();
+    // Before the first tick, or that one counts the sleep too.
+    irq::slept();
     // Without the timer nothing would wait or end: a reset is better, with
     // everything on the disks.
     if intr::start().is_none() {

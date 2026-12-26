@@ -19,6 +19,7 @@ use crate::sched;
 
 #[no_mangle]
 extern "C" fn jinxed_linux_syscall32(r: &mut Regs) {
+    let _kernel = crate::cpus::enter();
     let Some((s, lx)) = super::current() else {
         sched::crashed(lang::key!("i386 system call from an arcane program"), r.rip, 0);
     };

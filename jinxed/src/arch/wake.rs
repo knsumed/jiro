@@ -1,6 +1,6 @@
-//! The CPU through a suspend to RAM: what it forgets, kept in memory; and the
-//! way back, from real mode, where the firmware leaves it, to where jinxed
-//! was.
+//! The way from real mode, where a CPU starts, to jinxed: for the other CPUs
+//! (`cpus`), and for the first one after a suspend to RAM, where the firmware
+//! leaves it there; with what it forgets, kept in memory.
 
 use core::ptr::{addr_of, copy_nonoverlapping};
 
@@ -8,11 +8,11 @@ use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
 use super::syscall64::EFER;
-use super::{apic, cr3, fpu, gdt, idt, rdmsr, syscall64, user, wrmsr};
+use super::{apic, fpu, gdt, idt, rdmsr, syscall64, user, wrmsr, TSC};
+use crate::process;
 
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
-const TSC: u32 = 0x10;
 
 // The code the firmware jumps to, copied to a page below 1 MiB: cs is that
 // page, ip 0. It takes the CPU to 64-bit mode in one go, with jinxed's page
@@ -137,9 +137,44 @@ pub fn page(ram: &[MemRegion]) -> Option<u64> {
     })
 }
 
+/// Makes `page` (`page`) ready for a CPU to start in real mode at its first
+/// byte: it goes to `to` on the stack `rsp`, with jinxed's page tables and
+/// this CPU's settings.
+///
+/// # Safety
+/// `page` must be a page of memory of its own, identity-mapped; no CPU may be
+/// on its way through it.
+pub unsafe fn prepare(page: u64, to: u64, rsp: u64) {
+    let (cr0, cr4): (u64, u64);
+    core::arch::asm!("mov {}, cr0", "mov {}, cr4", out(reg) cr0, out(reg) cr4, options(nomem, nostack));
+    // The code above fits (asserted), and what is written is inside it.
+    let code = addr_of!(jinxed_wake_code);
+    let len = addr_of!(jinxed_wake_end) as usize - code as usize;
+    assert!(len <= PAGE as usize);
+    copy_nonoverlapping(code, page as *mut u8, len);
+    let at = |label: *const u8| place(page, label);
+    let put = |label: *const u8, v: u32| (at(label) as *mut u32).write_unaligned(v);
+    put(addr_of!(jinxed_wake_gdtr).add(2), at(addr_of!(jinxed_wake_gdt)) as u32);
+    let far = at(addr_of!(jinxed_wake_far)) as *mut u32;
+    far.write(far.read() + page as u32);
+    put(addr_of!(jinxed_wake_cr0), cr0 as u32);
+    // jinxed's own tables are below 4 GiB, as all its memory is.
+    put(addr_of!(jinxed_wake_cr3), process::kernel_root() as u32);
+    put(addr_of!(jinxed_wake_cr4), cr4 as u32);
+    put(addr_of!(jinxed_wake_efer), (rdmsr(EFER) & !LMA) as u32);
+    (at(addr_of!(jinxed_wake_to)) as *mut u64).write(to);
+    (at(addr_of!(jinxed_wake_rsp)) as *mut u64).write(rsp);
+}
+
+/// Where a word of the code above is in its copy in `page`.
+fn place(page: u64, label: *const u8) -> u64 {
+    page + (label as u64 - addr_of!(jinxed_wake_code) as u64)
+}
+
 /// Can the page of the code above be run (`flags`: 0) or not (NO_EXEC)?
-fn run_page(page: u64, flags: u64) {
-    PageTables::from_root(cr3()).set_flags(&mut crate::process::Identity, page, WRITABLE | flags);
+/// It is the one page of jinxed's that is written and run.
+pub fn run_page(page: u64, flags: u64) {
+    PageTables::from_root(process::kernel_root()).set_flags(&mut process::Identity, page, WRITABLE | flags);
     super::invlpg(page);
 }
 
@@ -149,39 +184,22 @@ fn run_page(page: u64, flags: u64) {
 // The memory types (MTRR) are the firmware's to put back, as at boot; the
 // scheduler has every other task's x87, SSE and AVX registers.
 pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
-    let (cr0, cr4): (u64, u64);
-    // SAFETY: only reads them.
-    unsafe { core::arch::asm!("mov {}, cr0", "mov {}, cr4", out(reg) cr0, out(reg) cr4, options(nomem, nostack)) };
     let has_pat = super::write_combining();
-    let (efer, tsc) = unsafe { (rdmsr(EFER), rdmsr(TSC)) };
+    // SAFETY: every x86-64 CPU has it.
+    let tsc = unsafe { rdmsr(TSC) };
     let apic = apic::save();
     let registers = fpu::now();
-    // SAFETY: `page` is a page of memory of its own, identity-mapped; the
-    // code above fits (asserted), and what is written is inside it.
+    // SAFETY: `page` is a page of memory of its own, identity-mapped, and the
+    // other CPUs are stopped.
     let woke = unsafe {
-        let code = addr_of!(jinxed_wake_code);
-        let len = addr_of!(jinxed_wake_end) as usize - code as usize;
-        assert!(len <= PAGE as usize);
-        copy_nonoverlapping(code, page as *mut u8, len);
-        let to = |label: *const u8| page + (label as u64 - code as u64);
-        let put = |label: *const u8, v: u32| (to(label) as *mut u32).write_unaligned(v);
-        put(addr_of!(jinxed_wake_gdtr).add(2), to(addr_of!(jinxed_wake_gdt)) as u32);
-        let far = to(addr_of!(jinxed_wake_far)) as *mut u32;
-        far.write(far.read() + page as u32);
-        put(addr_of!(jinxed_wake_cr0), cr0 as u32);
-        // jinxed's own tables are below 4 GiB, as all its memory is.
-        put(addr_of!(jinxed_wake_cr3), cr3() as u32);
-        put(addr_of!(jinxed_wake_cr4), cr4 as u32);
-        put(addr_of!(jinxed_wake_efer), (efer & !LMA) as u32);
-        (to(addr_of!(jinxed_wake_to)) as *mut u64).write(jinxed_awake as *const () as u64);
-        // The one page of jinxed's that is written and run, till it is back.
+        prepare(page, jinxed_awake as *const () as u64, 0);
         run_page(page, 0);
-        let woke = jinxed_sleep(go, to(addr_of!(jinxed_wake_rsp)) as *mut u64) != 0;
+        let woke = jinxed_sleep(go, place(page, addr_of!(jinxed_wake_rsp)) as *mut u64) != 0;
         run_page(page, NO_EXEC);
         woke
     };
     if woke {
-        gdt::init();
+        gdt::init(0);
         syscall64::init();
         user::init();
         // SAFETY: what `now` wrote, with the same ones turned on again.

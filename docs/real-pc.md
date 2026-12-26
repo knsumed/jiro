@@ -85,7 +85,7 @@ Written from the specifications, with nothing to try them on:
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
 - Cameras of recent laptops that are not on USB (MIPI, behind Intel's IPU).
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it: VMD brings its own window).
-- One CPU is used, however many there are.
+- Programs run on all CPUs (up to 64), jinxed itself on one at a time: programs that call it all the time gain less. Only tried in QEMU. If a PC does not start, or stops now and then, the *safe mode* of the boot menu uses one CPU.
 - What the CPU can do against hostile programs and arcane does not ask of it (Meltdown, Spectre): [security.md](security.md).
 - A panic before the memory is mapped (the first milliseconds) shows on the serial port only, on UEFI.
 - Thunderbolt and USB4 docks that need a driver; Fn keys that are the firmware's own.

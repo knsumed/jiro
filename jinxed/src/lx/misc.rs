@@ -54,16 +54,13 @@ pub fn counts_sleep(clock: u64, absolute: bool) -> bool {
     }
 }
 
-/// How far the clock of the ticks is behind the CMOS clock, in ms: ticks
-/// are lost while jinxed works for more than 10 ms with interrupts off.
+/// How far the clock of the ticks is behind the CMOS clock, in ms.
 static AHEAD: AtomicU64 = AtomicU64::new(0);
 /// When (jinxed's ms) the two were last compared.
 static COMPARED: AtomicU64 = AtomicU64::new(0);
 const COMPARE_MS: u64 = 60_000;
 
 /// The time, in ns since 1970. Never goes back.
-/// shortcut: only the real time catches up, `mono_ns` and sleeps still lose
-/// those ticks; to fix them, count time with a calibrated TSC.
 pub fn real_ns() -> u64 {
     let now = sched::now_ms();
     let ticks = boot_unix() * 1000 + sched::boot_ms();
@@ -227,7 +224,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             sched::yield_now();
             0
         }
-        // One processor: every barrier is already there.
+        // The other CPUs have barriers in what they answer. The first two
+        // are for all programs, the others for this one.
         nr::MEMBARRIER => {
             // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
             // the calls that register for them.
@@ -235,7 +233,14 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             match a[0] {
                 _ if a[1] != 0 => -EINVAL,
                 0 => ALL as i64,
-                c if c & ALL == c && c.is_power_of_two() => 0,
+                1 | 2 => {
+                    crate::cpus::flush_all();
+                    0
+                }
+                c if c & ALL == c && c.is_power_of_two() => {
+                    crate::cpus::flush(root);
+                    0
+                }
                 _ => -EINVAL,
             }
         }

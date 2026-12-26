@@ -12,7 +12,7 @@ use jinxed::linux::pending::Info;
 use jinxed::linux::PAGE;
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
-use super::mem::user;
+use super::mem::{read_into, user};
 use super::{jobs, ptrace, signal, Lx};
 use crate::arch::syscall64::Regs;
 use crate::{process, sched};
@@ -142,8 +142,6 @@ fn add(lx: &mut Lx, root: u64, flags: u64, at: u64) -> Result<i64, i64> {
     if !jobs::at(me).no_new_privs {
         return Err(-EACCES);
     }
-    let prog = user(lx, root, u64::from_le_bytes(p), len as u64 * bpf::INSN as u64, false).ok_or(-EFAULT)?;
-    bpf::check(prog)?;
     if chain(was).map(|(_, f)| f.len as usize + 4).sum::<usize>() + len as usize > PATH_MAX {
         return Err(-ENOMEM);
     }
@@ -163,9 +161,14 @@ fn add(lx: &mut Lx, root: u64, flags: u64, at: u64) -> Result<i64, i64> {
     sweep();
     let free = filters().iter().position(|f| f.at == 0).ok_or(-ENOMEM)?;
     let frames = process::frames().alloc_big(pages(len)).ok_or(-ENOMEM)?;
-    // SAFETY: just taken, for as many bytes. The program was checked where it
-    // was: nobody ran since, so this is what was checked.
-    unsafe { core::ptr::copy_nonoverlapping(prog.as_ptr(), process::frame_ptr(frames), prog.len()) };
+    // SAFETY: just taken, for as many bytes.
+    let prog = unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(frames), len as usize * bpf::INSN) };
+    // The copy is checked: other threads may write theirs meanwhile.
+    let checked = if read_into(lx, root, u64::from_le_bytes(p), prog) { bpf::check(prog) } else { Err(-EFAULT) };
+    if let Err(e) = checked {
+        process::frames().free_contiguous(frames, pages(len));
+        return Err(e);
+    }
     filters()[free] = Filter { at: frames, len, before: was };
     let new = free as u16 + 1;
     let give = |t: usize| (jobs::at(t).seccomp, jobs::at(t).no_new_privs) = (new, true);

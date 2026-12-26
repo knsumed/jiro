@@ -56,7 +56,9 @@ pub fn init() {
     if __cpuid(0).eax >= 7 {
         let seven = __cpuid_count(7, 0);
         on |= ((seven.ebx >> 7 & 1) as u64) << 20;
-        on |= ((seven.ebx >> 20 & 1) as u64) << 21;
+        if !super::NO_SMAP.load(core::sync::atomic::Ordering::Relaxed) {
+            on |= ((seven.ebx >> 20 & 1) as u64) << 21;
+        }
         on |= ((seven.ecx >> 2 & 1) as u64) << 11;
     }
     on |= fpu::cr4();

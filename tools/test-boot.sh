@@ -36,6 +36,7 @@
 # 17. notify: toasts, the bell's list, D-Bus notifications and the portal
 # 15. kumi: the boot menu of arcane-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
+# 18. cpus: four CPUs: speed, stress, a hostile program, sleep and end
 # 17. big-jinxed: a jinxed of 10 MiB, by BIOS, by UEFI, installed, and updated
 # Each boot gets a fresh copy of build/arcane-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
@@ -116,6 +117,8 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
     run=(xvfb-run -a -f build/xauth -s "-screen 0 1280x800x24")
     show=(-vga none -device virtio-vga-gl -display "sdl,gl=on")
   fi
+  # ARCANE_SMP=N: N CPUs in every part.
+  [ -n "${ARCANE_SMP:-}" ] && drives+=(-smp "$ARCANE_SMP" -accel "tcg,thread=multi")
   { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
@@ -150,8 +153,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
-      # until:TEXT: wait (BOOT_UNTIL seconds at most, or 60) for TEXT on COM1, ':' for spaces
-      until:*) for _ in $(seq $((${BOOT_UNTIL:-60} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':' ' ')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
+      # until:TEXT: wait (BOOT_UNTIL seconds at most, or 60) for TEXT on COM1, ':' for spaces, '%' for ':'
+      until:*) for _ in $(seq $((${BOOT_UNTIL:-60} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':%' ' :')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces, ';' between
       # two that must be done at once
       mon:*) echo "${k#mon:}" | tr ':;' ' \n'; sleep 0.15 ;;
@@ -1391,9 +1394,9 @@ if grep -q "jinxed panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [se
 BOOT_WAIT=4 boot build/arcane.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 2" "stop 3" "tasks" \
   "run pair" "run spin") ctrl-c $(keys "go clock 2") w h
 serial_has tasks "Hello arcane"
-n=$(grep -c "ready     spin$" build/tasks.serial 2>/dev/null)
+n=$(grep -cE "(ready    |running  ) spin$" build/tasks.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [tasks] two spins listed while they run, none after stop"
-else echo "FAIL [tasks] 'ready spin' listed $n times, expected 2"; ok=0; fi
+else echo "FAIL [tasks] 'spin' listed $n times, expected 2"; ok=0; fi
 serial_has tasks "[2] spin stopped"
 serial_has tasks "[3] spin stopped"
 serial_has tasks "pair: hello gave 0, count gave 0"
@@ -1566,7 +1569,7 @@ build/jxrun build/jlc3.jx tests/hostile/plant.jl "$hp/plant.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm" "tasks" "stop 2" "tasks" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm") pause3 $(keys "tasks" "stop 2" "tasks" \
   "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run plant" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
@@ -1691,8 +1694,8 @@ if grep -q "jinxed panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-procs $(keys "cd linux" \
   "run threads") pause4 $(keys "run threads exit") pause2 $(keys "run procs") pause6 \
-  $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
-  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") pause10 \
+  $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") until:goes:on pause2 \
+  $(keys "run attack2 unmapwrite") until:unmapwrite:ok pause1 $(keys "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") until:pollmem:ok pause1 \
   $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /arcane/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
@@ -1940,12 +1943,12 @@ if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
   rm -f build/wine-disk.img
   jfs/target/release/mkjfs --links build/wine-disk.img build/wine-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/arcane.img wine \
-    $(keys "cd win" "run /arcane/linux/usr/bin/wine hello.exe a b") pause240 \
-    $(keys "go /arcane/linux/usr/bin/wine window.exe keep 600") pause150 \
-    $(keys "run /arcane/linux/usr/bin/wine window.exe 120") pause90 shot:wine-window pause60 \
-    $(keys "run /arcane/linux/usr/bin/wine d3d.exe 300") pause240 shot:wine-d3d
-  for line in "win: hello from Windows, argc=3, file 'jinxed', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
+  BOOT_VGA=std BOOT_TIMEOUT=1500 BOOT_UNTIL=400 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/arcane.img wine \
+    $(keys "cd win" "run /arcane/linux/usr/bin/wine hello.exe a b") until:win%:ok pause15 \
+    $(keys "go /arcane/linux/usr/bin/wine window.exe keep 1200") until:desktop:kept pause5 \
+    $(keys "run /arcane/linux/usr/bin/wine window.exe 60") until:window:painted pause5 shot:wine-window until:window:closed pause15 \
+    $(keys "run /arcane/linux/usr/bin/wine d3d.exe 60") until:presented:30:frames pause2 shot:wine-d3d
+  for line in "win: hello from Windows, argc=3, file 'jinxed', ${ARCANE_SMP:-1} cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
       "win: d3d11 on llvmpipe" "win: d3d11 shaders compiled" "win: d3d11 presented 30 frames"; do
     serial_has wine "$line"
   done
@@ -4978,6 +4981,62 @@ serial_has languages-live "usage : run flat find TEXTE"
 same_box l-live l-files-fr 200 200 160 240
 for s in languages languages2 languages-live; do
   if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+
+# cpus: four CPUs, which QEMU runs on as many threads. Programs run on all of
+# them at once (how much faster is told, not judged: the host may be busy);
+# memory, threads, programs, signals and futexes under load; a hostile
+# program; the Linux programs with threads of the other parts; a sleep; fork
+# bombs while the host gives them one CPU;
+# and a start and an end with several CPUs, by UEFI too.
+smp="-smp 4 -accel tcg,thread=multi"
+rm -rf build/cpus-root && cp -r build/root build/cpus-root && mkdir -p build/cpus-root/arcane/home/linux
+for p in cpus threads procs share attack attack2 attack3 signals kill hello sleeper; do
+  musl-gcc -static-pie -O2 -Wall -pthread -o "build/cpus-root/arcane/home/linux/$p" "tests/linux/$p.c"
+done
+rm -f build/cpus-disk.img
+jfs/target/release/mkjfs --free 40 build/cpus-disk.img build/cpus-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=400 BOOT_UNTIL=100 BOOT_EXTRA="-m 1G $smp" BOOT_WAIT=5 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus \
+  $(keys "jfetch" "cd linux" "run cpus speed") until:cpus%:speed:ok $(keys "run cpus stress 15") until:cpus%:stress:ok \
+  $(keys "run cpus hostile 15") until:cpus%:hostile:ok pause1 $(keys "tasks" "run ./hello after") pause2
+for line in "cpu: 4 of 4 run" "4 x " "cpus: 4 of 4 online" "on CPUs 0xf" "CPUs used at once" "cpus: speed ok" "cpus: stress ok" "cpus: hostile ok" "argv[1]=after"; do serial_has cpus "$line"; done
+serial_lacks cpus "cpus: wrong"
+grep -a "times one" build/cpus.serial
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=400 BOOT_UNTIL=100 BOOT_EXTRA="-m 1G $smp" BOOT_WAIT=5 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-linux \
+  $(keys "cd linux" "run threads") until:threads%:ok $(keys "run procs") until:procs%:ok $(keys "run share") until:share%:ok $(keys "run signals") until:signals%:ok \
+  $(keys "run kill") until:kill%:ok $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") until:goes:on pause2 \
+  $(keys "run attack2 unmapwrite") until:unmapwrite:ok pause1 $(keys "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") until:pollmem:ok pause1 $(keys "run attack hole" "run attack tables") until:tables:ok pause1 $(keys "tasks")
+for line in "threads: ok (8 threads, total 160000)" "procs: ok (sum 1001000)" "share: ok" "signals: ok" "kill: ok" "procs: fork refused after" \
+  "attack2: unmapwrite ok" "attack2: pollmem ok" "attack: hole ok" "attack: tables ok"; do serial_has cpus-linux "$line"; done
+serial_lacks cpus-linux "threads: wrong"
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=300 BOOT_UNTIL=100 BOOT_EXTRA="$smp" BOOT_WAIT=3 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-sleep \
+  $(keys "cd linux" "go sleeper" "go cpus stress 5") until:sleeper:started $(keys "suspend") $(wake) until:ok,:for until:cpus%:stress:ok $(keys "run cpus speed") until:cpus%:speed:ok \
+  $(keys "suspend") pause6 $(wake) pause2 $(keys "run cpus stress 4") pause2 until:awake:again pause9
+serial_has cpus-sleep "suspend: awake after"
+serial_has cpus-sleep "on CPUs 0xf"
+serial_has cpus-sleep "sleeper: ok, for"
+n=$(grep -c "suspend: awake after" build/cpus-sleep.serial)
+if [ "$n" = 2 ]; then echo "PASS [cpus-sleep] slept twice"; else echo "FAIL [cpus-sleep] slept $n times, expected 2"; ok=0; fi
+serial_lacks cpus-sleep "did not come back\|cpus: wrong"
+# Four CPUs that share one of the host's: who has jinxed's lock, or should get
+# it, does not run most of the time. And with a counter that does not say it
+# is steady, the timer tells the time.
+# shellcheck disable=SC2046
+(taskset -pc "$(($(nproc) - 1))" $BASHPID >/dev/null; BOOT_TIMEOUT=500 BOOT_UNTIL=400 BOOT_EXTRA="-m 1G $smp -cpu max,-hypervisor" BOOT_WAIT=15 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-busy \
+  $(keys "cd linux" "run cpus storm 60") until:storm:ok pause10 $(keys "tasks") pause5)
+serial_has cpus-busy "cpus: storm ok"
+serial_has cpus-busy "not steady: the timer tells the time"
+serial_lacks cpus-busy "cpus: wrong"
+# shellcheck disable=SC2046
+BOOT_EFI=fat BOOT_VGA=std BOOT_TIMEOUT=120 BOOT_EXTRA="$smp" boot build/arcane.img cpus-off $(mouse 1008,163 click pause1 40,780 click 326,738 click pause4)
+serial_has cpus-off "cpu: 4 of 4 run"
+serial_has cpus-off "power: off, by ACPI"
+serial_lacks cpus-off "by the emulators"
+for s in cpus cpus-linux cpus-sleep cpus-busy cpus-off; do
+  if grep -q "jinxed panic\|^stall:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic or stall"; ok=0; fi
 done
 
 # suspend: suspend to RAM and back, for real: QEMU powers all but the memory
