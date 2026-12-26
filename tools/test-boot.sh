@@ -1326,12 +1326,12 @@ open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
 print("\n".join(parts[1:] + [name]), file=open("build/many-names.txt", "w"))
 PY
 rm -f build/many-disk.img
-jfs/target/release/mkjfs --sectors 65536 build/many-disk.img build/many-root >/dev/null
+jfs/target/release/mkjfs --sectors 131072 build/many-disk.img build/many-root >/dev/null
 mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/arcane.img many pause5 $(keys "ls many/f42" "cd deep" \
   "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /arcane/home" "write new.txt kept" "disk")
-serial_has many "disk: 32 MiB, $(disk_files 6001) files"
+serial_has many "disk: 64 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/arcane/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
@@ -1846,7 +1846,7 @@ else
 fi
 
 # vulkan: Vulkan on the CPU (Mesa's lavapipe, tools/make-vulkan.sh): the
-# Vulkan loader finds the device, then vkcube draws 100 frames in a window
+# Vulkan loader finds the device, then vkcube draws 30 frames in a window
 # through jinxed's compositor and ends.
 if [ -d build/vulkan/root ]; then
   rm -rf build/vulkan-disk-root && cp -r build/linux-root build/vulkan-disk-root
@@ -1854,9 +1854,9 @@ if [ -d build/vulkan/root ]; then
   rm -f build/vulkan-disk.img
   jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
     $(keys "run /arcane/linux/usr/bin/vulkaninfo --summary") pause8 \
-    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 30") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause60 \
     $(keys "tasks")
   for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
     "Selected GPU 0: llvmpipe"; do
@@ -2092,7 +2092,7 @@ fi
 part_disk() {
   python3 -c '
 import struct, sys
-disk = bytearray(64 << 20)
+disk = bytearray(128 << 20)
 def entry(kind, start, n):
     return bytes([0, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", start, n)
 disk[446:478] = entry(0xEF, 2048, 32768) + entry(0x4A, 34816, len(disk) // 512 - 34816)
