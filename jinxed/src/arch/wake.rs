@@ -130,11 +130,27 @@ extern "C" {
 /// info (0x5000), below jsh's first stack. The frames jinxed hands out are all
 /// above 64 MiB (`linker.ld`), so it is nobody else's, now or later.
 pub fn page(ram: &[MemRegion]) -> Option<u64> {
-    let over = |r: &MemRegion, at: u64| r.base < at + PAGE && r.base.saturating_add(r.len) > at;
-    let all = |r: &MemRegion, at: u64| r.base <= at && r.base.saturating_add(r.len) >= at + PAGE;
-    (0x6..0x70).map(|n| n * PAGE).find(|&at| {
-        ram.iter().any(|r| r.kind == USABLE && all(r, at)) && !ram.iter().any(|r| r.kind != USABLE && over(r, at))
-    })
+    (0x6..0x70).map(|n| n * PAGE).find(|&at| is_ram(ram, at))
+}
+
+fn is_ram(ram: &[MemRegion], at: u64) -> bool {
+    let over = |r: &MemRegion| r.base < at + PAGE && r.base.saturating_add(r.len) > at;
+    let all = |r: &MemRegion| r.base <= at && r.base.saturating_add(r.len) >= at + PAGE;
+    ram.iter().any(|r| r.kind == USABLE && all(r)) && !ram.iter().any(|r| r.kind != USABLE && over(r))
+}
+
+/// Before a suspend: SeaBIOS starts the other CPUs at 0x10000 when the
+/// machine wakes, and may have put back what was there before they come. One
+/// that is late then runs that: it halts, until `cpus::again` starts it.
+/// `not`: the page of the code above. As that one, this is nobody else's.
+pub fn halt_late(ram: &[MemRegion], not: u64) {
+    const AT: u64 = 0x10000;
+    // cli; hlt; jmp to the hlt
+    const HALT: [u8; 4] = [0xFA, 0xF4, 0xEB, 0xFD];
+    if AT != not && is_ram(ram, AT) {
+        // SAFETY: memory, identity-mapped, that jinxed uses for nothing.
+        unsafe { (AT as *mut [u8; 4]).write_volatile(HALT) };
+    }
 }
 
 /// Makes `page` (`page`) ready for a CPU to start in real mode at its first

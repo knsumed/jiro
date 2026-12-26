@@ -443,6 +443,7 @@ pub fn sleep() -> bool {
         ((FACS + VECTOR) as *mut u32).write_volatile(page as u32);
         ((FACS + X_VECTOR) as *mut u64).write_volatile(0);
     }
+    wake::halt_late(ram(), page);
     let slept = wake::sleep(page, fall_asleep);
     enable();
     // SAFETY: as above. Not used for a restart.
