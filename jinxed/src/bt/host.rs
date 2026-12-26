@@ -19,6 +19,7 @@ use crate::settings::Name;
 use lang::key;
 
 mod sound;
+mod talk;
 pub use sound::Heard;
 
 /// Links at once.
@@ -354,6 +355,15 @@ pub struct Host {
     waits: Option<(u64, u64)>,
     /// The second half of the start is on its way.
     halfway: bool,
+    /// The microphone of a headset, while it is on; when a program last
+    /// listened, and when it is tried again.
+    talk: Option<talk::Talk>,
+    listened: Option<u64>,
+    not_before: u64,
+    /// What the driver can carry; and whether the adapter leaves voice alone
+    /// that is mSBC.
+    roads: talk::Roads,
+    clear: bool,
     out: Outbox,
     links: [Option<Link>; LINKS],
     /// The packets in `Room::early`: how long, and since when; first come,
@@ -396,6 +406,11 @@ impl Host {
             credits: 1,
             waits: None,
             halfway: false,
+            talk: None,
+            listened: None,
+            not_before: 0,
+            roads: talk::Roads::default(),
+            clear: false,
             out: Outbox { all: [None; OUTS], pools: [Pool::default(); 2] },
             links: [const { None }; LINKS],
             early: [(0, 0); EARLY],
@@ -520,6 +535,7 @@ impl Host {
         self.seen = [None; SEEN];
         self.changed = true;
         self.halfway = false;
+        (self.talk, self.not_before) = (None, 0);
         self.command(hci::RESET, &[]);
         self.state = State::Off;
         if on {
@@ -541,8 +557,9 @@ impl Host {
             self.command(hci::SECURE_CONNECTIONS_HOST, &[&[1]]);
             // Answers with a name and a strength.
             self.command(hci::INQUIRY_MODE, &[&[2]]);
-            // A computer, on a desk, with sound to give.
-            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x28]]);
+            // A computer, on a desk, with sound to give, and that one can
+            // talk to: some headsets only tell a phone of their microphone.
+            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x68]]);
             // Links may rest, and change who leads.
             self.command(hci::DEFAULT_LINK_POLICY, &[&[5, 0]]);
             self.listen();
@@ -929,6 +946,7 @@ impl Host {
     fn gone(&mut self, i: usize, w: &mut dyn World) {
         let Some(l) = self.links[i].take() else { return };
         self.changed = true;
+        self.talk.take_if(|t| t.is_with(l.handle));
         if let Some(n) = l.input {
             w.detach(n);
         }
@@ -1149,6 +1167,8 @@ impl Host {
             hci::LOCAL_FEATURES if status == 0 => {
                 let f: [u8; 8] = bytes(p, 4)?;
                 // Classic only with secure simple pairing (2.1, of 2007).
+                // Transparent data, and links that say again what was lost.
+                self.clear = f[2] & 0x08 != 0 && f[3] & 0x80 != 0;
                 self.does = (f[4] & 0x20 == 0 && f[6] & 0x08 != 0, f[4] & 0x40 != 0);
             }
             hci::BUFFER_SIZE if status == 0 => self.out.pools[0] = Pool { len: le16(p, 4)?, all: le16(p, 7)?, free: le16(p, 7)? },
@@ -1157,6 +1177,7 @@ impl Host {
             hci::CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| !c.addr.is_le()) => self.call_failed(),
             hci::LE_CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| c.addr.is_le()) => self.call_failed(),
             hci::INQUIRY if status != 0 => self.inquiry = false,
+            hci::SYNCHRONOUS_CONNECTION if status != 0 => self.link_refused(status, w),
             hci::REMOTE_NAME if status != 0 => self.naming = false,
             hci::KEY_SIZE => self.key_size(self.link(le16(p, 4)?)?, status == 0 && *p.get(6)? == 16, w),
             _ => {}
@@ -1215,6 +1236,8 @@ impl Host {
                     self.command(hci::REJECT_CONNECTION, &[&from, &[hci::REFUSED_ADDRESS]]);
                 }
             }
+            0x05 if *p.first()? == 0 && self.link_ended(le16(p, 1)?) => {}
+            0x2C => self.link_came(p, w)?,
             0x05 if *p.first()? == 0 => self.gone(self.link(le16(p, 1)?)?, w),
             0x06 => self.authenticated(*p.first()?, self.link(le16(p, 1)?)?),
             0x07 => {
@@ -1533,13 +1556,14 @@ impl Host {
 
     fn signals(&mut self, i: usize, packet: &[u8], w: &mut dyn World) {
         let Some(l) = self.links[i].as_mut() else { return };
-        let (secured, audio) = (l.secured, l.audio.is_some());
+        let (secured, audio, lines) = (l.secured, l.audio.is_some(), l.channels.of(psm::RFCOMM).is_some());
         // A device may open its own channels only, and nothing before the
         // link is safe.
         let welcome = |p| match p {
             psm::HID_CONTROL | psm::HID_INTERRUPT if audio => Welcome::No,
-            psm::SDP | psm::AVDTP | psm::AVCTP if !audio => Welcome::No,
-            psm::HID_CONTROL | psm::HID_INTERRUPT | psm::SDP | psm::AVDTP | psm::AVCTP => {
+            psm::SDP | psm::AVDTP | psm::AVCTP | psm::RFCOMM if !audio => Welcome::No,
+            psm::RFCOMM if lines => Welcome::No,
+            psm::HID_CONTROL | psm::HID_INTERRUPT | psm::SDP | psm::AVDTP | psm::AVCTP | psm::RFCOMM => {
                 if secured { Welcome::Yes } else { Welcome::Later }
             }
             _ => Welcome::No,
@@ -1567,7 +1591,11 @@ impl Host {
                 if psm == psm::SDP {
                     // One of theirs is for their questions.
                     if !by_them {
-                        l.sdp.start(if l.audio.is_some() { sdp::Want::Sink } else { sdp::Want::Descriptor }, &mut |p| send(theirs, p));
+                        l.sdp.start(match l.audio {
+                            Some(_) if l.stage == Stage::Ready => sdp::Want::Headset,
+                            Some(_) => sdp::Want::Sink,
+                            None => sdp::Want::Descriptor,
+                        }, &mut |p| send(theirs, p));
                     }
                     return;
                 }
@@ -1621,7 +1649,11 @@ impl Host {
                         version = v.to_be_bytes();
                         Some(&version[..])
                     }
-                    sdp::Got::Nothing => None,
+                    sdp::Got::Nothing if l.sdp.want != sdp::Want::Headset => None,
+                    sdp::Got::Headset(_) | sdp::Got::Nothing => {
+                        l.channels.close(c, &mut |cid, p| out.send(&mut room.out, handle, false, cid, p));
+                        return self.headset_found(i, if let sdp::Got::Headset(n) = got { Some(n) } else { None });
+                    }
                 };
                 match (kept, self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id))) {
                     (Some(kept), Some(b)) => {
@@ -1777,7 +1809,7 @@ impl Host {
             }
         };
         let bonds = self.bonds.iter().flatten().map(|b| {
-            let percent = self.links.iter().flatten().find(|l| l.id == b.id && l.stage == Stage::Ready).and_then(|l| l.gatt.percent);
+            let percent = self.links.iter().flatten().find(|l| l.id == b.id && l.stage == Stage::Ready).and_then(|l| l.gatt.percent.or_else(|| l.audio.as_ref()?.headset.percent()));
             Device { id: b.id, name: self.shown(b.name, b.addr), class: b.class, status: status(b.id, Status::Paired), percent }
         });
         let seen = self.seen.iter().flatten().map(|s| Device {

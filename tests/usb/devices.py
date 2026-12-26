@@ -143,6 +143,11 @@ class Device(threading.Thread):
                     if kind == 6:
                         self.configured = True
                         self.put(8, bytes([0, body[0]]), id)
+                    elif kind == 9 and hasattr(self, "set"): self.put(11, bytes([0, body[0], body[1]]) if self.set(body[0], body[1]) else bytes([4, body[0], 0]), id)
+                    elif kind in (12, 13):
+                        (self.iso.add if kind == 12 else self.iso.discard)(body[0])
+                        self.put(14, bytes([0, body[0]]), id)
+                    elif kind == 102: self.spoken(body[4:])
                     elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
                     elif kind in (15, 16):
                         if hasattr(self, "polled"): self.polled.set() if kind == 15 else self.polled.clear()
@@ -216,7 +221,9 @@ class Pad(Device):
         self.frame([])
 
 class Dongle(Device):
-    """Commands on endpoint 0, events on 81, data on 82 and 02."""
+    """Commands on endpoint 0, events on 81, data on 82 and 02, voice on 83
+    and 03, in the settings of table 2.1 of volume 4, part B."""
+    VOICE = [0, 9, 17, 25, 33, 49, 63]
     def __init__(self, folder, name):
         super().__init__(folder, name)
         self.maker = None
@@ -225,7 +232,8 @@ class Dongle(Device):
         self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
         # Its USB side answers at once, however long the devices think.
         self.told, self.events, self.polled = queue.Queue(), queue.Queue(), threading.Event()
-        for work in (self.time, self.work, self.pump): threading.Thread(target=work, daemon=True).start()
+        self.setting, self.iso, self.piece, self.heard, self.debt = 0, set(), b"", b"", 0
+        for work in (self.time, self.work, self.pump, self.voice): threading.Thread(target=work, daemon=True).start()
 
     def work(self):
         while True:
@@ -261,7 +269,8 @@ class Dongle(Device):
     def descriptor(self, kind, index):
         if kind != 2: return super().descriptor(kind, index)
         ends = b"".join(struct.pack("<BBBBHB", 7, 5, *e) for e in ((0x81, 3, 16, 1), (0x82, 2, 64, 0), (0x02, 2, 64, 0)))
-        calls = struct.pack("<BBBBBBBBB", 9, 4, 1, 0, 0, 0xE0, 1, 1, 0)
+        calls = b"".join(struct.pack("<BBBBBBBBB", 9, 4, 1, n, 2, 0xE0, 1, 1, 0)
+                         + struct.pack("<BBBBHB", 7, 5, 0x83, 1, size, 1) + struct.pack("<BBBBHB", 7, 5, 3, 1, size, 1) for n, size in enumerate(self.VOICE))
         out = struct.pack("<BBBBBBBBB", 9, 4, 0, 0, 3, 0xE0, 1, 1, 0) + ends + calls
         return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), 2, 1, 0, 0x80, 50) + out
 
@@ -275,13 +284,56 @@ class Dongle(Device):
             # Without power it forgets it.
             if self.name in firmware.MAKERS: self.maker = firmware.MAKERS[self.name](self.event, self.data, self.radio.log)
         pad = lambda b: bytes(b) + bytes(32 - len(b))
-        self.put(4, struct.pack("<I", 1) + pad([0]) + pad([0xE0]) + pad([1]) + pad([1]))
-        types, every, mps = [255] * 32, [0] * 32, [0] * 32
+        self.put(4, struct.pack("<I", 2) + pad([0, 1]) + pad([0xE0] * 2) + pad([1] * 2) + pad([1] * 2))
+        self.setting, self.iso = 0, set()
+        self.ends()
+        self.put(1, struct.pack("<BBBBHH", 1, 0xE0, 1, 1, self.vendor, self.product))
+
+    def ends(self):
+        types, every, face, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
         types[0] = types[16] = 0
         types[17], every[17], mps[17] = 3, 1, 16
         for i in (2, 18): types[i], mps[i] = 2, 64
-        self.put(5, bytes(types + every + [0] * 32) + struct.pack("<32H", *mps))
-        self.put(1, struct.pack("<BBBBHH", 1, 0xE0, 1, 1, self.vendor, self.product))
+        for i in (3, 19): types[i], every[i], face[i], mps[i] = 1, 1, 1, self.VOICE[self.setting]
+        self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
+
+    def set(self, face, setting):
+        if face != 1 or setting >= len(self.VOICE): return False
+        self.log.write(f"voice: setting {setting}\n")
+        self.setting, self.piece, self.heard, self.debt = setting, b"", b"", 0
+        self.ends()
+        return True
+
+    def voice(self):
+        """Every millisecond a packet of what the microphone hears."""
+        next = time.monotonic()
+        while True:
+            next = max(next + 0.001, time.monotonic() - 1)
+            time.sleep(max(next - time.monotonic(), 0))
+            h, size = self.radio.voice(), self.VOICE[self.setting]
+            if not size or 0x83 not in self.iso: continue
+            link = h and h.link
+            if link:
+                self.debt += 8 if link[1] else 16
+                n = 60 if size == 63 else size * 3 - 3
+                if not self.piece and self.debt >= n:
+                    self.debt -= n
+                    self.piece = struct.pack("<HB", link[0], n) + h.voice(n)
+            b, self.piece = self.piece[:size], self.piece[size:]
+            self.put(102, struct.pack("<BBH", 0x83, 0, len(b)) + b)
+
+    def spoken(self, b):
+        """A packet for it came: pieces begin with one."""
+        h, size = self.radio.voice(), self.VOICE[self.setting]
+        if len(b) > size: self.log.write(f"voice: {len(b)} bytes in a packet of {size}\n")
+        self.heard += b
+        if len(self.heard) < 3 or len(self.heard) < 3 + self.heard[2]: return
+        handle, n = struct.unpack("<HB", self.heard[:3])
+        piece, self.heard = self.heard[3:], b""
+        link = h and h.link
+        if not link: return
+        if handle != link[0] or len(piece) != n or n != (60 if size == 63 else size * 3 - 3): return self.log.write(f"voice: a wrong piece {handle:x} {n} {len(piece)}\n")
+        h.played(piece)
 
     def event(self, b):
         # In packets of the endpoint, as an adapter does.

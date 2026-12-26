@@ -3887,6 +3887,37 @@ count bluetooth-firmware -eq "$(cat build/usbdev/{intel,intel2,realtek,mediatek,
 count bluetooth-firmware -eq "$(cat build/usbdev/*.log | grep -c "not the")" 0 "files that did not"
 if grep -aq "jinxed panic" build/bluetooth-firmware.serial; then echo "FAIL [bluetooth-firmware] unexpected panic"; ok=0; fi
 
+# bluetooth-mic: the microphone of headsets, which hears 500 Hz: one that
+# knows mSBC, whose adapter refuses the first kind of link, records, then
+# hears itself (alsaloop), then plays as well as before; one of long ago,
+# that waits to be called, with CVSD. Both tell how full their battery is.
+if [ -x build/alsa-tools/usr/bin/arecord ]; then
+  bin=/arcane/linux/usr/bin
+  for who in talker elder; do
+    n=bluetooth-mic-$who; rm -f build/phones.wav build/voice.wav
+    cp build/alsa.img build/phones-disk.img
+    usb_devices dongle
+    radio buffers,1021,8 show,$who | sed 's/^usb://' >> build/usbdev/say
+    # shellcheck disable=SC2046
+    BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_DISK=build/phones-disk.img BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+      boot build/arcane.img "$n" until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 9") until:headset:ready pause1 \
+      $(keys "bluetooth" "run $bin/arecord -d 3 -f S16_LE -r 48000 -c 2 1.wav") pause6 $(radio voice,$who,build/none.wav) \
+      $(keys "run $bin/alsaloop -t 100000 -r 48000 -c 2 -f S16_LE") pause5 ctrl-c pause3 $(radio voice,$who,build/voice.wav wav,$who,build/none.wav) \
+      $(keys "run $bin/aplay 1.wav") pause5 $(radio wav,$who,build/phones.wav) $(keys "echo still here") pause1
+    kill "$usb_pid"
+    for line in "bluetooth: microphone on" "bluetooth: microphone off" "$([ $who = talker ] && echo "headset ready (mSBC: true, microphone: true)" || echo "headset ready (mSBC: false, microphone: true)")" \
+      "$([ $who = talker ] && echo "85%" || echo "40%")" "jsh> echo still here"; do serial_has "$n" "$line"; done
+    for line in "voice: setting $([ $who = talker ] && echo 6 || echo 2)" "voice: setting 0" " 0 frames wrong" "its questions are answered"; do radio_has "$n" "$line"; done
+    for check in "phones.wav 500:2700-3100" "voice.wav 500:3500-6500"; do
+      # shellcheck disable=SC2086
+      if python3 tools/check-sound.py build/$check > build/phones.check; then sed "s/\[sound\]/[$n]/" build/phones.check
+      else sed "s/\[sound\]/[$n]/" build/phones.check; ok=0; fi
+    done
+    if grep -aq "jinxed panic" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+  done
+  rm -f build/phones.wav build/voice.wav build/none.wav build/phones-disk.img
+else echo "SKIP [bluetooth-mic] needs arecord (the part alsa)"; fi
+
 # bluetooth-audio: headphones played by tests/usb/headphones.py, that decode
 # what they are sent. They become the sound output, with a volume of their
 # own, and the card comes back when they go; they call and ask for the sound

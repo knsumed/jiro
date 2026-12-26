@@ -412,7 +412,7 @@ impl Old {
             return None;
         }
         usbbus::met(&self.state, at, Some(desc));
-        if let Some(f) = usb::bt::find(desc) {
+        if let Some(f) = usb::bt::find(desc, at.speed == hub::HIGH) {
             self.radio(frames, at, slot, ep0, buf, f)?;
             found.radios += 1;
             return Some(());
@@ -447,6 +447,8 @@ impl Old {
     }
 
     /// Bluetooth adapter `f` in `slot`: configured, and listened to.
+    /// shortcut: no microphone of headsets here, until these controllers
+    /// have isochronous transfers.
     fn radio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, mut ep0: Pipe, buf: u64, f: usb::bt::Found) -> Option<()> {
         // Each packet in goes to its own half of the page.
         const PART: u64 = PAGE / 2;
@@ -463,7 +465,7 @@ impl Old {
         }
         // SAFETY: the device's page.
         let id = Id::of(unsafe { &(page as *const [u8; 18]).read_volatile() });
-        if f.own && !usb::bt::MAKERS.contains(&id.vendor) || !bluetooth::plugged(id) {
+        if f.own && !usb::bt::MAKERS.contains(&id.vendor) || !bluetooth::plugged(id, (false, false)) {
             return None;
         }
         let pipe = |(endpoint, mps, _): usb::bt::Endpoint, into| Pipe { endpoint, into, mps, ..ep0 };

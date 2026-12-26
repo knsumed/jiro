@@ -652,7 +652,7 @@ impl Xhci {
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         usbbus::met(&self.state, at, Some(desc));
-        if let Some(f) = usb::bt::find(desc) {
+        if let Some(f) = usb::bt::find(desc, speed == hub::HIGH) {
             self.radio(frames, at, slot, f, input, ep0, buf)?;
             found.radios += 1;
             return Some(());

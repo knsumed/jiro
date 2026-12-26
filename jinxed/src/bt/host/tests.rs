@@ -777,3 +777,175 @@ fn headphones_change_their_mind() {
     b.run(1);
     assert!(b.heard().contains(&(0x71, vec![0x32, 6])));
 }
+
+/// The other end of a headset's serial line.
+struct Far {
+    line: crate::bt::rfcomm::Line,
+    text: String,
+}
+
+impl Far {
+    /// What was sent to it on channel `cid`, and its answers on `ours`.
+    fn hears(&mut self, b: &mut Bench, cid: u16, ours: u16) {
+        for _ in 0..4 {
+            b.run(1);
+            let mut out = vec![];
+            for (_, p) in b.heard().iter().filter(|(c, _)| *c == cid) {
+                self.line.receive(p, &mut |p| out.push(p.to_vec()), &mut |t| self.text += std::str::from_utf8(t).unwrap());
+            }
+            out.iter().for_each(|p| b.say(ours, p));
+        }
+    }
+
+    fn says(&mut self, b: &mut Bench, ours: u16, text: &str) -> String {
+        let mut out = vec![];
+        self.line.write(text.as_bytes(), &mut |p| out.push(p.to_vec()));
+        out.iter().for_each(|p| b.say(ours, p));
+        self.hears(b, ours + 0x30, ours);
+        std::mem::take(&mut self.text).replace("\r\n", "|")
+    }
+}
+
+/// What it says until it is ready.
+const HELLO: &str = "AT+BRSF=767\rAT+BAC=1,2\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r";
+
+#[test]
+fn a_headset_is_heard() {
+    use crate::bt::rfcomm::Line;
+    let mut b = bench("");
+    b.h.carries(true, true);
+    b.h.clear = true;
+    b.phones();
+    b.agreed();
+    b.plays(10, 80, 1000);
+    b.accept(7, &[]);
+    assert!(!b.h.hears());
+    // It calls: channel 0x43, 0x73 there.
+    b.heard();
+    b.say(1, &[2, 6, 4, 0, 3, 0, 0x73, 0]);
+    b.run(1);
+    let all = b.heard();
+    let (_, yes) = all.iter().find(|(c, p)| *c == 1 && p[0] == 3).unwrap();
+    let ours = le16(yes, 4).unwrap();
+    let id = all.iter().find(|(c, p)| *c == 1 && p[0] == 4).unwrap().1[1];
+    b.say(1, &[5, id, 6, 0, ours as u8, 0, 0, 0, 0, 0]);
+    b.say(1, &[4, 9, 4, 0, ours as u8, 0, 0, 0]);
+    let mut out = vec![];
+    let mut far = Far { line: Line::new(0, Some(3), &mut |p| out.push(p.to_vec())), text: String::new() };
+    b.run(1);
+    b.heard();
+    out.iter().for_each(|p| b.say(ours, p));
+    far.hears(&mut b, ours + 0x30, ours);
+    let mut says = |b: &mut Bench, text: &str| far.says(b, ours, text);
+    assert!(says(&mut b, HELLO).starts_with("|+BRSF: 1568||OK||OK|"));
+    assert!(b.h.hears());
+    says(&mut b, "AT+BIEV=2,70\r");
+    assert_eq!(b.device("Kbd").percent, Some(70));
+
+    // A program listens: a codec, a link, refused in the first way.
+    let mut heard = vec![];
+    let mut listens = |b: &mut Bench, on: bool, n: usize| {
+        heard.clear();
+        for _ in 0..n {
+            b.run(1);
+            assert!(b.h.record(on, &mut |s| heard.extend(s.to_vec()), &mut b.w));
+        }
+        heard.clone()
+    };
+    listens(&mut b, true, 1);
+    assert_eq!(says(&mut b, "AT+BCS=2\r"), "|+BCS: 2||OK|");
+    b.run(1);
+    let ask = b.told(hci::SYNCHRONOUS_CONNECTION).unwrap();
+    assert_eq!(ask, [0x40, 0, 0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 13, 0, 0x63, 0, 2, 0x80, 3]);
+    let came = |b: &mut Bench, status: u8| b.event(0x2C, &[&[status, 0x50, 0][..], &KBD, &[2, 0, 0, 60, 0, 60, 0, 3]].concat());
+    came(&mut b, 0x1A);
+    b.run(1);
+    assert_eq!(b.told(hci::SYNCHRONOUS_CONNECTION).unwrap()[10..], [8, 0, 0x63, 0, 2, 0xC8, 3]);
+    came(&mut b, 0);
+    assert_eq!(b.h.voice(), Some((0x50, true)));
+    // The good sound stops, and goes that way.
+    b.plays(2, 80, 1000);
+    b.accept(9, &[]);
+    b.plays(5, 80, 1000);
+    assert!(b.heard().iter().all(|(c, _)| *c != 0x72));
+    // What it hears of itself.
+    for _ in 0..40 {
+        b.plays(1, 80, 1000);
+        let mut f = [0; 60];
+        b.h.next_voice(&mut f);
+        assert_eq!((f[0], f[2]), (1, 0xAD));
+        b.h.heard_voice(&f, true);
+    }
+    let sound = listens(&mut b, true, 2);
+    assert!(sound.len() > 1000 && sound[sound.len() - 200..].iter().all(|v| (900..1100).contains(v)), "{} {:?}", sound.len(), &sound[sound.len() - 4..]);
+
+    // Nobody listens any more: as before.
+    listens(&mut b, false, 100);
+    assert!(b.told(hci::DISCONNECT).is_none());
+    listens(&mut b, false, 60);
+    assert_eq!(b.told(hci::DISCONNECT).unwrap()[..2], [0x50, 0]);
+    assert_eq!((b.h.voice(), b.h.plays().is_some()), (None, true));
+    b.plays(5, 80, 1000);
+    b.accept(7, &[]);
+    b.plays(5, 80, 1000);
+    assert!(b.heard().iter().any(|(c, _)| *c == 0x72));
+
+    // It takes no mSBC link: the other codec, which it never answers to; then
+    // no link at all. It is tried again later.
+    listens(&mut b, true, 1);
+    says(&mut b, "AT+BCS=2\r");
+    for _ in 0..2 {
+        came(&mut b, 0x1A);
+        b.run(1);
+    }
+    assert_eq!(says(&mut b, ""), "|+BCS: 1|");
+    b.told.clear();
+    listens(&mut b, true, 310);
+    for _ in 0..4 {
+        assert_eq!(b.told(hci::SYNCHRONOUS_CONNECTION).unwrap()[12], 0x60);
+        came(&mut b, 0x1A);
+        b.run(1);
+    }
+    listens(&mut b, true, 900);
+    assert_eq!((b.told(hci::SYNCHRONOUS_CONNECTION), b.h.talk.is_none()), (None, true));
+    listens(&mut b, true, 200);
+    assert!(b.h.talk.is_some());
+    // It goes in the middle of it.
+    b.event(0x05, &[0, 0x40, 0, 8]);
+    assert!(b.h.talk.is_none() && !b.h.hears());
+    came(&mut b, 0);
+    b.run(1);
+    assert_eq!(b.told(hci::DISCONNECT).unwrap()[..2], [0x50, 0]);
+}
+
+#[test]
+fn a_headset_that_waits_is_called() {
+    use crate::bt::rfcomm::Line;
+    let mut b = bench("");
+    b.h.carries(true, false);
+    b.phones();
+    b.agreed();
+    b.plays(3, 80, 0);
+    b.heard();
+    b.run(300);
+    // What is its line? The third, as arcane's.
+    let asked = b.heard();
+    let ours = asked.iter().find(|(c, p)| *c == 1 && p[0] == 2 && p[4] == 1).map(|(_, p)| le16(p, 6).unwrap()).unwrap();
+    b.sent = asked.iter().map(|(c, p)| [&[0; 6][..], &c.to_le_bytes(), p].concat()).filter(|p| p[8] == 2 && p[12] == 1).collect();
+    b.open(ours);
+    assert!(b.heard().iter().any(|(c, q)| *c == ours + 0x30 && q[8..10] == [0x11, 0x1E]));
+    let record = [0x35, 19, 0x35, 17, 9, 0, 4, 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8, 3];
+    b.say(ours, &[&[7, 0, 1, 0, 24, 0, 21][..], &record, &[0]].concat());
+    b.run(1);
+    let asked = b.heard();
+    let ours = asked.iter().find(|(c, p)| *c == 1 && p[0] == 2 && p[4] == 3).map(|(_, p)| le16(p, 6).unwrap()).expect("no line");
+    b.sent = asked.iter().map(|(c, p)| [&[0; 6][..], &c.to_le_bytes(), p].concat()).filter(|p| p[8] == 2 && p[12] == 3).collect();
+    let mut far = Far { line: Line::new(0, None, &mut |_| {}), text: String::new() };
+    b.open(ours);
+    far.hears(&mut b, ours + 0x30, ours);
+    // An old one: no codecs, no question about them.
+    assert!(far.says(&mut b, ours, "AT+BRSF=24\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r").ends_with("|OK|"));
+    assert!(b.h.record(true, &mut |_| {}, &mut b.w));
+    b.run(1);
+    assert_eq!(b.told(hci::SYNCHRONOUS_CONNECTION).unwrap()[10..], [12, 0, 0x60, 0, 2, 0x80, 3]);
+}

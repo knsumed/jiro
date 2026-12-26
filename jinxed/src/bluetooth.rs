@@ -39,6 +39,8 @@ type Load = Pin<&'static mut dyn Future<Output = Result<(), Fault>>>;
 
 struct State {
     adapter: Option<Id>,
+    /// Its driver can carry voice as it is, and mSBC.
+    voice: (bool, bool),
     /// Counts the adapters.
     gen: u32,
     /// Its firmware is on its way: `load` hands it over `port`, both in
@@ -60,7 +62,7 @@ struct State {
 /// each up it was told.
 struct Outside(u32, [u8; input::MAX]);
 
-static mut STATE: State = State { adapter: None, gen: 0, loading: false, load: None, port: None, bare: false, on: false, memory: None, outside: Outside(0, [0; input::MAX]), played: false };
+static mut STATE: State = State { adapter: None, voice: (false, false), gen: 0, loading: false, load: None, port: None, bare: false, on: false, memory: None, outside: Outside(0, [0; input::MAX]), played: false };
 
 fn state() -> &'static mut State {
     // SAFETY: one CPU, kernel code is never preempted, and nothing called
@@ -218,14 +220,15 @@ fn load() {
     }
 }
 
-/// A driver has an adapter. False if there is one already.
-pub fn plugged(id: Id) -> bool {
+/// A driver has an adapter, and can carry `voice`: as it is, and as mSBC.
+/// False if there is one already.
+pub fn plugged(id: Id, voice: (bool, bool)) -> bool {
     let s = state();
     if s.adapter.is_some() {
         return false;
     }
     let _ = writeln!(serial::Serial, "bluetooth: adapter {:04x}:{:04x}", id.vendor, id.product);
-    (s.adapter, s.gen) = (Some(id), s.gen + 1);
+    (s.adapter, s.voice, s.gen) = (Some(id), voice, s.gen + 1);
     sched::wake_jsh();
     true
 }
@@ -295,6 +298,34 @@ pub fn tick(now: u64) {
 /// `Host::play`. None if there are none.
 pub fn play(volume: Option<u8>, mix: &mut dyn FnMut(&mut [i16], u8)) -> Option<Heard> {
     host()?.0.play(clock::us_since(0), volume, mix)
+}
+
+/// Every timer tick, as `usb::record`: the microphone of a headset.
+pub fn record(listen: bool, mut hear: impl FnMut(&[i16])) -> bool {
+    host().is_some_and(|(h, w)| h.record(listen, &mut hear, w))
+}
+
+pub fn hears() -> bool {
+    host().is_some_and(|(h, _)| h.hears())
+}
+
+/// The adapter's link for voice, while there is one: its number, and
+/// whether it is mSBC.
+pub fn voice() -> Option<(u16, bool)> {
+    host()?.0.voice()
+}
+
+pub fn next_voice(b: &mut [u8]) {
+    match host() {
+        Some((h, _)) => h.next_voice(b),
+        None => b.fill(0),
+    }
+}
+
+pub fn heard_voice(b: &[u8], whole: bool) {
+    if let Some((h, _)) = host() {
+        h.heard_voice(b, whole);
+    }
 }
 
 /// The next request for endpoint 0: its first 8 bytes. What goes with them
@@ -372,6 +403,7 @@ pub fn poll() {
         (m.events, m.data, m.late) = (Joiner::new(), Joiner::new(), Joiner::new());
         h.prepare();
         s.on = true;
+        h.carries(s.voice.0, s.voice.1);
         start(id);
     }
     if s.loading {

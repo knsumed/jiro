@@ -13,6 +13,8 @@ const BUTTONS_MS: u64 = 500;
 const THEIR_BUTTONS_MS: u64 = 2_500;
 /// How late (ms) headphones that do not say it are: most, about so.
 const LATE_MS: u32 = 150;
+/// The same while their microphone is heard.
+const TALK_MS: u32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Mode {
@@ -30,6 +32,7 @@ enum Mode {
 
 #[derive(Default)]
 pub(super) struct Audio {
+    pub(super) headset: talk::Headset,
     /// The channel for the stream's signals, its own, and the buttons'.
     signals: Option<usize>,
     media: Option<usize>,
@@ -54,7 +57,7 @@ pub struct Heard {
 impl Host {
     /// Calls `f` with the sound of link `i`, and what sends in its channel
     /// of the same number.
-    fn with_audio<R>(&mut self, i: usize, channel: impl Fn(&Audio) -> Option<usize>, f: impl FnOnce(&mut Audio, &mut dyn FnMut(&[u8])) -> R) -> Option<R> {
+    pub(super) fn with_audio<R>(&mut self, i: usize, channel: impl Fn(&Audio) -> Option<usize>, f: impl FnOnce(&mut Audio, &mut dyn FnMut(&[u8])) -> R) -> Option<R> {
         let l = self.links[i].as_mut().filter(|l| l.stage != Stage::Ending)?;
         let a = l.audio.as_mut()?;
         let c = l.channels.all[channel(a)?];
@@ -73,6 +76,7 @@ impl Host {
         let Some(a) = l.audio.as_mut() else { return };
         let ch = l.channels.all[c];
         match ch.psm {
+            psm::RFCOMM => self.headset_open(i, c, ch.by_them),
             psm::AVDTP if a.signals.is_none() => (a.signals, a.session) = (Some(c), Session::new(now, ch.by_them)),
             psm::AVDTP if !a.session.media && matches!(a.session.state, avdtp::State::Open) => {
                 let Some(p) = a.session.config.and_then(|config| Player::new(config, ch.mtu as usize, 0)) else { return self.no_use(i) };
@@ -98,6 +102,9 @@ impl Host {
     /// Channel `c` is closed. False if they leave with it.
     pub(super) fn audio_closed(&mut self, i: usize, c: usize) -> bool {
         let now = self.now;
+        if self.headset_closed(i, c) {
+            return true;
+        }
         let Some(a) = self.links[i].as_mut().and_then(|l| l.audio.as_mut()) else { return false };
         if a.media == Some(c) {
             // Another may come: the sound waits for it.
@@ -123,6 +130,8 @@ impl Host {
             if let Some(said) = said.filter(|s| matches!(s, Said::Key(_)) || self.headphones() == Some(i)) {
                 w.pressed(said);
             }
+        } else if l.channels.all[c].psm == psm::RFCOMM {
+            self.headset_data(i, packet, w);
         } else if l.channels.all[c].psm == psm::SDP && l.channels.all[c].by_them {
             let mtu = l.channels.all[c].mtu;
             self.with_audio(i, |_| Some(c), |_, send| sdp::answer(packet, mtu, send));
@@ -160,6 +169,9 @@ impl Host {
         let now = self.now;
         let did = self.with_audio(i, |a| a.signals, |a, send| a.session.tick(now, send));
         self.audio_did(i, did.flatten());
+        if self.links[i].as_ref().is_some_and(|l| l.stage == Stage::Ready) {
+            self.headset_tick(i);
+        }
         let Some(l) = self.links[i].as_mut().filter(|l| l.stage == Stage::Ready) else { return };
         let Some(a) = l.audio.as_mut() else { return };
         // Once: many speakers have no buttons.
@@ -173,9 +185,17 @@ impl Host {
     }
 
     /// The link whose headphones play: the last that came.
-    fn headphones(&self) -> Option<usize> {
+    pub(super) fn headphones(&self) -> Option<usize> {
         let plays = |l: &Link| l.stage == Stage::Ready && l.audio.as_ref().is_some_and(|a| a.player.is_some());
         (0..LINKS).filter_map(|i| self.links[i].as_ref().filter(|l| plays(l)).map(|l| (l.since, i))).max().map(|m| m.1)
+    }
+
+    /// Their microphone is off: they play as before, whatever they stopped
+    /// for it.
+    pub(super) fn rest(&mut self, i: usize) {
+        if let Some(a) = self.links[i].as_mut().and_then(|l| l.audio.as_mut()).filter(|a| a.mode == Mode::Theirs) {
+            a.mode = Mode::Rest;
+        }
     }
 
     /// What the headphones that play are called.
@@ -205,6 +225,20 @@ impl Host {
             a.remote.plays(playing, send);
             volume.iter().for_each(|&v| a.remote.set(v, ms, send));
         });
+        if self.talks(i) {
+            // The good sound stops first; what plays before the other way is
+            // open is lost.
+            let on = self.voice_play(&mut |b| mix(b, volume.unwrap_or(0)));
+            self.with_audio(i, |a| a.signals, |a, send| {
+                if matches!(a.mode, Mode::On | Mode::Fresh) && a.session.suspend(ms, send) {
+                    a.mode = Mode::Rest;
+                }
+                if let Some(p) = a.player.as_mut().filter(|_| !on) {
+                    p.skip(now, &mut |b| mix(b, 0));
+                }
+            });
+            return Some(Heard { late: TALK_MS, ..heard });
+        }
         // One volume: theirs, or the mixer's.
         let loud = if heard.volume.is_some() { 100 } else { volume.unwrap_or(0) };
         let mix: &mut dyn FnMut(&mut [i16]) = &mut |b| mix(b, loud);

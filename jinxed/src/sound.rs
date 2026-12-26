@@ -182,6 +182,7 @@ pub fn their_volume(v: u8) {
 /// Is there a microphone: one on USB, or the PC's?
 pub fn hears() -> bool {
     usb::hears()
+        || bluetooth::hears()
         || match card() {
             Some(Card::Hda(c)) => c.hears(),
             Some(Card::Ac97(_)) => true,
@@ -191,7 +192,11 @@ pub fn hears() -> bool {
 
 /// What the card that plays, or the one that records, is called.
 pub fn card_name(records: bool) -> &'static str {
-    if records && usb::hears() { "USB audio" } else { name().unwrap_or("arcane") }
+    match records {
+        true if bluetooth::hears() && (outputs().playing == Some(Output::Bluetooth) || !usb::hears()) => "Bluetooth",
+        true if usb::hears() => "USB audio",
+        _ => name().unwrap_or("arcane"),
+    }
 }
 
 /// Every timer tick: keep the card playing the mix, and give programs what
@@ -223,8 +228,14 @@ pub fn tick() {
     }
     o.now((card().is_some() as u8) << Output::Own as u8 | (on_usb as u8) << Output::Usb as u8 | (phones.is_some() as u8) << Output::Bluetooth as u8);
     let listen = snd::listening();
-    // A headset's microphone comes before the PC's.
-    let own = !usb::record(listen, snd::hear) && listen;
+    // A headset's microphone comes before the PC's, and first that of the
+    // one that plays.
+    let phones_first = o.playing == Some(Output::Bluetooth);
+    let phones_hear = phones_first && bluetooth::record(listen, snd::hear);
+    let mut own = !usb::record(listen && !phones_hear, snd::hear) && listen && !phones_hear;
+    if !phones_first {
+        own &= !bluetooth::record(own, snd::hear);
+    }
     match card() {
         Some(Card::Hda(c)) => c.record(own, snd::hear),
         Some(Card::Ac97(c)) => c.record(own, snd::hear),

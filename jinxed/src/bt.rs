@@ -25,13 +25,16 @@ pub mod avrcp;
 pub mod bonds;
 pub mod firmware;
 pub mod gatt;
+pub mod hfp;
 pub mod hci;
 pub mod host;
 pub mod l2cap;
+pub mod rfcomm;
 pub mod sbc;
 pub mod sdp;
 pub mod smp;
 pub mod toolbox;
+pub mod voice;
 
 /// The longest report descriptor kept.
 pub const DESC_MAX: usize = 1024;

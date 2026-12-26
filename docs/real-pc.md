@@ -51,11 +51,14 @@ Written from the specifications, with nothing to try them on:
 - Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
+- **Bluetooth adapters that need a firmware file**, those inside laptops too, as they hang on USB: Intel (7260 to 9560, AX200, AX201, AX210, AX211), Realtek (RTL8723 to RTL8852), MediaTek (MT7921, MT7922), Qualcomm and Atheros (AR3012, QCA6174 and its family) and Broadcom with a file of its own. Each was only tried against a model in software, written from the same descriptions as the driver, with the real files: every byte arrived, and what was wrong in both is wrong here. Guesses: the pause after each chip starts again, MediaTek's order of registers, which part of Realtek's newer files a chip wants, and boards of Qualcomm's that want a file named after them (the common one is loaded). Not there: Intel's BE200 and later, Qualcomm's WCN6855 and later, and Broadcom's files, which nobody may give away. `bluetooth` in jsh and the settings say which file is missing; the report has a line for each step.
+- **The microphone of a Bluetooth headset**: tried with a headset and an adapter in software. Guesses: that an adapter without the sixth setting takes mSBC in small pieces in the first one, that Realtek's take it at all, and that headsets are content with a PC that never has a call. If the sound of calls is broken, the lines of the report that begin with `bluetooth: microphone` and `bluetooth: no link` say the most.
+
 ## What cannot work today
 
 - **Secure Boot**: arcane is not signed.
 - **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
-- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, SoundWire and DSP sound of laptops since about 2019.
+- **Wi-Fi inside the PC**, Bluetooth adapters that are not on USB (on a serial port, as in tablets and ARM laptops, or on PCIe, as Intel's BE200 with some chipsets), the microphone of a Bluetooth headset on a PC without xHCI, and headsets with one side that only know calls (HFP without A2DP), SoundWire and DSP sound of laptops since about 2019.
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.

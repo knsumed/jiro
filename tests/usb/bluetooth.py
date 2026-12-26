@@ -19,6 +19,7 @@ What it is told (devices.py's "dongle=..." lines), words split by commas:
   junk             packets nobody should send, on every link
   buffers,LEN,N    what it says of its room for data, before it starts
   slow,N           its radio carries N bytes a second (0: any)
+  voice,NAME,FILE  the voice a headset was sent, as a WAV
   press,NAME,KEY   a button of headphones (AVRCP's number, in hex)
   volume,NAME,N    their volume is turned to N of 127
   pause,NAME       they stop the sound
@@ -155,6 +156,9 @@ PEERS = {p.name.lower(): p for p in (
     Peer("Old", "0C1122334411", False, look=0x240404, sound=dict(rate=44100)),
     Peer("Caps", "0C1122334412", False, look=0x240418, sound=dict(odd="caps")),
     Peer("Mute", "0C1122334413", False, look=0x240418, sound=dict(odd="mute")),
+    # Headsets with a microphone: one of today, one of long ago.
+    Peer("Talker", "0C1122334414", False, look=0x240404, sound=dict(volume=64, hfp=dict(wide=True, refuse=1))),
+    Peer("Elder", "0C1122334415", False, look=0x240404, sound=dict(hfp=dict())),
     # It has the mouse's address, and not its key.
     Peer("Thief", "0C1122334401", False, look=0x002580, map=MOUSE_MAP),
 )}
@@ -362,7 +366,10 @@ class Link:
             tid, n = struct.unpack(">HH", p[1:5])
             assert n == len(p) - 5
             seq = lambda b: bytes([0x35, len(b)]) + b
-            if self.phones: record = seq(b"\x09\x00\x04" + seq(seq(b"\x19\x01\x00\x09\x00\x19") + seq(b"\x19\x00\x19\x09\x01\x03")))
+            if self.phones and b"\x19\x11\x1e" in p:
+                h = self.phones.headset
+                record = seq(b"\x09\x00\x04" + seq(seq(b"\x19\x01\x00") + seq(b"\x19\x00\x03\x08\x07"))) if h else b""
+            elif self.phones: record = seq(b"\x09\x00\x04" + seq(seq(b"\x19\x01\x00\x09\x00\x19") + seq(b"\x19\x00\x19\x09\x01\x03")))
             else: record = seq(b"\x09\x00\x01" + seq(b"\x19\x11\x24") + b"\x09\x02\x06" + seq(seq(b"\x08\x22\x25" + bytes([len(self.peer.map)]) + self.peer.map)))
             whole, at = seq(record), p[-1] if p[-2] == 1 else 0
             piece = whole[at:at + 40]
@@ -393,6 +400,11 @@ class Radio:
     def reset(self):
         self.links, self.handle, self.wants, self.calling, self.scan, self.waiting = {}, 0x40, None, None, False, None
         self.inquiry = 0
+        self.sco = 0x100
+
+    def voice(self):
+        """The headset that talks."""
+        return next((l.phones.headset for l in list(self.links.values()) if l.phones and l.phones.headset and l.phones.headset.link), None)
 
     def event(self, code, *b):
         data = b"".join(b)
@@ -415,6 +427,7 @@ class Radio:
         elif op in simple: self.answer(op, b"\0", simple[op])
         elif op == 0x0401:
             self.begun(op)
+            self.log(f"searched for, with {len(self.near)} near")
             for n in [n for n in self.near if not n.le]:
                 eir = bytes([1 + len(n.name), 9]) + n.name.encode()
                 self.event(0x2F, b"\1", n.addr, b"\1\0", n.odd["look"].to_bytes(3, "little"), b"\0\0", b"\xc4", eir.ljust(240, b"\0"))
@@ -435,12 +448,29 @@ class Radio:
         elif op == 0x040A:
             self.begun(op)
             self.log(f"a call refused: {p[6]}")
+        elif op == 0x0406 and self.voice() and self.voice().link[0] == struct.unpack("<H", p[:2])[0]:
+            self.begun(op)
+            self.log("voice ended")
+            handle, self.voice().link = self.voice().link[0], None
+            self.event(0x05, b"\0", struct.pack("<HB", handle, 0x16))
         elif op == 0x0406:
             handle, why = struct.unpack("<HB", p)
             self.begun(op)
             if handle in self.links:
                 self.log(f"{self.links[handle].peer.name}: ended by the PC: {why}")
                 self.lose(self.links[handle], 0x16)
+        elif op == 0x0428:
+            handle, tx, rx, delay, voice, again, kinds = struct.unpack("<HIIHHBH", p)
+            l = self.links.get(handle)
+            h = l and l.phones and l.phones.headset
+            wide = voice & 3 == 3
+            self.log(f"a link for {'mSBC' if wide else 'CVSD'}: {delay:04x} {voice:04x} {again:02x} {kinds:04x}")
+            self.begun(op, 0 if h and tx == rx == 8000 else 0x12)
+            if h and h.call(wide):
+                self.sco += 1
+                h.link = (self.sco, wide)
+                self.event(0x2C, b"\0", struct.pack("<H", self.sco), l.peer.addr, b"\2", b"\0\0", struct.pack("<HH", 60, 60), b"\2" if not wide else b"\3")
+            elif h: self.event(0x2C, b"\x1a", b"\0\0", l.peer.addr, b"\2", bytes(7))
         elif op == 0x0411:
             self.begun(op)
             l = self.links[struct.unpack("<H", p)[0]]
@@ -578,12 +608,13 @@ class Radio:
             self.event(0x04, self.waiting.addr, self.waiting.odd["look"].to_bytes(3, "little"), b"\1")
         elif what == "buffers": self.room = int(more[0]), int(more[1])
         elif what == "slow": self.slow = int(more[0])
-        elif what in ("press", "volume", "pause", "wav"):
+        elif what in ("press", "volume", "pause", "wav", "voice"):
             peer = PEERS[more[0]]
             l = self.link(peer)
             if what == "wav":
                 headphones.write(self.heard.get(peer.name, []), more[1], lambda text: self.log(f"{peer.name}: {text}"))
                 self.heard.get(peer.name, []).clear()
+            elif what == "voice" and l: l.phones.headset.write(more[1], lambda text: self.log(f"{peer.name}: {text}"))
             elif not l: self.log(f"{more[0]}: not connected")
             elif what == "press": l.phones.press(int(more[1], 16))
             elif what == "volume": l.phones.turn(int(more[1]))

@@ -12,6 +12,8 @@ const PIECES: u8 = 64;
 const HID_SERVICE: u16 = 0x1124;
 const DESCRIPTORS: u16 = 0x0206;
 const AUDIO_SINK: u16 = 0x110B;
+const HANDS_FREE: u16 = 0x111E;
+const RFCOMM: u16 = 0x0003;
 const PROTOCOLS: u16 = 0x0004;
 const AVDTP: u16 = 0x0019;
 
@@ -21,11 +23,12 @@ pub enum Want {
     #[default]
     Descriptor,
     Sink,
+    Headset,
 }
 
 #[derive(Default)]
 pub struct Client {
-    want: Want,
+    pub want: Want,
     have: usize,
     pieces: u8,
 }
@@ -39,6 +42,8 @@ pub enum Got {
     Descriptor(core::ops::Range<usize>),
     /// It takes sound, with this version of AVDTP.
     Sink(u16),
+    /// It has a microphone: the number of its serial line.
+    Headset(u8),
     /// It has none, or speaks nonsense.
     Nothing,
 }
@@ -49,6 +54,7 @@ impl Client {
         let (service, attribute) = match self.want {
             Want::Descriptor => (HID_SERVICE, DESCRIPTORS),
             Want::Sink => (AUDIO_SINK, PROTOCOLS),
+            Want::Headset => (HANDS_FREE, PROTOCOLS),
         };
         self.pieces += 1;
         let mut p = Packet::<48>::of(&[&[6, 0, self.pieces, 0, 16 + next.len() as u8]]);
@@ -88,6 +94,7 @@ impl Client {
                 return match self.want {
                     Want::Descriptor => descriptor(all).map(Got::Descriptor),
                     Want::Sink => sink(all).map(Got::Sink),
+                    Want::Headset => line(all).map(Got::Headset),
                 };
             }
             // Pieces of nothing do not go on for ever.
@@ -171,11 +178,22 @@ fn sink(b: &[u8]) -> Option<u16> {
     })
 }
 
+/// The serial line in the records `b`: as `sink`.
+fn line(b: &[u8]) -> Option<u8> {
+    attributes(b, PROTOCOLS).flat_map(|all| list(b, all)).find_map(|(_, one)| {
+        let mut parts = list(b, one);
+        let (Some((UUID, name)), Some((NUMBER, line))) = (parts.next(), parts.next()) else { return None };
+        (b[value(b, name)] == RFCOMM.to_be_bytes()).then(|| b[value(b, line)].first().copied()).flatten()
+    })
+    .filter(|n| (1..=30).contains(n))
+}
+
 // ---- What arcane is.
 
 /// Its records (A2DP 5.3, AVRCP 8): it gives sound, by AVDTP 1.3; it has
-/// what plays, for the keys; and it sets the volume. Attributes go up.
-const RECORDS: [&[u8]; 3] = [
+/// what plays, for the keys; it sets the volume; and it is what headsets
+/// talk to (HFP 5.3), 1.7 with mSBC. Attributes go up.
+const RECORDS: [&[u8]; 4] = [
     &[
         9, 0, 0, 0x0A, 0, 1, 0, 1, 9, 0, 1, 0x35, 3, 0x19, 0x11, 0x0A, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x19, 0x35, 6, 0x19, 0, 0x19, 9, 1, 3,
         9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0D, 9, 1, 3, 9, 3, 0x11, 9, 0, 1,
@@ -188,12 +206,16 @@ const RECORDS: [&[u8]; 3] = [
         9, 0, 0, 0x0A, 0, 1, 0, 3, 9, 0, 1, 0x35, 6, 0x19, 0x11, 0x0E, 0x19, 0x11, 0x0F, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x17, 0x35, 6, 0x19, 0,
         0x17, 9, 1, 4, 9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x0E, 9, 1, 6, 9, 3, 0x11, 9, 0, 2,
     ],
+    &[
+        9, 0, 0, 0x0A, 0, 1, 0, 4, 9, 0, 1, 0x35, 6, 0x19, 0x11, 0x1F, 0x19, 0x12, 0x03, 9, 0, 4, 0x35, 12, 0x35, 3, 0x19, 1, 0, 0x35, 5, 0x19, 0, 3, 8,
+        super::rfcomm::OURS, 9, 0, 5, 0x35, 3, 0x19, 0x10, 2, 9, 0, 9, 0x35, 8, 0x35, 6, 0x19, 0x11, 0x1E, 9, 1, 7, 9, 3, 1, 8, 0, 9, 3, 0x11, 9, 0, 0x20,
+    ],
 ];
 /// The first record's number; the others follow.
 const FIRST: u32 = 0x1_0001;
 /// All records together, with the lists they are in.
-const ALL: usize = 256;
-const _: () = assert!(RECORDS[0].len() + RECORDS[1].len() + RECORDS[2].len() + 9 <= ALL);
+const ALL: usize = 384;
+const _: () = assert!(RECORDS[0].len() + RECORDS[1].len() + RECORDS[2].len() + RECORDS[3].len() + 11 <= ALL);
 
 /// Whether `record` names service or protocol `name` anywhere.
 fn names(record: &[u8], name: &[u8]) -> bool {
