@@ -8,6 +8,7 @@ pub mod megasas;
 pub mod mpt;
 pub mod nvme;
 pub mod pvscsi;
+pub mod rtsx;
 pub mod scsi;
 pub mod sd;
 pub mod ufs;

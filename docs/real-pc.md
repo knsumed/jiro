@@ -40,6 +40,7 @@ It holds: the PC's maker, model and firmware version, the CPU and what it can do
 | USB Ethernet adapters and docks | CDC (ECM, NCM) and RNDIS | ASIX AX88772 to AX88179A by their own protocol; Realtek's RTL8152, 8153 and 8156 through their second configuration (CDC) | software models of both, as USB devices |
 | Sound of laptops (HD Audio) | the pins as the firmware left them | corrections for about 55 PCs and docks with Realtek codecs, amplifiers by GPIO and EAPD; Intel's controllers with a DSP used without it | the codec of QEMU only |
 | NVMe disks behind Intel VMD or RST | not seen | the PCI bus behind VMD is scanned, and NVMe moved behind the SATA controller by RST found; disks of an Intel RAID are left alone | **no**: host tests |
+| Card readers on PCI Express | SDHCI only | Realtek's RTS5209, 5227, 5229, 522A, 5249 and 525A | **no**: host tests |
 
 ## Guesses
 
@@ -55,6 +56,7 @@ Written from the specifications, with nothing to try them on:
 - **USB Ethernet**: ASIX's adapters answered a model only, written from OpenBSD's axe and axen. Realtek's have no driver of their own: they are asked for their CDC configuration, and one that has none, or does not carry data in it, will not work. The AX88172 and AX88178 are left out.
 - **Sound of laptops**: the corrections of pins and amplifiers come from OpenBSD and FreeBSD and none was heard. Intel's sound DSP (Skylake and later) is passed by, as OpenBSD does; a PC whose codec hangs behind the DSP alone stays silent. The report has a line with the controller, the codec and the PC's numbers.
 - **NVMe behind Intel VMD or RST**: from FreeBSD's vmd and ahci drivers, tried on models of the registers.
+- **Realtek's card readers**: from OpenBSD's rtsx, tried on a model of the registers, at the card's ordinary high speed (no UHS).
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
 ## What cannot work today
@@ -63,6 +65,7 @@ Written from the specifications, with nothing to try them on:
 - **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
 - **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, sound chips on SoundWire or I2S, and **microphones wired to Intel's DSP** (most laptops since about 2019: no firmware is loaded into it).
 - **SATA disks in RAID mode, and disks that are members of a RAID** (Intel's are known by their signature and never written): choose AHCI in the firmware's settings.
+- **Realtek's RTS5260, RTS5261 and RTL8411 card readers**, and eMMC that only ACPI tells of (some Atom tablets).
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it: VMD brings its own window).
