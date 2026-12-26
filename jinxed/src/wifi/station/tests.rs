@@ -2,28 +2,61 @@ use super::super::frame::tests::{beacon, RSN_WPA2, RSN_WPA3};
 use super::super::keys::tests::{gtk, igtk, message, wrap, FIRST, THIRD};
 use super::*;
 
-const OWN: Mac = [2, 0, 0, 0, 0, 2];
-const AP: Mac = [2, 0, 0, 0, 0, 1];
+pub const OWN: Mac = [2, 0, 0, 0, 0, 2];
+pub const AP: Mac = [2, 0, 0, 0, 0, 1];
+
+/// A driver and a model of its card, in place of the air.
+pub trait Via: Radio {
+    /// A frame on this channel.
+    fn hear(&mut self, f: &[u8], channel: u8);
+    /// What the driver heard until now: frame, signal and channel.
+    fn tick(&mut self, now: u64) -> Vec<(Vec<u8>, i8, u8)>;
+    /// What the card sent since.
+    fn sent(&mut self) -> Vec<Vec<u8>>;
+}
 
 #[derive(Default)]
-struct Air {
+pub struct Air {
     channel: u8,
-    peer: Option<Peer>,
-    sent: Vec<Vec<u8>>,
+    pub peer: Option<Peer>,
+    pub sent: Vec<Vec<u8>>,
+    pub via: Option<Box<dyn Via>>,
 }
 
 impl Radio for Air {
     fn tune(&mut self, channel: u8, peer: Option<Peer>) {
         (self.channel, self.peer) = (channel, peer);
+        if let Some(v) = &mut self.via {
+            v.tune(channel, peer);
+        }
     }
 
     fn ready(&self) -> bool {
+        self.via.as_ref().is_none_or(|v| v.ready())
+    }
+
+    fn send(&mut self, frame: &[u8], data: bool) -> bool {
+        if let Some(v) = &mut self.via {
+            let sent = v.send(frame, data);
+            self.sent.extend(v.sent());
+            return sent;
+        }
+        self.sent.push(frame.to_vec());
         true
     }
 
-    fn send(&mut self, frame: &[u8], _: bool) -> bool {
-        self.sent.push(frame.to_vec());
-        true
+    fn after(&self, channel: u8) -> Option<u8> {
+        self.via.as_ref().map_or((channel < CHANNELS).then_some(channel + 1), |v| v.after(channel))
+    }
+
+    fn asks(&self, channel: u8) -> bool {
+        self.via.as_ref().map_or(channel <= ASK_UP_TO, |v| v.asks(channel))
+    }
+
+    fn leave(&mut self) {
+        if let Some(v) = &mut self.via {
+            v.leave();
+        }
     }
 
     fn has_room(&self) -> bool {
@@ -40,18 +73,19 @@ impl Radio for Air {
 }
 
 /// A station, the air, an access point and the time.
-struct World {
-    st: Box<Station>,
-    air: Air,
-    known: Known,
-    now: u64,
+pub struct World {
+    pub on: u8,
+    pub st: Box<Station>,
+    pub air: Air,
+    pub known: Known,
+    pub now: u64,
     beacon: Vec<u8>,
-    got: Vec<Vec<u8>>,
-    keys: Keys,
+    pub got: Vec<Vec<u8>>,
+    pub keys: Keys,
     counter: u64,
 }
 
-fn net(secret: &str) -> Network {
+pub fn net(secret: &str) -> Network {
     Network { name: Name::new(b"home").unwrap(), secret: Secret::new(secret.as_bytes()).unwrap(), only_wpa3: false, hidden: false }
 }
 
@@ -60,33 +94,53 @@ const EAPOL: usize = 34;
 
 impl World {
     fn new(rsn: &[u8]) -> World {
+        World::with(rsn, 6, None)
+    }
+
+    pub fn with(rsn: &[u8], on: u8, via: Option<Box<dyn Via>>) -> World {
+        let on = [on];
         let rates: (u8, &[u8]) = (frame::E_RATES, &[0x82, 0x84, 0x8B, 0x96, 12, 18, 24, 36]);
         let wmm: (u8, &[u8]) = (frame::E_VENDOR, &[0, 0x50, 0xF2, 2, 1, 1, 0]);
-        let mut list = vec![(frame::E_SSID, &b"home"[..]), rates, (3, &[6]), wmm];
+        let mut list = vec![(frame::E_SSID, &b"home"[..]), rates, (3, &on), wmm];
         if !rsn.is_empty() {
             list.push((frame::E_RSN, rsn));
         }
         let caps = if rsn.is_empty() { 1 } else { 0x11 };
-        World { st: Box::new(Station::new(OWN)), air: Air::default(), known: Known::NONE, now: 0, beacon: beacon(caps, &list), got: vec![], keys: Keys::default(), counter: 0 }
+        World { on: on[0], st: Box::new(Station::new(OWN)), air: Air { via, ..Air::default() }, known: Known::NONE, now: 0, beacon: beacon(caps, &list), got: vec![], keys: Keys::default(), counter: 0 }
     }
 
-    fn hear(&mut self, f: &[u8]) {
+    pub fn hear(&mut self, f: &[u8]) {
+        if let Some(v) = &mut self.air.via {
+            v.hear(f, self.on);
+            return self.tick();
+        }
         let (mut f, got) = (f.to_vec(), &mut self.got);
         self.st.receive(&mut f, 6, -50, self.now, &mut self.air, &mut |f| got.push(f.to_vec()));
     }
 
+    /// What the driver heard goes to the station.
+    fn tick(&mut self) {
+        let Some(v) = &mut self.air.via else { return };
+        let (heard, got) = (v.tick(self.now), &mut self.got);
+        self.air.sent.extend(self.air.via.as_mut().unwrap().sent());
+        for (mut f, signal, channel) in heard {
+            self.st.receive(&mut f, channel, signal, self.now, &mut self.air, &mut |f| got.push(f.to_vec()));
+        }
+    }
+
     /// Ticks, the access point's beacons heard on its channel.
-    fn run(&mut self, ms: u64) {
+    pub fn run(&mut self, ms: u64) {
         for _ in 0..ms / 10 {
             self.now += 10;
-            if self.now % 100 == 0 && self.air.channel == 6 {
+            if self.now % 100 == 0 && (self.air.channel == self.on || self.air.via.is_some()) {
                 self.hear(&self.beacon.clone());
             }
+            self.tick();
             self.st.step(&mut self.known, self.now, &mut self.air);
         }
     }
 
-    fn until(&mut self, kind: u8) -> Vec<u8> {
+    pub fn until(&mut self, kind: u8) -> Vec<u8> {
         for _ in 0..1000 {
             if let Some(i) = self.air.sent.iter().position(|f| f[0] == kind) {
                 let f = self.air.sent[i].clone();
@@ -98,7 +152,7 @@ impl World {
         panic!("no {kind:x}: {:?}", self.st.error);
     }
 
-    fn manage(&mut self, kind: u8, to: &Mac, body: &[u8]) {
+    pub fn manage(&mut self, kind: u8, to: &Mac, body: &[u8]) {
         let mut b = [0; 600];
         let mut w = Writer::new(&mut b, kind, 0, to, &AP, &AP, 1);
         w.put(body);
@@ -116,7 +170,7 @@ impl World {
         b[..n].to_vec()
     }
 
-    fn sealed(&mut self, flags: u8, seq: u16, piece: u8, qos: u8, to: &Mac, text: &[u8]) -> Vec<u8> {
+    pub fn sealed(&mut self, flags: u8, seq: u16, piece: u8, qos: u8, to: &Mac, text: &[u8]) -> Vec<u8> {
         let room = [&[0; 8][..], text, &[0; 8]].concat();
         let mut f = self.frame(flags, seq, piece, qos, to, &room);
         let h = Head::parse(&f).unwrap();
@@ -154,7 +208,12 @@ impl World {
     }
 
     fn online(rsn: &[u8]) -> World {
-        let mut w = World::new(rsn);
+        World::new(rsn).joined(rsn)
+    }
+
+    /// Joins with WPA2.
+    pub fn joined(self, rsn: &[u8]) -> World {
+        let mut w = self;
         w.known.put(net("password"));
         w.until(frame::AUTH);
         w.manage(frame::AUTH, &OWN, &[0, 0, 2, 0, 0, 0]);
@@ -163,7 +222,11 @@ impl World {
     }
 
     fn wpa3() -> World {
-        let mut w = World::new(RSN_WPA3);
+        World::new(RSN_WPA3).joined3()
+    }
+
+    pub fn joined3(self) -> World {
+        let mut w = self;
         w.st.connect(net("password"), &mut w.air);
         let f = w.until(frame::AUTH);
         assert_eq!(f[24..32], [3, 0, 1, 0, 0, 0, 19, 0]);
@@ -187,7 +250,7 @@ impl World {
     }
 }
 
-const TEXT: &[u8] = b"\xAA\xAA\x03\0\0\0\x08\0hello";
+pub const TEXT: &[u8] = b"\xAA\xAA\x03\0\0\0\x08\0hello";
 
 #[test]
 fn wpa2_from_the_scan_to_frames() {

@@ -1,0 +1,454 @@
+//! The card at work: where it listens, the access point it is with, and the
+//! frames.
+
+use super::file::Image;
+use super::*;
+
+const ADD: u32 = 1;
+const CHANGE: u32 = 2;
+const REMOVE: u32 = 3;
+
+/// The queue of the frames has this name for the card: it takes those of
+/// every kind.
+const ALL_KINDS: u8 = 15;
+
+/// How long the card stays on the access point's channel for its answers, in
+/// 1024 microseconds.
+const STAY: u32 = 900;
+
+/// The size of a scan's text.
+const SCAN_LEN: usize = 1940;
+
+fn index(channel: u8) -> Option<usize> {
+    CHANNELS.iter().position(|c| *c == channel)
+}
+
+impl<H: Host> Card<H> {
+    fn has(&self, channel: u8) -> bool {
+        index(channel).is_some_and(|i| self.channels.get().0 >> i & 1 != 0)
+    }
+
+    /// Does what `tune` asks for, for good.
+    pub(super) async fn work(&self, image: &Image) -> Did {
+        let mut renewed = 0;
+        loop {
+            self.check()?;
+            if self.head.get() != self.tail.get() && self.now.get() > self.since.get() + 10_000 {
+                self.fail("frames do not go out");
+            }
+            let left = self.left.replace(false);
+            let goal = self.goal.get();
+            if let Some(j) = self.joined.get() {
+                // The same access point, but for one that starts over.
+                let same = goal.and_then(|g| g.peer).is_some_and(|p| p.bssid == j.peer.bssid && (p == j.peer || j.peer.aid == 0));
+                if left || goal.is_some() && !same {
+                    self.forget().await?;
+                    continue;
+                }
+                if j.peer.aid == 0 && !self.guarded.get() && self.now.get() > renewed + 200 {
+                    renewed = self.now.get();
+                    self.guard(ADD, &j.peer).await?;
+                }
+            }
+            let Some(goal) = goal.filter(|g| self.have.get() != Some(*g)) else {
+                rest().await;
+                continue;
+            };
+            match (self.joined.get(), goal.peer) {
+                (Some(j), Some(p)) if j.channel == goal.channel => {
+                    if p != j.peer {
+                        self.associated(j, p).await?;
+                    }
+                    self.have.set(Some(goal));
+                }
+                (None, Some(p)) => {
+                    if self.has(goal.channel) {
+                        self.join(goal.channel, p, image).await?;
+                        renewed = self.now.get();
+                    }
+                    self.have.set(Some(goal));
+                }
+                _ => self.scan(goal).await?,
+            }
+        }
+    }
+
+    /// Listens on a channel, for what the station thinks is its own time
+    /// there: the card goes there by itself, and comes back.
+    async fn scan(&self, goal: Goal) -> Did {
+        self.asked.borrow_mut().n = 0;
+        self.have.set(Some(goal));
+        if !self.has(goal.channel) {
+            return Ok(());
+        }
+        // The station says now what it wants to ask there.
+        rest().await;
+        rest().await;
+        let mut b = [0; SCAN_LEN];
+        self.scan_text(goal.channel, &mut b);
+        self.came.set(self.came.get() & !C_SCAN);
+        self.ask(SCAN, &b).await?;
+        if !self.come(C_SCAN, 5000).await? {
+            self.fail("a scan does not end");
+        }
+        self.check()
+    }
+
+    fn scan_text(&self, channel: u8, b: &mut [u8; SCAN_LEN]) {
+        let a = self.asked.borrow();
+        let low = channel <= LAST_2GHZ;
+        let mut at = 0;
+        let mut put = |v: &[u8]| {
+            b[at..at + v.len()].copy_from_slice(v);
+            at += v.len();
+        };
+        put(&[0, 0, 0, 0, 6, 0, 0, 0]);
+        // All that is heard, a message at the end, longer where there is
+        // more; without a question on channels where one may not ask.
+        let flags = 1u16 << 1 | 1 << 2 | 1 << 7 | (a.n == 0) as u16 * (1 << 11);
+        put(&flags.to_le_bytes());
+        put(&[0, 0, 10, 10, 2, 8, 10, 0]);
+        let away = if self.joined.get().is_some() { 120u32 } else { 0 };
+        put(&(if away != 0 { 100u16 } else { 300 }).to_le_bytes());
+        for v in [away, away, away, away, 6] {
+            put(&v.to_le_bytes());
+        }
+        put(&[110, 110, 0, 0]);
+        // The one channel.
+        put(&[1 << 5, 1, 10, 2]);
+        let names = a.names[..a.n].iter().filter(|n| n.0 != 0);
+        put(&((1u32 << names.clone().count()) - 1).to_le_bytes());
+        put(&[channel, low as u8, 1, 0]);
+        put(&[0; 66 * 8]);
+        put(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // The question: a head with no name, and the rest of the station's.
+        let len = [26u16, a.len as u16];
+        let (own, none) = ([26, len[1]], [26, 0]);
+        for v in [[0, 26], if low { own } else { none }, if low { none } else { own }, none, [26 + len[1], 0]] {
+            put(&v[0].to_le_bytes());
+            put(&v[1].to_le_bytes());
+        }
+        let mut q = [0; 512];
+        let mut w = frame::Writer::new(&mut q, frame::PROBE_REQUEST, 0, &[0xFF; 6], &self.mac.get(), &[0xFF; 6], 0);
+        w.element(frame::E_SSID, &[]).put(&a.more[..a.len]);
+        put(&q);
+        put(&[0; 4]);
+        for n in names {
+            put(&[frame::E_SSID, n.0]);
+            put(&n.1);
+        }
+    }
+
+    /// The card gets to know the access point, and stays on its channel for
+    /// a while.
+    async fn join(&self, channel: u8, p: Peer, image: &Image) -> Did {
+        self.beacon.set((0, 0, 0, 0));
+        self.guarded.set(false);
+        let low = channel <= LAST_2GHZ;
+        let radio = (image.two && !low) as u32;
+        let mut b = Body::new();
+        b.words(&[0, ADD, channel as u32]).put(&[low as u8, 0, 0, 0]).words(&[radio, 0, 0, 0]);
+        self.ask(PHY, b.get()).await?;
+        let mut b = Body::new();
+        b.words(&[0, (self.antennas.get().1 as u32) << 1 | 1 << 10 | 1 << 12, 0]).zeros(20);
+        self.ask(CHAINS, b.get()).await?;
+        let j = Joined { channel, peer: p, settled: false };
+        self.mac_text(ADD, &j).await?;
+        self.must(BINDING, Body::new().words(&[0, ADD, 0, !0, !0, 0, radio]).get(), 0).await?;
+        self.station(0, 0, &p).await?;
+        let mut b = Body::new();
+        b.words(&[0, 1, ALL_KINDS as u32, 0, 5]);
+        for page in [LENGTHS, QUEUE] {
+            b.put(&self.at(page).to_le_bytes());
+        }
+        self.ask(QUEUES, b.get()).await?;
+        // Its number, and where it starts.
+        let (q, start) = (self.word(0).unwrap_or(0) as u16, self.word(4).unwrap_or(!0) as u16);
+        if !(1..128).contains(&q) || start != 0 {
+            self.fail("it gives no queue");
+            return self.check();
+        }
+        self.head.set(0);
+        self.tail.set(0);
+        self.queue.set(q as u8);
+        self.guard(ADD, &p).await?;
+        // It says when it is there; the frames wait for that as well.
+        self.wait(500, || self.guarded.get()).await?;
+        self.joined.set(Some(j));
+        self.check()
+    }
+
+    /// The access point let the station in.
+    async fn associated(&self, j: Joined, p: Peer) -> Did {
+        let j = Joined { peer: p, ..j };
+        // Its beacons say when it speaks to all.
+        self.wait(300, || self.beacon.get().3 != 0).await?;
+        self.station(1, 0, &p).await?;
+        self.mac_text(CHANGE, &j).await?;
+        self.buffers(true).await?;
+        self.ask(GROUPS, Body::new().put(&[1, 0, 0, 1]).put(&p.bssid).zeros(2).get()).await?;
+        self.ask(POWER, &[0; 4]).await?;
+        // Always awake; it says that it is there every 25 s.
+        self.ask(MAC_POWER, Body::new().words(&[0]).half(&[0, 25]).zeros(32).get()).await?;
+        let low = j.channel <= LAST_2GHZ;
+        let mut b = Body::new();
+        b.zeros(4).put(&[0, p.ht as u8, 1, 0]).half(&[0, rates(&p, low), if p.ht { 0xFF } else { 0 }]).zeros(10);
+        b.half(&[if p.ht { 3839 } else { 2346 }, 0]);
+        self.ask(RATES, b.get()).await?;
+        self.joined.set(Some(Joined { settled: true, ..j }));
+        Ok(())
+    }
+
+    /// The card forgets the access point, once the last frames are out.
+    async fn forget(&self) -> Did {
+        let Some(j) = self.joined.get() else { return Ok(()) };
+        self.wait(100, || self.head.get() == self.tail.get()).await?;
+        // From here on no frame is taken.
+        self.joined.set(None);
+        self.have.set(None);
+        if j.peer.aid != 0 {
+            self.buffers(false).await?;
+            self.mac_text(CHANGE, &Joined { peer: Peer { aid: 0, ..j.peer }, ..j }).await?;
+        }
+        if self.guarded.get() {
+            self.guard(REMOVE, &j.peer).await?;
+        }
+        const DRAIN: u32 = 1 << 12;
+        self.station(1, DRAIN, &j.peer).await?;
+        self.ask(FLUSH, Body::new().words(&[0, 0xFFFF]).get()).await?;
+        self.station(1, 0, &j.peer).await?;
+        self.ask(QUEUES, Body::new().words(&[1, 1, ALL_KINDS as u32]).zeros(24).get()).await?;
+        self.queue.set(0);
+        self.head.set(0);
+        self.tail.set(0);
+        self.ask(NO_STATION, &[0; 4]).await?;
+        self.must(BINDING, Body::new().words(&[0, REMOVE, 0, !0, !0, 0, 0]).get(), 0).await?;
+        self.mac_text(REMOVE, &j).await?;
+        self.ask(PHY, Body::new().words(&[0, REMOVE]).zeros(24).get()).await
+    }
+
+    /// The access point as a station of the card's: one to hold back with
+    /// `flags`, or not.
+    async fn station(&self, change: u8, flags: u32, p: &Peer) -> Did {
+        const DRAIN: u32 = 1 << 12;
+        // 20 MHz, one stream; blocks of frames as they come.
+        let known = 3 << 26 | 3 << 28 | if p.ht { 0xF << 19 | 7 << 23 } else { 0 };
+        let mask = if change != 0 && p.aid == 0 || flags != 0 { DRAIN } else { known | DRAIN };
+        let mut b = Body::new();
+        b.put(&[change, 0]).half(&[0]).words(&[0]).put(&p.bssid).zeros(6).words(&[flags, mask]).zeros(8);
+        b.half(&[p.aid, 0]).zeros(8);
+        self.must(STATION, b.get(), 1).await
+    }
+
+    /// How long the card collects frames before it tells of them.
+    async fn buffers(&self, on: bool) -> Did {
+        let mut b = Body::new();
+        b.words(&[if on { 1 } else { 3 }, 4096, if on { 4096 } else { 8192 }]).words(&[1_000_000; 10]);
+        let times = if on { [2016, 320, 2016, 320, 10_016, 2016, 2016, 320, 2016, 320] } else { [400, 160, 400, 160, 400, 160, 400, 160, 400, 160] };
+        self.ask(BUFFERS, b.words(&times).get()).await
+    }
+
+    async fn guard(&self, action: u32, p: &Peer) -> Did {
+        let time = STAY.max(p.interval as u32 * 9);
+        self.ask(GUARD, Body::new().words(&[0, action, 0, time, 0, 0]).get()).await
+    }
+
+    /// The card as a station of this access point.
+    async fn mac_text(&self, action: u32, j: &Joined) -> Did {
+        let (p, low) = (j.peer, j.channel <= LAST_2GHZ);
+        let mut b = Body::new();
+        b.words(&[0, action]);
+        if action == REMOVE {
+            b.zeros(148 - 8);
+            return self.ask(MAC, b.get()).await;
+        }
+        b.words(&[5, 0]).put(&self.mac.get()).zeros(2).put(&p.bssid).zeros(2);
+        // Answers go at speeds every station knows.
+        let slow = if low { (rates(&p, low) & 0xF) as u32 } else { 0 };
+        b.words(&[slow, 0x15]);
+        // Older stations nearby are told before fast frames, always.
+        b.words(&[(low as u32) << 3 | (p.ht as u32) << 23, (p.short_preamble as u32) << 5, (p.short_slot || !low) as u32 * (1 << 4)]);
+        b.words(&[1 << 2 | 1 << 6, 1 | (p.ht as u32) << 1]);
+        // How the four kinds of frames compete, as 802.11 has it.
+        for (i, (min, max, gap, time)) in [(0, 0, 0, 0), (15, 1023, 7, 0), (15, 1023, 3, 0), (7, 15, 2, 3008), (3, 7, 2, 1504)].into_iter().enumerate() {
+            b.half(&[min, max]).put(&[gap, if i == 0 { 0 } else { 1 << i }]).half(&[time]);
+        }
+        let on = p.aid != 0;
+        let (clock, heard, count, period) = self.beacon.get();
+        let next = count as u32 * p.interval as u32 * 1024;
+        let (then, at) = if on { (clock.wrapping_add(next as u64), heard.wrapping_add(next)) } else { (0, 0) };
+        b.words(&[on as u32, at]).put(&then.to_le_bytes());
+        b.words(&[p.interval as u32, 0, p.interval as u32 * period.max(1) as u32, 0, 10, p.aid as u32, if on { heard } else { 0 }, 0]);
+        self.ask(MAC, b.get()).await
+    }
+
+    /// A frame came, behind what the card says of it.
+    pub(super) fn frame(&self, b: &mut [u8], heard: &mut dyn FnMut(&mut [u8], i8, u8)) {
+        let third = self.chip.get().is_some_and(|c| c.third);
+        let (size, energy) = if third { (64, 40) } else { (48, 32) };
+        if b.len() < size {
+            return;
+        }
+        let (Some(len), Some(status)) = (le16(b, 0), le32(b, 12)) else { return };
+        let (signal, channel, clock) = (b[energy..energy + 2].iter().filter(|e| **e != 0).min(), b[energy + 2], le32(b, energy + 4).unwrap_or(0));
+        let signal = signal.map_or(-100, |e| -(*e.min(&127) as i8));
+        let (flags, sub) = (b[3], b[4] & 0x7F);
+        // Good, and all of it.
+        if status & 3 != 3 {
+            return;
+        }
+        let Some(mut f) = b.get_mut(size..size + len as usize) else { return };
+        let Some(h) = Head::parse(f) else { return };
+        if flags & 0x20 != 0 {
+            // Two bytes after the head bring what follows to a multiple of 4.
+            let head = h.len + if status & 0x700 == 0x200 { super::super::ccmp::BEFORE } else { 0 };
+            if f.len() < head + 2 {
+                return;
+            }
+            f.copy_within(..head, 2);
+            f = &mut f[2..];
+        }
+        if h.is_data() && h.flags & frame::PROTECTED == 0 && !is_group(&h.to) {
+            // The numbers of protected ones tell copies by themselves.
+            let this = (h.seq << 4 | h.fragment as u16, h.qos.map_or(0xFF, |q| q as u8 & 0xF));
+            if h.flags & 0x08 != 0 && sub == 0 && self.copy.replace(this) == this {
+                return;
+            }
+            self.copy.set(this);
+            if flags & 0x40 != 0 && h.qos.is_some() {
+                // The card took them apart, but the head still says several.
+                f[24] &= !0x80;
+            }
+        }
+        if h.kind == frame::BEACON && self.joined.get().is_some_and(|j| j.peer.bssid == h.third) {
+            if let Some(t) = f.get(24..36).and_then(|b| b.first_chunk::<8>()) {
+                let (count, period) = element(&f[36..], 5).and_then(|t| t.first_chunk::<2>()).map_or((0, 1), |t| (t[0], t[1].max(1)));
+                self.beacon.set((u64::from_le_bytes(*t), clock, count, period));
+            }
+        }
+        heard(f, signal, channel);
+    }
+
+    /// The card says how far it is with the frames.
+    pub(super) fn sent(&self, b: &[u8]) {
+        let Some(to) = le32(b, 44) else { return };
+        let (tail, on) = (self.tail.get(), self.head.get().wrapping_sub(self.tail.get()));
+        let done = (to as u16).wrapping_sub(tail) % RING;
+        if done != 0 && done <= on {
+            self.tail.set(tail.wrapping_add(done));
+            self.since.set(self.now.get());
+        }
+    }
+
+    /// Whether the card asks for the station on this channel, now or soon.
+    fn asking(&self) -> bool {
+        let have = self.have.get();
+        have.is_some_and(|g| self.joined.get().is_none_or(|j| j.channel != g.channel))
+    }
+
+    /// A frame for the access point.
+    fn transmit(&self, f: &[u8]) -> bool {
+        let (Some(j), Some(h)) = (self.joined.get(), Head::parse(f)) else { return false };
+        let third = self.chip.get().is_some_and(|c| c.third);
+        let (cmd, i) = (if third { 28 } else { 20 }, self.head.get());
+        let head = h.len.next_multiple_of(4);
+        let before = 4 + cmd + head;
+        if self.queue.get() == 0 || i.wrapping_sub(self.tail.get()) >= FLYING || before + f.len() - h.len > SLOT || self.fault.get().is_some() {
+            return false;
+        }
+        let at = self.at(FRAMES) + (i as usize % SLOTS * SLOT) as u64;
+        // As it is; at the lowest speed until the card knows better ones.
+        let slow = !h.is_data() || !j.settled || is_group(&h.to);
+        let flags = 2 | slow as u32;
+        let ant = 1 << self.antennas.get().0.trailing_zeros();
+        let cck = j.channel <= LAST_2GHZ && rates(&j.peer, true) & 1 != 0;
+        let rate = if slow { ant << 14 | (!cck as u32) << 8 } else { 0 };
+        let laid = (h.len as u32 / 2) << 8 | ((head != h.len) as u32) << 13;
+        let mut b = Body::new();
+        b.put(&[SEND as u8, 0, i as u8, self.queue.get()]);
+        if third {
+            b.half(&[f.len() as u16, flags as u16]).words(&[laid, 0, 0, rate, 0, 0]);
+        } else {
+            b.half(&[f.len() as u16, laid as u16]).words(&[flags, 0, 0, rate]);
+        }
+        b.put(&f[..h.len]).zeros(head - h.len);
+        put(at, b.get());
+        put(at + before as u64, &f[h.len..]);
+        let rest = f.len() - h.len;
+        let parts = 2 + (rest != 0) as usize;
+        self.describe(QUEUE, i, &[(at, FIRST), (at + FIRST as u64, before - FIRST), (at + before as u64, rest)][..parts]);
+        // The descriptor fits in the first 64 bytes; the length is in words
+        // before the AX210.
+        let n = if third { f.len() } else { f.len().div_ceil(4) } as u16;
+        put(self.at(LENGTHS) + (i % RING) as u64 * 2, &n.to_le_bytes());
+        if i == self.tail.get() {
+            self.since.set(self.now.get());
+        }
+        self.head.set(i.wrapping_add(1));
+        fence(Ordering::SeqCst);
+        self.h.w32(WRITE_AT, (self.queue.get() as u32) << 16 | (self.head.get() & self.wrap()) as u32);
+        true
+    }
+}
+
+/// The access point's speeds without 802.11n, as bits in the order of
+/// `ALL_RATES`.
+fn rates(p: &Peer, low: bool) -> u16 {
+    let r = p.rates.r[..p.rates.len as usize % 13].iter().filter_map(|r| ALL_RATES.iter().position(|a| *a == r & 0x7F));
+    r.fold(0, |all, i| all | 1 << i) & if low { 0xFFF } else { 0xFF0 }
+}
+
+impl<H: Host> Radio for &Card<H> {
+    fn tune(&mut self, channel: u8, peer: Option<Peer>) {
+        self.goal.set(Some(Goal { channel, peer }));
+    }
+
+    fn ready(&self) -> bool {
+        self.state.get() == State::Works && self.goal.get().is_some() && self.goal.get() == self.have.get() && !self.left.get()
+    }
+
+    fn send(&mut self, f: &[u8], _: bool) -> bool {
+        if !self.asking() {
+            return self.transmit(f);
+        }
+        let name = element(f.get(24..).unwrap_or(&[]), frame::E_SSID).filter(|n| f[0] == frame::PROBE_REQUEST && n.len() <= super::super::MAX_NAME);
+        if let Some(name) = name {
+            let a = &mut *self.asked.borrow_mut();
+            let more = &f[26 + name.len()..];
+            if a.n < ASK_MAX && more.len() <= a.more.len() {
+                a.names[a.n].0 = name.len() as u8;
+                a.names[a.n].1[..name.len()].copy_from_slice(name);
+                a.names[a.n].1[name.len()..].fill(0);
+                a.more[..more.len()].copy_from_slice(more);
+                (a.n, a.len) = (a.n + 1, more.len());
+            }
+        }
+        true
+    }
+
+    fn has_room(&self) -> bool {
+        self.joined.get().is_some() && self.head.get().wrapping_sub(self.tail.get()) < FLYING / 2
+    }
+
+    fn strong(&self) -> bool {
+        self.h.strong()
+    }
+
+    fn random(&mut self, out: &mut [u8]) {
+        self.h.random(out);
+    }
+
+    fn after(&self, channel: u8) -> Option<u8> {
+        // The last one of 2.4 GHz only is in Japan, for 802.11b.
+        (0..CHANNELS.len()).filter(|i| self.channels.get().0 >> i & 1 != 0).map(|i| CHANNELS[i]).find(|c| *c > channel && *c != LAST_2GHZ)
+    }
+
+    fn asks(&self, channel: u8) -> bool {
+        index(channel).is_some_and(|i| self.channels.get().1 >> i & 1 != 0)
+    }
+
+    fn leave(&mut self) {
+        self.goal.set(None);
+        self.left.set(true);
+    }
+}
