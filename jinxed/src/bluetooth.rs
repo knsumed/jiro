@@ -216,7 +216,7 @@ fn load() {
         s.load = Some(l);
         crate::hcd::radio_pump(sched::now_ms());
         crate::xhci::radio_pump(sched::now_ms());
-        clock::delay_us(firmware::REST_US);
+        clock::delay_us(firmware::REST_US as u32);
     }
 }
 
