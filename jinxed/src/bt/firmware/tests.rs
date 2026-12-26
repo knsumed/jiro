@@ -101,6 +101,8 @@ struct Intel {
     /// How many bytes make it say that it has all.
     whole: usize,
     refuses: Option<usize>,
+    /// What it answers if it is asked in the newer way, if another.
+    newer: Option<Vec<u8>>,
 }
 
 impl Adapter for Intel {
@@ -110,7 +112,7 @@ impl Adapter for Intel {
         assert_eq!(b.len(), 3 + b[2] as usize);
         self.commands.push((op, b[3..].to_vec()));
         match op {
-            0xFC05 => self.out.push(answer(op, &self.version)),
+            0xFC05 => self.out.push(answer(op, self.newer.as_ref().filter(|_| b[3..] == [0xFF]).unwrap_or(&self.version))),
             0xFC0D => self.out.push(answer(op, &[0, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 0, 0, 0, 0, 0])),
             0xFC01 => self.out.push(vec![0xFF, 2, 2, 0]),
             _ => self.out.push(answer(op, &[0])),
@@ -195,6 +197,23 @@ fn intels_get_their_signed_file() {
     // It runs already.
     let mut a = Intel { version: vec![0, 0x37, 0x0C, 0x10, 0x23, 1, 2, 3, 4, 0], ..Intel::default() };
     assert!(load(id(0x8087, 0x0A2B), &[], &mut a).0.is_ok() && a.sent.is_empty());
+}
+
+/// 9260 to AX201 that know both ways to answer (iwmbtfw's `iwmbt_identify`:
+/// all below variant 0x17 are asked again): the older one names the file.
+#[test]
+fn intels_between_are_asked_again() {
+    for variant in [0x11, 0x12, 0x13, 0x14] {
+        let mut newer = TLV.to_vec();
+        newer[17] = variant;
+        let (f, head) = sfi(false);
+        let name = format!("ibt-{variant}-1-3.sfi");
+        let mut a = Intel { version: vec![0, 0x37, variant, 1, 6, 3, 2, 3, 4, 0], newer: Some(newer.clone()), whole: f.len() - head, ..Intel::default() };
+        assert!(load(id(0x8087, 0x0029), &[(&name, f)], &mut a).0.is_ok(), "{name}");
+        // It runs already.
+        let mut a = Intel { version: vec![0, 0x37, variant, 1, 0x23, 3, 2, 3, 4, 0], newer: Some(newer), ..Intel::default() };
+        assert!(load(id(0x8087, 0x0029), &[], &mut a).0.is_ok() && a.sent.is_empty());
+    }
 }
 
 #[test]
@@ -338,6 +357,8 @@ struct MediaTek {
     asked: Vec<Vec<u8>>,
     reply: Vec<u8>,
     late: u8,
+    /// Moments since it was last asked with nothing to say.
+    alone: u64,
     registers: HashMap<u32, u32>,
 }
 
@@ -356,7 +377,12 @@ impl Adapter for MediaTek {
                 Some(vec![])
             }
             (0xC0, 1) => {
-                self.late = (self.late + 1) % 3;
+                // Asked again within 500 us, its answer is lost (btmtk.c,
+                // btmtk_usb_wmt_recv).
+                if self.late > 0 && self.alone * REST_US < 500 {
+                    self.reply.clear();
+                }
+                (self.late, self.alone) = ((self.late + 1) % 3, 0);
                 Some(if self.late > 0 || self.reply.is_empty() { vec![0; 64] } else { std::mem::take(&mut self.reply) })
             }
             (0x20, 0) if le16(b, 0) == Some(0xFC6F) => {
@@ -386,6 +412,7 @@ impl Adapter for MediaTek {
         }
     }
     fn events(&mut self) -> Vec<Vec<u8>> {
+        self.alone += 1;
         vec![]
     }
 }
@@ -402,7 +429,7 @@ fn mediateks_sections() {
     }
     f.extend([one, two.clone()].concat());
     for (vendor, id_, name) in [(0x0E8D, 0x7922, "BT_RAM_CODE_MT7922_1_2_hdr.bin"), (0x0489, 0x7961, "BT_RAM_CODE_MT7961_1_2_hdr.bin")] {
-        let new = || MediaTek { id: id_, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, registers: HashMap::new() };
+        let new = || MediaTek { id: id_, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, alone: 0, registers: HashMap::new() };
         let mut a = new();
         let (r, _, log) = load(id(vendor, 0xE0D8), &[(name, f.clone())], &mut a);
         assert!(r.is_ok() && a.patched, "{log:?}");
@@ -419,7 +446,7 @@ fn mediateks_sections() {
         }
     }
     // Not theirs, and says nothing.
-    let mut a = MediaTek { id: 0, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, registers: HashMap::new() };
+    let mut a = MediaTek { id: 0, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, alone: 0, registers: HashMap::new() };
     let (r, ms, _) = load(id(0x0489, 1), &[], &mut a);
     assert!(matches!(r, Err(Fault::Silent)) && ms < 3_000);
 }
@@ -582,8 +609,12 @@ fn the_real_files_are_as_they_should_be() {
                 }
             }
             let mut a = Named(Intel { version, whole: b.len() - if new { 964 } else { 644 }, ..Intel::default() }, parts[1].parse().unwrap_or(0));
-            let (r, _, log) = load(id(0x8087, 0x0029), &[(&name, b)], &mut a);
+            let settings = name.replace(".sfi", ".ddc");
+            let ddc = std::fs::read(format!("{folder}/{settings}")).unwrap();
+            let (r, _, log) = load(id(0x8087, 0x0029), &[(&name, b), (&settings, ddc.clone())], &mut a);
             assert!(r.is_ok(), "{name}: {log:?}");
+            let told: Vec<u8> = a.0.commands.iter().filter(|c| c.0 == 0xFC8B).flat_map(|c| c.1.clone()).collect();
+            assert!(told == ddc, "{settings}");
             assert_ne!(a.0.commands.iter().find(|c| c.0 == 0xFC01).unwrap().1[4..], [0; 4], "{name}");
             seen += 1;
         } else if let Some(chip) = CHIPS.iter().find(|c| name.strip_prefix(c.3).is_some_and(|n| n.starts_with("_fw"))) {
@@ -599,8 +630,92 @@ fn the_real_files_are_as_they_should_be() {
             }
             assert!(any > 0, "{name}");
             seen += 1;
+        } else if let Some(n) = name.strip_prefix("ibt-hw-37.").and_then(|n| n.strip_suffix(".bseq")) {
+            /// It has the events that the file wants, for each command.
+            struct Script(Intel, Vec<(Vec<u8>, Vec<Vec<u8>>)>, usize);
+            impl Adapter for Script {
+                fn control(&mut self, s: u64, b: &[u8]) -> Option<Vec<u8>> {
+                    if self.1.get(self.2).is_none_or(|c| c.0 != b) {
+                        return self.0.control(s, b);
+                    }
+                    self.0.out.extend(self.1[self.2].1.clone());
+                    self.2 += 1;
+                    Some(vec![])
+                }
+                fn events(&mut self) -> Vec<Vec<u8>> {
+                    self.0.events()
+                }
+            }
+            let (b, mut all) = (read(), Vec::<(Vec<u8>, Vec<Vec<u8>>)>::new());
+            let mut rest = &b[..];
+            while let [kind, more @ ..] = rest {
+                let n = if *kind == 1 { 3 + more[2] as usize } else { 2 + more[1] as usize };
+                match kind {
+                    1 => all.push((more[..n].to_vec(), vec![])),
+                    2 => all.last_mut().unwrap().1.push(more[..n].to_vec()),
+                    _ => panic!("{name}"),
+                }
+                rest = &more[n..];
+            }
+            let x = |s: &str| u8::from_str_radix(s, 16).unwrap();
+            let v: Vec<u8> = n.replace("-fw-", ".").split('.').map(x).collect();
+            let at = |i: usize| v.get(i).copied().unwrap_or(9);
+            let version = vec![0, 0x37, at(0), at(1), at(2), at(3), at(4), at(5), at(6), 0];
+            let mut a = Script(Intel { version, ..Intel::default() }, all, 0);
+            let (r, _, log) = load(id(0x8087, 0x0A2A), &[(&name, b.clone())], &mut a);
+            assert!(r.is_ok() && a.2 == a.1.len(), "{name}: {log:?}");
+            seen += 1;
+        } else if let Some(n) = name.strip_prefix("BT_RAM_CODE_MT").and_then(|n| n.strip_suffix("_hdr.bin")) {
+            struct Flavour(MediaTek, u32, u32);
+            impl Adapter for Flavour {
+                fn control(&mut self, s: u64, b: &[u8]) -> Option<Vec<u8>> {
+                    match s {
+                        0x0004_1004_8002_63C0 => Some(self.1.to_le_bytes().to_vec()),
+                        0x0004_0020_7001_63C0 => Some(self.2.to_le_bytes().to_vec()),
+                        _ => self.0.control(s, b),
+                    }
+                }
+                fn events(&mut self) -> Vec<Vec<u8>> {
+                    self.0.events()
+                }
+            }
+            let parts: Vec<_> = n.split('_').collect();
+            let chip = u32::from_str_radix(parts[0], 16).unwrap();
+            // It says of no section that it is there.
+            let a = MediaTek { id: chip, patched: false, sent: vec![], asked: vec![vec![]; 2], reply: vec![], late: 0, alone: 0, registers: HashMap::new() };
+            let mut a = Flavour(a, parts[2].parse::<u32>().unwrap() - 1, if parts[1] == "1a" { 0x80 } else { 0 });
+            let b = read();
+            let (r, _, log) = load(id(0x0E8D, 1), &[(&name, b.clone())], &mut a);
+            assert!(r.is_ok() && a.0.patched, "{name}: {log:?}");
+            // All that comes after its tables.
+            let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+            let want: Vec<u8> = (0..word(44)).map(|i| 96 + 64 * i).flat_map(|t| b[word(t + 4)..][..word(t + 16)].to_vec()).collect();
+            assert!(want.len() > 400_000 && a.0.sent == want, "{name}");
+            seen += 1;
+        } else if let Some(n) = name.strip_prefix("ramps_0x").and_then(|n| n.strip_suffix(".dfu")) {
+            let (rom, mhz) = n.split_once('_').unwrap();
+            let main = format!("AthrBT_0x{rom}.dfu");
+            let (patch, ramps) = (std::fs::read(format!("{folder}/{main}")).unwrap(), read());
+            let mut a = atheros(69, u32::from_str_radix(rom, 16).unwrap(), 0);
+            a.version[12] = if mhz == "26" { 0 } else { 1 };
+            let (.., log) = load(id(0x0CF3, 0x3004), &[(&main, patch.clone()), (&name, ramps.clone())], &mut a);
+            assert!(a.sent == [patch, ramps].concat() && a.left == Some(10), "{name}: {log:?}");
+            seen += 1;
+        } else if let Some(n) = name.strip_prefix("rampatch_usb_").and_then(|n| n.strip_suffix(".bin")) {
+            let settings = format!("nvm_usb_{n}.bin");
+            let (patch, nvm) = (read(), std::fs::read(format!("{folder}/{settings}")).unwrap());
+            let mut a = atheros(29, u32::from_str_radix(n, 16).unwrap(), 0);
+            let r = load(id(0x0CF3, 0xE300), &[(&name, patch.clone()), (&settings, nvm.clone())], &mut a).0;
+            // That of 2.1 is that of 2.0, and says so: Linux does not take
+            // it either.
+            if n == "00000201" {
+                assert!(matches!(r, Err(Fault::Damaged(_))) && a.sent.is_empty());
+            } else {
+                assert!(r.is_ok() && a.sent == [patch, nvm].concat(), "{name}");
+            }
+            seen += 1;
         }
     }
-    assert!(seen > 20);
+    assert!(seen > 60, "{seen}");
 }
 use realtek::CHIPS;

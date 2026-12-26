@@ -70,7 +70,14 @@ pub(super) async fn run(p: &Port, product: u16) -> Result<(), Fault> {
     }
     // Those that know the newer way to answer take the parameter, others
     // leave it alone.
-    let v = p.ask_for(VERSION, &[&[0xFF]], ANSWER_MS).await.ok_or(Fault::Silent)?;
+    let mut v = p.ask_for(VERSION, &[&[0xFF]], ANSWER_MS).await.ok_or(Fault::Silent)?;
+    // 9260 to AX201 may know it too, but their files are named after the
+    // older answer.
+    if let ([0, rest @ ..], false) = (&v[..], matches!(v[..], [0, 0x37, _, _, _, _, _, _, _, _])) {
+        if variant(kinds(rest).find(|k| k.0 == 0x12).map_or(0, |k| four(k.1))) < 0x17 {
+            v = p.ask_for(VERSION, &[], ANSWER_MS).await.ok_or(Fault::Silent)?;
+        }
+    }
     let loader = match &v[..] {
         &[0, 0x37, variant, revision, firmware, minor, build, week, year, patch] => {
             p.log(format_args!("bluetooth: Intel, hardware {:x}.{:x}, firmware {:x}.{:x}", variant, revision, firmware, minor));
@@ -116,27 +123,42 @@ pub(super) async fn run(p: &Port, product: u16) -> Result<(), Fault> {
     Ok(())
 }
 
-/// The newer answer: a list of kinds, lengths and values. None: its firmware
-/// runs already.
-fn told(p: &Port, mut b: &[u8]) -> Result<Option<Loader>, Fault> {
-    let (mut top, mut chip, mut image, mut limited, mut sign) = ([0u32; 2], 0u32, 0, 0, 0);
-    while let [kind, n, rest @ ..] = b {
-        let v = rest.get(..*n as usize).ok_or(Fault::Refused)?;
+/// The newer answer: kinds, each with its value.
+fn kinds(mut b: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    core::iter::from_fn(move || {
+        let [kind, n, rest @ ..] = b else { return None };
+        let v = rest.get(..*n as usize)?;
         b = &rest[v.len()..];
-        let four = || v.try_into().map_or(0, u32::from_le_bytes);
+        Some((*kind, v))
+    })
+}
+
+fn four(v: &[u8]) -> u32 {
+    v.try_into().map_or(0, u32::from_le_bytes)
+}
+
+/// The kind of hardware that `chip` is.
+fn variant(chip: u32) -> u8 {
+    (chip >> 16 & 0x3F) as u8
+}
+
+/// The newer answer. None: its firmware runs already.
+fn told(p: &Port, b: &[u8]) -> Result<Option<Loader>, Fault> {
+    let (mut top, mut chip, mut image, mut limited, mut sign) = ([0u32; 2], 0u32, 0, 0, 0);
+    for (kind, v) in kinds(b) {
         match (kind, v) {
-            (0x10, _) => top[0] = four(),
-            (0x11, _) => top[1] = four(),
-            (0x12, _) => chip = four(),
+            (0x10, _) => top[0] = four(v),
+            (0x11, _) => top[1] = four(v),
+            (0x12, _) => chip = four(v),
             (0x1C, [i]) => image = *i,
             (0x2E, [l]) => limited = *l,
             (0x2F, [s]) => sign = *s,
             _ => {}
         }
     }
-    let variant = (chip >> 16 & 0x3F) as u8;
+    let variant = variant(chip);
     p.log(format_args!("bluetooth: Intel, chip {:08x}, image {}, signed {}", chip, image, sign));
-    if chip >> 8 & 0xFF != 0x37 || !matches!(image, 1 | 3) || limited != 0 || sign > 1 || !matches!(variant, 0x0B | 0x0C | 0x11..=0x14 | 0x17..=0x1D) {
+    if chip >> 8 & 0xFF != 0x37 || !matches!(image, 1 | 3) || limited != 0 || sign > 1 || !matches!(variant, 0x17..=0x1D) {
         return Err(Fault::Unknown);
     }
     // Two chips, the radio's and the PC's, each with its step.

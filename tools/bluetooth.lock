@@ -4,7 +4,7 @@
 # beside it. Fetched by tools/make-bluetooth.sh.
 # path, sha256, the other names it is asked for by (WHENCE has them).
 from https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/PATH?h=20260519
-# Intel: 7260 and 7265 (hw), 8260 (11), 3168 (12), 9260 (18), 9560 (17),
+# Intel: 7260 and 7265 (hw), 8260 (11), 8265 (12), 9260 (18), 9560 (17),
 # AX200 (20), AX201 (19 and 1040), AX210 (0041), AX211 (0040, 0180).
 LICENCE.ibt_firmware 5181b0b51efc79d5acb2c9bb92042878fdbad97a92114d4ab5e32e2b5b52fce4
 intel/ibt-0040-0041.ddc fe272982577efdc289cfe3e8bedafca607c0b7d6c9df1aab1880e22ef930d077 ibt-0040-4150.ddc ibt-0040-1050.ddc

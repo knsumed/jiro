@@ -39,6 +39,10 @@ const FUNCTION: u8 = 6;
 /// The most data in one.
 const PIECE: usize = 250;
 const MOST: u32 = 4 << 20;
+/// How long an answer may take, and how long it is left alone (us) before it
+/// is asked for again: else it may never come.
+const TOLD_MS: u64 = 10_000;
+const ALONE_US: u64 = 500;
 
 async fn chip(p: &Port, register: u32) -> Option<u32> {
     p.get(0xC0, 0x63, (register >> 16) as u16, register as u16).await.map(u32::from_le_bytes)
@@ -104,12 +108,15 @@ async fn tell(p: &Port, what: u8, flag: u8, data: &[&[u8]]) -> Result<u8, Fault>
         return Err(Fault::Silent);
     }
     // It has no answer yet, or one: event E4, its own head as above.
-    let end = p.now.get() + ANSWER_MS;
+    let end = p.now.get() + TOLD_MS;
     while p.now.get() <= end {
-        rest().await;
         match p.get::<64>(0xC0, 1, 0x30, 0).await {
             Some([0xE4, _, _, w, _, _, flag, ..]) => return if w == what { Ok(flag) } else { Err(Fault::Refused) },
-            Some(_) => {}
+            Some(_) => {
+                for _ in 0..ALONE_US.div_ceil(REST_US) {
+                    rest().await;
+                }
+            }
             None => return Err(Fault::Silent),
         }
     }

@@ -107,6 +107,9 @@ pub struct Port {
 /// An event, or an answer.
 type Said = Packet<EVENT>;
 
+/// The least the driver takes (us) before the loader goes on.
+pub const REST_US: u64 = 50;
+
 /// Lets the driver go on, once.
 async fn rest() {
     let mut done = false;
