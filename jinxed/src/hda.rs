@@ -7,7 +7,14 @@
 pub trait Codec {
     /// `verb`: its 20 bits, the payload included.
     fn ask(&mut self, node: u8, verb: u32) -> Option<u32>;
+
+    /// The PC it is in (`quirks`); 0: not known.
+    fn board(&self) -> u32 {
+        0
+    }
 }
+
+mod quirks;
 
 /// The stream the converters play, the one they record, and their shape:
 /// 48 kHz, 16-bit, stereo.
@@ -17,6 +24,7 @@ pub const FORMAT: u16 = 0x0011;
 
 const PARAMETER: u32 = 0xF0000;
 const CONNECTION: u32 = 0xF0200;
+const POWER_NOW: u32 = 0xF0500;
 const PIN_SENSE: u32 = 0xF0900;
 const PIN_CONFIG: u32 = 0xF1C00;
 const SELECT: u32 = 0x70100;
@@ -96,6 +104,12 @@ impl Outs {
 
 fn parameter(c: &mut impl Codec, node: u8, p: u32) -> Option<u32> {
     c.ask(node, PARAMETER | p)
+}
+
+/// What `pin` is wired to.
+fn config(c: &mut impl Codec, pin: u8) -> Option<u32> {
+    let said = c.ask(pin, PIN_CONFIG)?;
+    Some(quirks::pin(parameter(c, 0, 0)?, c.board(), pin, said))
 }
 
 /// The nodes right under `node`: the first one and the one after the last.
@@ -239,8 +253,9 @@ impl<C: Codec> Search<'_, C> {
 /// way to a DAC. None if it has none (a screen's codec), or stops
 /// answering.
 ///
-/// shortcut: sound through HDMI and SPDIF, and the amplifiers some laptops
-/// switch with GPIO pins, are left out; add them when a PC needs it.
+/// shortcut: sound through HDMI and SPDIF, and amplifiers that are chips of
+/// their own (on I2C, in many laptops since about 2021), are left out; add
+/// them when a PC needs it.
 pub fn set_up(c: &mut impl Codec) -> Option<Outs> {
     let (from, to) = under(c, 0)?;
     // For the whole codec, whatever it says it holds.
@@ -248,6 +263,13 @@ pub fn set_up(c: &mut impl Codec) -> Option<Outs> {
     for group in from..to {
         if left > 0 && parameter(c, group, P_GROUP)? & 0xFF == 1 {
             c.ask(group, POWER)?;
+            // It may take some 10 ms to be awake: a question takes 40 us.
+            for _ in 0..1000 {
+                if c.ask(group, POWER_NOW)? >> 4 & 0xF == 0 {
+                    break;
+                }
+            }
+            quirks::prepare(c, group)?;
             if let Some(outs) = set_up_group(c, group, &mut left) {
                 return Some(outs);
             }
@@ -273,7 +295,7 @@ fn set_up_group(c: &mut impl Codec, group: u8, left: &mut u32) -> Option<Outs> {
             if widget_kind(caps) != PIN || caps & 1 << 9 != 0 || n == MAX_PINS {
                 continue;
             }
-            let (can, config) = (parameter(s.c, pin, P_PIN)?, s.c.ask(pin, PIN_CONFIG)?);
+            let (can, config) = (parameter(s.c, pin, P_PIN)?, config(s.c, pin)?);
             let kind = match config >> 20 & 0xF {
                 0 => Kind::LineOut,
                 1 => Kind::Speaker,
@@ -330,7 +352,8 @@ impl Ins {
     ///
     /// shortcut: the microphones of laptops made since about 2019 often hang
     /// on a signal processor beside the codec, which needs its maker's
-    /// program: they stay silent, a headset or a USB one does not.
+    /// program (`azalia` uses the controller without it): they stay silent,
+    /// a headset or a USB one does not.
     pub fn find(c: &mut impl Codec) -> Option<Ins> {
         let (from, to) = under(c, 0)?;
         let group = (from..to).find(|&g| parameter(c, g, P_GROUP).is_some_and(|v| v & 0xFF == 1))?;
@@ -341,7 +364,7 @@ impl Ins {
             if n == MAX_PINS || widget_kind(parameter(c, pin, P_WIDGET)?) != PIN {
                 continue;
             }
-            let (can, config) = (parameter(c, pin, P_PIN)?, c.ask(pin, PIN_CONFIG)?);
+            let (can, config) = (parameter(c, pin, P_PIN)?, config(c, pin)?);
             let socket = config >> 30 != 2;
             let liked = match config >> 20 & 0xF {
                 0xA if socket => 6,

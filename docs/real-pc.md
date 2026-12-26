@@ -38,6 +38,7 @@ It holds: the PC's maker, model and firmware version, the CPU and what it can do
 | Machine checks and NMI | a panic without a word | the banks are said, those the firmware left too; an NMI is counted | injected |
 | A panic at boot on UEFI | black screen | the red screen from the moment memory is mapped | yes |
 | USB Ethernet adapters and docks | CDC (ECM, NCM) and RNDIS | ASIX AX88772 to AX88179A by their own protocol; Realtek's RTL8152, 8153 and 8156 through their second configuration (CDC) | software models of both, as USB devices |
+| Sound of laptops (HD Audio) | the pins as the firmware left them | corrections for about 55 PCs and docks with Realtek codecs, amplifiers by GPIO and EAPD; Intel's controllers with a DSP used without it | the codec of QEMU only |
 
 ## Guesses
 
@@ -51,13 +52,14 @@ Written from the specifications, with nothing to try them on:
 - **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
 - Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
 - **USB Ethernet**: ASIX's adapters answered a model only, written from OpenBSD's axe and axen. Realtek's have no driver of their own: they are asked for their CDC configuration, and one that has none, or does not carry data in it, will not work. The AX88172 and AX88178 are left out.
+- **Sound of laptops**: the corrections of pins and amplifiers come from OpenBSD and FreeBSD and none was heard. Intel's sound DSP (Skylake and later) is passed by, as OpenBSD does; a PC whose codec hangs behind the DSP alone stays silent. The report has a line with the controller, the codec and the PC's numbers.
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
 ## What cannot work today
 
 - **Secure Boot**: arcane is not signed.
 - **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
-- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, SoundWire and DSP sound of laptops since about 2019.
+- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, sound chips on SoundWire or I2S, and **microphones wired to Intel's DSP** (most laptops since about 2019: no firmware is loaded into it).
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
