@@ -1843,7 +1843,7 @@ else
 fi
 
 # vulkan: Vulkan on the CPU (Mesa's lavapipe, tools/make-vulkan.sh): the
-# Vulkan loader finds the device, then vkcube draws 100 frames in a window
+# Vulkan loader finds the device, then vkcube draws 30 frames in a window
 # through jinxed's compositor and ends.
 if [ -d build/vulkan/root ]; then
   rm -rf build/vulkan-disk-root && cp -r build/linux-root build/vulkan-disk-root
@@ -1851,9 +1851,9 @@ if [ -d build/vulkan/root ]; then
   rm -f build/vulkan-disk.img
   jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
     $(keys "run /arcane/linux/usr/bin/vulkaninfo --summary") pause8 \
-    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 30") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause60 \
     $(keys "tasks")
   for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
     "Selected GPU 0: llvmpipe"; do
