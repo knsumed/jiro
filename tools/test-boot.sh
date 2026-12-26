@@ -2424,6 +2424,18 @@ serial_has usb-net-only "network: now USB (RNDIS)"
 serial_has usb-net-only "address: 10.0.2.15"
 serial_has usb-net-only "4 of 4 answered"
 
+# usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
+# QEMU's option for each, on "bus=...,port=..." given after.
+usb_devices() {
+  # Those of the last ones would say that these are there already.
+  rm -f build/usbdev/*.sock
+  python3 tests/usb/devices.py build/usbdev "$@" &
+  usb_pid=$!
+  for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
+  sleep 0.2
+}
+usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
+
 # usb-adapters: Ethernet adapters with a chip of ASIX's (its own language) or
 # Realtek's (its second configuration, CDC ECM), made of software
 # (tests/usb/devices.py): an address, a ping, a page; and ASIX's know when
@@ -4004,18 +4016,6 @@ serial_has usb-ich9 "usb: EHCI, 6 ports, 0 keyboards, 0 mice, 0 hubs"
 serial_has usb-ich9 "usb: UHCI, 2 ports, 1 keyboards, 1 mice, 1 hubs"
 serial_has usb-ich9 "usb: UHCI port 1: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-ich9 "usb: EHCI port 3: 0 keyboards, 0 mice, 0 hubs, 1 disks"
-
-# usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
-# QEMU's option for each, on "bus=...,port=..." given after.
-usb_devices() {
-  # Those of the last ones would say that these are there already.
-  rm -f build/usbdev/*.sock
-  python3 tests/usb/devices.py build/usbdev "$@" &
-  usb_pid=$!
-  for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
-  sleep 0.2
-}
-usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
 
 # The socket tests/usb/qmp.py talks to.
 qmp() { echo "-qmp unix:build/qmp.sock,server=on,wait=off"; }
