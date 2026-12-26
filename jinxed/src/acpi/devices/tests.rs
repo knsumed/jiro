@@ -332,6 +332,22 @@ fn buttons_and_the_lid() {
 }
 
 #[test]
+fn keys_that_come_by_acpi() {
+    let mut l = Laptop::new();
+    let mut d = Devices::new(loaded(&[LAPTOP, include_bytes!("../fixtures/keys.aml")], &mut l), events());
+    d.init(&mut l);
+    assert_eq!((int(&mut d, "_SB.HKEY.ON", &mut l), int(&mut d, "_SB.HKEY.MASK", &mut l)), (1, 55));
+    l.poll(&mut d, 500);
+    for (code, key) in [(0x101B, Some(Hot::Microphone)), (0x1005, Some(Hot::Wireless)), (0x1002, None)] {
+        let press = d.machine.find("PRES").unwrap();
+        d.machine.call(press, &[code], &mut l).unwrap();
+        d.notes();
+        let told: Vec<_> = [Some(Hot::Mute), Some(Hot::Quieter), key].into_iter().flatten().map(Event::Hot).collect();
+        assert_eq!(l.poll(&mut d, 500), told, "{code:x}");
+    }
+}
+
+#[test]
 fn turning_off_by_the_tables_methods() {
     let mut l = Laptop::new();
     let mut d = started(&mut l);

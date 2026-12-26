@@ -174,7 +174,58 @@ pub enum Event {
     Lid { open: bool },
     /// The battery is nearly empty: its percent.
     Low(u8),
+    Hot(Hot),
 }
+
+/// Keys of laptops that come from the machine's ACPI code, not from the
+/// keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hot {
+    Louder,
+    Quieter,
+    Mute,
+    Microphone,
+    Wireless,
+}
+
+/// ThinkPads and Asus's laptops, which queue their keys and tell them. As
+/// OpenBSD's acpithinkpad.c and acpiasus.c have them:
+///
+/// Copyright (c) 2008 joshua stein <jcs@openbsd.org>
+///
+/// Permission to use, copy, modify, and distribute this software for any
+/// purpose with or without fee is hereby granted, provided that the above
+/// copyright notice and this permission notice appear in all copies.
+///
+/// Copyright (c) 2007, 2008 Jared D. McNeill <jmcneill@invisible.ca>
+/// All rights reserved. Redistribution and use in source and binary forms,
+/// with or without modification, are permitted provided that the following
+/// conditions are met: 1. Redistributions of source code must retain the
+/// above copyright notice, this list of conditions and the following
+/// disclaimer. 2. Redistributions in binary form must reproduce the above
+/// copyright notice, this list of conditions and the following disclaimer in
+/// the documentation and/or other materials provided with the distribution.
+///
+/// THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+/// WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+/// MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. IN NO EVENT SHALL
+/// THE AUTHORS BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, INCIDENTAL,
+/// EXEMPLARY OR CONSEQUENTIAL DAMAGES (INCLUDING PROCUREMENT OF SUBSTITUTE
+/// GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+/// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+/// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE),
+/// ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+/// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+///
+/// shortcut: other makers' keys (WMI, Intel's "HID events") are left out:
+/// add them when there is a source that is not under the GPL.
+const THINKPADS: [&str; 3] = ["IBM0068", "LEN0068", "LEN0268"];
+const ASUS: [&str; 2] = ["ATK0100", "ATK0101"];
+/// The key of a ThinkPad for the microphone, off until asked for, among the
+/// 32 it can tell.
+const MICROPHONE: u64 = 27;
+/// Keys taken for one event, at most: a queue without end holds nothing up.
+const KEYS: u8 = 8;
 
 /// The method being run, and what its value is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,6 +238,8 @@ enum Job {
     Gpe(u8, bool),
     /// The embedded controller's.
     Query,
+    /// The next key of a ThinkPad.
+    Key,
 }
 
 pub struct Devices<'a> {
@@ -201,6 +254,12 @@ pub struct Devices<'a> {
     /// A button may be there twice (`PNP0C0C`).
     buttons: [u32; 2],
     controller: u32,
+    /// The device that tells a ThinkPad's keys, how many more to ask it for,
+    /// and Asus's.
+    thinkpad: u32,
+    keys: u8,
+    asus: u32,
+    hot: Option<Hot>,
     /// Input devices on I2C.
     inputs: [u32; i2c::MAX],
     /// General events that have a method.
@@ -243,6 +302,10 @@ impl<'a> Devices<'a> {
             heat: [None; ZONES],
             buttons: [ROOT; 2],
             controller: ROOT,
+            thinkpad: ROOT,
+            keys: 0,
+            asus: ROOT,
+            hot: None,
             inputs: [ROOT; i2c::MAX],
             known: [0; 32],
             storm: 0,
@@ -304,7 +367,18 @@ impl<'a> Devices<'a> {
                 _ => {}
             }
         }
+        if h.ticks() < end {
+            self.ask_keys(h);
+        }
         self.start_events(h);
+    }
+
+    fn ask_keys(&mut self, h: &mut impl Host) {
+        for (name, args) in [(b"MHKM", &[MICROPHONE, 1][..]), (b"MHKC", &[1])] {
+            if let Some(node) = self.machine.child(self.thinkpad, name).filter(|_| self.thinkpad != ROOT) {
+                let _ = self.machine.call(node, args, h);
+            }
+        }
     }
 
     /// Remembers a device jinxed knows. A battery may come later: it is known
@@ -318,6 +392,10 @@ impl<'a> Devices<'a> {
             self.lid = id;
         } else if there && self.machine.is(id, &["PNP0C0C"], h) {
             put(&mut self.buttons, id);
+        } else if there && self.machine.is(id, &THINKPADS, h) {
+            self.thinkpad = id;
+        } else if there && self.machine.is(id, &ASUS, h) {
+            self.asus = id;
         } else if there && self.machine.is(id, &["PNP0C50", "ACPI0C50"], h) {
             self.state.i2c_inputs += 1;
             put(&mut self.inputs, id);
@@ -478,7 +556,7 @@ impl<'a> Devices<'a> {
     /// When `poll` has something to do again: always later than when it was
     /// last called.
     pub fn next(&self) -> u64 {
-        if self.job == Job::Idle && self.due == 0 { self.wake.max(self.look) } else { self.wake }
+        if self.job == Job::Idle && self.due == 0 && self.keys == 0 { self.wake.max(self.look) } else { self.wake }
     }
 
     fn next_job(&mut self, now: u64, h: &mut impl Host) {
@@ -518,6 +596,12 @@ impl<'a> Devices<'a> {
                 ec.try_again();
             }
         }
+        if self.keys > 0 && self.hot.is_none() {
+            self.keys -= 1;
+            if let Some(node) = self.machine.child(self.thinkpad, b"MHKP") {
+                return self.start(Job::Key, node, now, h);
+            }
+        }
         while self.due != 0 {
             let bit = self.due.trailing_zeros() as usize;
             self.due &= self.due - 1;
@@ -554,6 +638,20 @@ impl<'a> Devices<'a> {
         match core::mem::replace(&mut self.job, Job::Idle) {
             Job::Read(bit) => self.took(bit as usize, v, h),
             Job::Gpe(n, true) => self.clear_gpe(n, h),
+            Job::Key => {
+                self.hot = match self.machine.as_int(v, h).unwrap_or(0) {
+                    0 => {
+                        self.keys = 0;
+                        None
+                    }
+                    0x1005 => Some(Hot::Wireless),
+                    0x1015 => Some(Hot::Louder),
+                    0x1016 => Some(Hot::Quieter),
+                    0x1017 => Some(Hot::Mute),
+                    0x101B => Some(Hot::Microphone),
+                    _ => None,
+                };
+            },
             _ => {}
         }
         // An event may be followed by others.
@@ -647,6 +745,15 @@ impl<'a> Devices<'a> {
         while let Some((node, value)) = self.machine.note() {
             if value == 0x80 && self.buttons.contains(&node) {
                 self.pressed = true;
+            } else if node == self.thinkpad {
+                self.keys = if value == 0x80 { KEYS } else { self.keys };
+            } else if node == self.asus {
+                self.hot = match value {
+                    0x13 => Some(Hot::Mute),
+                    0x14 => Some(Hot::Quieter),
+                    0x15 => Some(Hot::Louder),
+                    _ => self.hot,
+                };
             } else if node == self.lid {
                 self.due |= 1 << LID;
             } else if node == self.supply {
@@ -671,6 +778,9 @@ impl<'a> Devices<'a> {
         if core::mem::take(&mut self.pressed) && now >= self.same_press {
             self.same_press = now + PRESS_MS;
             return Some(Event::PowerButton);
+        }
+        if let Some(k) = self.hot.take() {
+            return Some(Event::Hot(k));
         }
         // How it is at first is no event, unless something waits for it.
         let lid = self.state.lid_open;
@@ -771,6 +881,7 @@ impl<'a> Devices<'a> {
         self.wakers(false, h);
         self.quiet(h);
         self.button_on(h);
+        self.ask_keys(h);
         self.notes();
         (self.pressed, self.same_press) = (false, now + 2 * PRESS_MS);
         self.due = bits(0, READS);

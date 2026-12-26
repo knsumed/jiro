@@ -91,6 +91,8 @@ struct Totals {
     free: u64,
     /// Received and sent, read and written.
     moved: [u64; 4],
+    /// In tenths of a degree, 0: not known.
+    heat: u64,
 }
 
 /// One look at the machine: the processor in 1/1000, the memory in use, and
@@ -136,13 +138,13 @@ pub struct Monitor<O: Os> {
 fn parse(s: &str) -> Option<(Totals, Vec<Program>)> {
     let mut lines = s.lines();
     let n: Vec<u64> = lines.next()?.split('\t').map_while(|n| n.parse().ok()).collect();
-    let &[ms, own, jinxed, idle, memory, free, r, s, dr, dw] = n.as_slice() else { return None };
+    let &[ms, own, jinxed, idle, memory, free, r, s, dr, dw, heat] = n.as_slice() else { return None };
     let programs = lines.filter_map(|l| {
         let mut f = l.splitn(5, '\t');
         let (id, kind) = (f.next()?.parse().ok()?, f.next()?.chars().next()?);
         Some(Program { id, kind, ns: f.next()?.parse().ok()?, memory: f.next()?.parse().ok()?, name: String::from(f.next()?), part: 0 })
     });
-    Some((Totals { ms, busy: own.saturating_add(jinxed), idle, memory, free, moved: [r, s, dr, dw] }, programs.collect()))
+    Some((Totals { ms, busy: own.saturating_add(jinxed), idle, memory, free, moved: [r, s, dr, dw], heat }, programs.collect()))
 }
 
 /// `n` bytes in words.

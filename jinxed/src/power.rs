@@ -7,11 +7,12 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use jinxed::acpi::aml::{self, Machine};
-use jinxed::acpi::devices::{self, Devices, Event, State};
+use jinxed::acpi::devices::{self, Devices, Event, Hot, State};
 use jinxed::acpi::i2c;
 use jinxed::acpi::platform::{self, Platform};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::klog::End;
+use lang::key;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
@@ -326,6 +327,21 @@ pub fn poll() {
         Some(Event::Low(percent)) => {
             serial::write_str("power: battery low\n");
             ui::battery_low(percent);
+        }
+        Some(Event::Hot(key)) => {
+            use jinxed::keyboard::Key;
+            let _ = writeln!(serial::Serial, "power: a key by ACPI: {key:?}");
+            match key {
+                Hot::Louder => _ = ui::shortcut(Key::VolumeUp),
+                Hot::Quieter => _ = ui::shortcut(Key::VolumeDown),
+                Hot::Mute => _ = ui::shortcut(Key::Mute),
+                Hot::Microphone => ui::notes::own(key!("the microphone"), if crate::sound::microphone_key() { key!("off") } else { key!("on") }, ""),
+                Hot::Wireless => {
+                    let on = !crate::xhci::wifi::with_air(|a| a.on);
+                    crate::xhci::wifi::turn(on);
+                    ui::notes::own(key!("wi-fi"), if on { key!("on") } else { key!("off") }, "");
+                }
+            }
         }
         None => {}
     }

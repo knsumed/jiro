@@ -21,13 +21,13 @@ impl Os for Fake {
     }
 }
 
-const FIRST: &str = "1000\t100\t100\t800\t1073741824\t536870912\t0\t0\t0\t0\n0\tj\t10\t4096\tjsh\n5\ta\t50\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t40\t9000000\tfirefox a b";
+const FIRST: &str = "1000\t100\t100\t800\t1073741824\t536870912\t0\t0\t0\t0\t0\n0\tj\t10\t4096\tjsh\n5\ta\t50\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t40\t9000000\tfirefox a b";
 
 fn monitor() -> Monitor<Fake> {
     let mut m = Monitor::new(Fake { now: 0, text: FIRST.into(), ended: Vec::new() }, 860, 600, look::JINX);
     // A second later: half of it used, 400 of it by firefox, and a new one.
     m.os.now = 1000;
-    m.os.text = "3000\t500\t700\t1800\t1073741824\t268435456\t2048\t0\t0\t4096\n0\tj\t10\t4096\tjsh\n5\ta\t150\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t440\t9000000\tfirefox a b\n12\ts\t500\t70\tntp".into();
+    m.os.text = "3000\t500\t700\t1800\t1073741824\t268435456\t2048\t0\t0\t4096\t523\n0\tj\t10\t4096\tjsh\n5\ta\t150\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t440\t9000000\tfirefox a b\n12\ts\t500\t70\tntp".into();
     assert_eq!(m.tick(), Next::Redraw);
     assert_eq!(m.tick(), Next::Same);
     m
@@ -42,6 +42,7 @@ fn what_each_used_since_the_last_look() {
     let m = monitor();
     assert_eq!(names(&m), ["ntp", "firefox a b", "files", "jsh", "monitor"]);
     assert_eq!((0..5).map(|i| m.row(i).part).collect::<Vec<_>>(), [250, 200, 50, 0, 0]);
+    assert_eq!(m.last.heat, 523);
     assert_eq!(m.looks, [Look { cpu: 500, memory: 805306368, moved: [1024, 0, 0, 2048] }]);
     assert_eq!((percent(505), size(9_000_000), size(5 << 40)), ("50.5 %".into(), "8.6 MiB".into(), "5120 GiB".into()));
 }

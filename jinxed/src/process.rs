@@ -725,6 +725,7 @@ fn machine(buf: &mut [u8]) -> Option<usize> {
         memory: [(f.total_count() + high) * PAGE, (f.free_count() + high_free) * PAGE],
         net: [received, sent],
         disk: [0, 1].map(|i| crate::block::MOVED[i].load(Relaxed)),
+        heat: crate::power::state().temperature.map_or(0, |t| t.max(0) as u64),
     };
     let me = sched::current_slot();
     let live = |t: &jinxed::tasks::Task| !t.thread && !matches!(t.state, jinxed::tasks::State::Ended(_));
