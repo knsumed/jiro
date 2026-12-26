@@ -1,5 +1,6 @@
-//! Realtek's Wi-Fi chips, as far as it does not depend on the bus: what all
-//! of them share. `n` has those of 802.11n.
+//! Realtek's Wi-Fi chips, on USB and on PCI Express, as far as it does not
+//! depend on the bus: what all of them share. `n` has those of 802.11n, `ac`
+//! those of 802.11ac.
 //!
 //! A chip is started and tuned by hundreds of registers written one after the
 //! other: that is an `async fn` (`run`), which the driver polls. What it
@@ -8,6 +9,7 @@
 //! `wrap` puts the chip's descriptor before one, `heard` takes those that
 //! came out of a transfer. All of them only meet in `Bus`.
 
+pub mod ac;
 mod n;
 #[cfg(test)]
 mod tests;
@@ -28,6 +30,9 @@ pub enum Model {
     R88e,
     R88f,
     R92e,
+    R21c,
+    R22b,
+    R22c,
 }
 
 impl Model {
@@ -38,12 +43,19 @@ impl Model {
             Model::R88e => "rtl8188eu (wi-fi)",
             Model::R88f => "rtl8188fu (wi-fi)",
             Model::R92e => "rtl8192eu (wi-fi)",
+            Model::R21c => "rtl8821c (wi-fi)",
+            Model::R22b => "rtl8822b (wi-fi)",
+            Model::R22c => "rtl8822c (wi-fi)",
         }
+    }
+
+    fn is_ac(self) -> bool {
+        !matches!(self, Model::R92c | Model::R88e | Model::R88f | Model::R92e)
     }
 }
 
 /// Vendor and product of the USB adapters made with each, from OpenBSD's
-/// if_urtwn.c.
+/// if_urtwn.c and Linux' rtw88.
 const IDS: &[(Model, &[(u16, u16)])] = &[
     // RTL8188CUS, RTL8188RU, RTL8191CU, RTL8192CU.
     (Model::R92c, &[
@@ -70,6 +82,23 @@ const IDS: &[(Model, &[(u16, u16)])] = &[
     // RTL8192EU.
     (Model::R92e, &[
         (0x0BDA, 0x818B), (0x0BDA, 0x818C), (0x2001, 0x3319), (0x2357, 0x0107), (0x2357, 0x0108), (0x2357, 0x0109),
+    ]),
+    // RTL8811CU, RTL8821CU.
+    (Model::R21c, &[
+        (0x0BDA, 0x2006), (0x0BDA, 0x8731), (0x0BDA, 0x8811), (0x0BDA, 0xB820), (0x0BDA, 0xB82B), (0x0BDA, 0xC80C), (0x0BDA, 0xC811), (0x0BDA, 0xC820),
+        (0x0BDA, 0xC821), (0x0BDA, 0xC82A), (0x0BDA, 0xC82B), (0x2001, 0x331D), (0x2C4E, 0x0105), (0x7392, 0xC811), (0x7392, 0xD811),
+    ]),
+    // RTL8812BU, RTL8822BU.
+    (Model::R22b, &[
+        (0x0411, 0x03D0), (0x0411, 0x03D1), (0x04CA, 0x8602), (0x056E, 0x4011), (0x0846, 0x9055), (0x0B05, 0x1841), (0x0B05, 0x184C), (0x0B05, 0x1870),
+        (0x0B05, 0x1874), (0x0B05, 0x19AA), (0x0BDA, 0x2102), (0x0BDA, 0xB812), (0x0BDA, 0xB81A), (0x0BDA, 0xB82C), (0x0E66, 0x0025), (0x13B1, 0x0043),
+        (0x13B1, 0x0045), (0x2001, 0x331C), (0x2001, 0x331E), (0x2001, 0x331F), (0x2001, 0x3322), (0x20F4, 0x805A), (0x20F4, 0x808A), (0x2357, 0x0115),
+        (0x2357, 0x0116), (0x2357, 0x0117), (0x2357, 0x012D), (0x2357, 0x012E), (0x2357, 0x0138), (0x2C4E, 0x0107), (0x2C4E, 0x010A), (0x7392, 0xB822),
+        (0x7392, 0xC822), (0x7392, 0xD822), (0x7392, 0xE822), (0x7392, 0xF822),
+    ]),
+    // RTL8812CU, RTL8822CU.
+    (Model::R22c, &[
+        (0x0BDA, 0xC812), (0x0BDA, 0xC82C), (0x0BDA, 0xC82E), (0x0BDA, 0xD820), (0x0BDA, 0xD82B), (0x2001, 0x3329),
     ]),
 ];
 
@@ -115,6 +144,9 @@ pub enum Op {
     Bulk(usize),
     /// So many microseconds, 1000 at most.
     Wait(u32),
+    /// Only on PCI Express: the chip forgot where its rings are, or never
+    /// knew; tell it, and begin at their start.
+    Rings,
 }
 
 /// The most that goes with an `Op`, and that one register write has.
@@ -359,13 +391,17 @@ impl Bus {
             return None;
         }
         let to_us = goal.peer.is_some_and(|p| f[4..10] == p.bssid && !is_group(&p.bssid));
-        let head = if self.model == Model::R92c || self.model == Model::R88e { 32 } else { 40 };
+        let head = if self.model == Model::R92c || self.model == Model::R88e { 32 } else if self.model.is_ac() { ac::HEAD } else { 40 };
         let len = head + f.len();
         let to = to.get_mut(..len).filter(|_| len <= OUT_MAX)?;
         to[..head].fill(0);
         to[head..].copy_from_slice(f);
         let data = data && to_us;
-        n::describe(self, &goal, f, data, &mut to[..head]);
+        if self.model.is_ac() {
+            ac::describe(self, &goal, f, data, &mut to[..head]);
+        } else {
+            n::describe(self, &goal, f, data, &mut to[..head]);
+        }
         let outs = if let Wires::Usb { outs, .. } = self.wires { outs as usize } else { 2 };
         Some((if data { outs - 1 } else { 0 }, len))
     }
@@ -380,7 +416,8 @@ impl Bus {
             let (w0, w2, w3) = (le32(b, 0), le32(b, 2), le32(b, 3));
             let len = (w0 & 0x3FFF) as usize;
             let info = (w0 >> 16 & 15) as usize * 8;
-            let at = 24 + info;
+            let shift = if self.model.is_ac() { (w0 >> 24 & 3) as usize } else { 0 };
+            let at = 24 + info + shift;
             if len == 0 || at + len > b.len() {
                 return;
             }
@@ -394,6 +431,8 @@ impl Bus {
                 let status = &head[24..24 + info];
                 let dbm = if info == 0 || w0 & 1 << 26 == 0 {
                     None
+                } else if self.model.is_ac() {
+                    ac::loudness(self, rate, status)
                 } else {
                     n::loudness(self, rate, status)
                 };
@@ -411,7 +450,7 @@ impl Bus {
         if !self.have.get().and_then(|g| g.peer).is_some_and(|p| m.get(10..16) == Some(&p.bssid[..])) {
             return;
         }
-        let now = n::percent(self.model, rate, dbm).clamp(0, 100);
+        let now = if self.model.is_ac() { 100 + dbm } else { n::percent(self.model, rate, dbm) }.clamp(0, 100);
         self.loud.set(Some(match self.loud.get().map(|l| l as i32) {
             None => now,
             Some(l) if l < now => (l * 19 + now) / 20 + 1,
@@ -487,6 +526,7 @@ impl Bus {
             io.b[..io.len.min(n as usize)].iter().rev().fold(0, |v, b| v << 8 | *b as u32)
         };
         self.last.set((reg, v));
+        self.settle(reg).await;
         v
     }
 
@@ -502,10 +542,19 @@ impl Bus {
         self.read(reg, 4).await
     }
 
+    /// On USB the chips of 802.11ac want, after a register that is always on,
+    /// its first byte again elsewhere (rtw88's usb.c).
+    async fn settle(&self, reg: u16) {
+        if self.model.is_ac() && self.wires != Wires::Pci && matches!(reg, 0..=0xFF | 0x1000..=0x10FF) {
+            self.ask(Op::Write(0x4E0, 1)).await;
+        }
+    }
+
     /// `b` has `WRITE_MAX` bytes at most.
     async fn put(&self, reg: u16, b: &[u8]) {
         self.io.borrow_mut().b[..b.len()].copy_from_slice(b);
         self.ask(Op::Write(reg, b.len())).await;
+        self.settle(reg).await;
     }
 
     async fn w8(&self, reg: u16, v: u32) {
@@ -552,6 +601,18 @@ impl Bus {
                 return false;
             }
             self.wait(50).await;
+        }
+    }
+
+    /// Sends `m` to the chip by the first pipe, or its own queue.
+    async fn bulk(&self, m: &[u8]) {
+        self.io.borrow_mut().b[..m.len()].copy_from_slice(m);
+        self.ask(Op::Bulk(m.len())).await;
+    }
+
+    async fn rings(&self) {
+        if self.wires == Wires::Pci {
+            self.ask(Op::Rings).await;
         }
     }
 
@@ -618,7 +679,7 @@ impl Bus {
     /// All of it, laid out as its makers mean it: it is written in pieces of
     /// eight bytes, of which a later one replaces the one before. The first
     /// `size` bytes are looked at; `wide`: its headers may have two bytes.
-    async fn fuses(&self, size: usize, wide: bool, map: &mut [u8; 512]) {
+    async fn fuses(&self, size: usize, wide: bool, map: &mut [u8]) {
         map.fill(0xFF);
         let mut at = 0;
         while at < size && self.good() {
@@ -650,11 +711,25 @@ impl Bus {
     }
 }
 
+enum Chip {
+    N(n::Chip),
+    Ac(ac::Chip),
+}
+
 /// The chip's life, from the power on: it ends with a fault.
 pub fn run(b: &Bus) -> impl Future<Output = ()> + '_ {
     async move {
-        let Some(mut chip) = n::Chip::start(b).await else { return };
-        let mac = chip.mac;
+        let mut chip = if b.model.is_ac() {
+            let Some(c) = ac::Chip::start(b).await else { return };
+            Chip::Ac(c)
+        } else {
+            let Some(c) = n::Chip::start(b).await else { return };
+            Chip::N(c)
+        };
+        let mac = match &chip {
+            Chip::N(c) => c.mac,
+            Chip::Ac(c) => c.mac,
+        };
         if is_group(&mac) || mac == [0; 6] {
             return b.fail("its address is not one");
         }
@@ -669,7 +744,7 @@ pub fn run(b: &Bus) -> impl Future<Output = ()> + '_ {
 /// Between two looks at the temperature and the loudness (ms).
 const CARE: u64 = 2000;
 
-async fn work(b: &Bus, chip: &mut n::Chip) {
+async fn work(b: &Bus, chip: &mut Chip) {
     let mut cared = b.now();
     while b.good() {
         let have = b.have.get();
@@ -680,7 +755,10 @@ async fn work(b: &Bus, chip: &mut n::Chip) {
         if have == Some(goal) {
             if goal.peer.is_some() && b.now() > cared + CARE {
                 cared = b.now();
-                chip.care(b).await;
+                match chip {
+                    Chip::N(c) => c.care(b).await,
+                    Chip::Ac(c) => c.care(b).await,
+                }
             }
             rest().await;
             continue;
@@ -689,15 +767,20 @@ async fn work(b: &Bus, chip: &mut n::Chip) {
         if have.map(|h| h.channel) != Some(goal.channel) {
             b.have.set(None);
             b.on.set(0);
-            chip.tune(b, goal.channel).await;
+            match chip {
+                Chip::N(c) => c.tune(b, goal.channel).await,
+                Chip::Ac(c) => c.tune(b, goal.channel).await,
+            }
             b.on.set(goal.channel);
         }
         if known.map(|p| p.bssid) != goal.peer.map(|p| p.bssid) {
             b.loud.set(None);
         }
-        match goal.peer {
-            Some(p) => chip.join(b, &p).await,
-            None if known.is_some() || have.is_none() => chip.leave(b).await,
+        match (goal.peer, &mut *chip) {
+            (Some(p), Chip::N(c)) => c.join(b, &p).await,
+            (Some(p), Chip::Ac(c)) => c.join(b, &p).await,
+            (None, Chip::N(c)) if known.is_some() || have.is_none() => c.leave(b).await,
+            (None, Chip::Ac(c)) if known.is_some() || have.is_none() => c.leave(b).await,
             _ => {}
         }
         if let Some(p) = goal.peer.filter(|p| known.map(|k| (k.bssid, k.ht, k.rates)) != Some((p.bssid, p.ht, p.rates))) {

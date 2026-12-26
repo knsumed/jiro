@@ -8,8 +8,8 @@ use core::task::{Context, Waker};
 use std::vec;
 use std::vec::Vec;
 
-const MAC: Mac = [0, 0xE0, 0x4C, 1, 2, 3];
-const AP: Mac = [2, 0, 0, 0, 9, 1];
+pub const MAC: Mac = [0, 0xE0, 0x4C, 1, 2, 3];
+pub const AP: Mac = [2, 0, 0, 0, 9, 1];
 
 /// Registers that remember, with the bits that change by themselves.
 struct Air {
@@ -23,10 +23,8 @@ struct Air {
     asked: usize,
 }
 
-fn fuses(model: Model) -> Vec<u8> {
-    let mut m = [0xFFu8; 512];
-    let at = if model == Model::R92c { 0x16 } else { 0xD7 };
-    m[at..at + 6].copy_from_slice(&MAC);
+/// `m` as the factory writes it.
+pub fn fuses(m: &[u8]) -> Vec<u8> {
     let mut out = vec![];
     for (block, b) in m.chunks(8).enumerate() {
         let words: Vec<usize> = (0..4).filter(|w| b[2 * w..2 * w + 2] != [0xFF, 0xFF]).collect();
@@ -56,7 +54,10 @@ impl Air {
         let mut program = vec![0; 9000];
         program.iter_mut().enumerate().for_each(|(i, b)| *b = (i * 7) as u8);
         program[..2].copy_from_slice(&head.to_le_bytes());
-        let mut a = Air { m: vec![0; 65536], fuse: fuses(model), program, image: vec![0; 32768], rf: [[0; 256]; 2], left: usize::MAX, asked: 0 };
+        let mut rom = [0xFFu8; 512];
+        let at = if model == Model::R92c { 0x16 } else { 0xD7 };
+        rom[at..at + 6].copy_from_slice(&MAC);
+        let mut a = Air { m: vec![0; 65536], fuse: fuses(&rom), program, image: vec![0; 32768], rf: [[0; 256]; 2], left: usize::MAX, asked: 0 };
         a.m[4] = 2;
         a.m[6] = 2;
         a
@@ -120,7 +121,7 @@ impl Air {
                         let rest = &self.program[(at as usize).min(self.program.len())..];
                         b.done(Some(&rest[..rest.len().min(CHUNK)]));
                     }
-                    Op::Bulk(_) | Op::Wait(_) => b.done(Some(&[])),
+                    Op::Bulk(_) | Op::Wait(_) | Op::Rings => b.done(Some(&[])),
                 }
             }
         }
@@ -130,7 +131,7 @@ impl Air {
 
 const ALL: [Model; 4] = [Model::R92c, Model::R88e, Model::R88f, Model::R92e];
 
-fn peer(ht: bool) -> Peer {
+pub fn peer(ht: bool) -> Peer {
     let mut rates = Rates { len: 12, r: RATES };
     rates.r[0] |= 0x80;
     Peer { bssid: AP, aid: 1, rates, ht, short_slot: true, short_preamble: true, interval: 100 }
@@ -293,6 +294,8 @@ fn numbers_of_the_sticks() {
     assert_eq!(usb(0x0BDA, 0x8176), Some(Model::R92c));
     assert_eq!(usb(0x2357, 0x0108), Some(Model::R92e));
     assert_eq!(usb(0x0BDA, 0xF179), Some(Model::R88f));
+    assert_eq!(usb(0x0BDA, 0xC811), Some(Model::R21c));
+    assert_eq!(usb(0x0BDA, 0xB812), Some(Model::R22b));
     let mut all: Vec<_> = IDS.iter().flat_map(|i| i.1).collect();
     assert!(all.iter().all(|i| crate::wifi::unknown::usb(i.0, i.1).is_none()));
     let n = all.len();

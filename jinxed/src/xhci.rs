@@ -527,6 +527,12 @@ impl Xhci {
         }
         let mut wires = Wires { slot, root: at.root, ep0: ep0.take()?, dci_in, dci_out, ring_in, ring_out, mps_in, mps_out, uas: wire };
         let Some(ready) = unit.identify(&mut Open(self, &mut wires)) else {
+            // Realtek's Wi-Fi sticks are first a CD with their drivers for
+            // Windows; thrown out, they come back as what they are.
+            let buf = unit.spare();
+            if self.numbers(&mut wires.ep0, slot, buf) == Some((0x0BDA, 0x1A2B)) {
+                unit.eject(&mut Open(self, &mut wires));
+            }
             *ep0 = Some(wires.ep0);
             return None;
         };

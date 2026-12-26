@@ -792,7 +792,8 @@ class Adapter:
                 self.give()
             else:
                 self.put(101, body[:10], id)
-                if self.runs: self.frames(body[10:])
+                # An empty transfer ends one of full packets.
+                if self.runs and body[10:]: self.frames(body[10:])
         elif kind == 21:
             self.asked = [a for a in self.asked if a[0] != id]
             self.put(101, struct.pack("<BBHIH", 0x82, 1, 0, 0, 0), id)

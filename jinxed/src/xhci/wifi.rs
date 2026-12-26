@@ -166,6 +166,10 @@ impl Wifi {
     /// Puts `len` bytes at `buf` into the pipe `lane`: where it is in the ring.
     fn push(&mut self, db: u64, lane: usize, buf: u64, len: usize) -> u64 {
         let at = self.lanes[lane].ring.push(Trb::new(ring::TYPE_NORMAL, buf, len as u32, 1 << 5));
+        if (len as u32).is_multiple_of(self.mps.max(1)) {
+            // Only a packet that is not full tells the adapter where it ends.
+            self.lanes[lane].ring.push(Trb::new(ring::TYPE_NORMAL, buf, 0, 0));
+        }
         self.ring(db, lane);
         at
     }
@@ -291,9 +295,16 @@ impl Xhci {
     /// The maker's and the product's numbers of a device that is of no kind
     /// USB knows, as Wi-Fi adapters are. `desc` is its configuration.
     pub(super) fn maker(&mut self, ep0: &mut Ring, slot: u32, buf: u64, desc: &[u8]) -> Option<(u16, u16)> {
-        let at = buf + 2048;
+        if desc.get(14) != Some(&0xFF) {
+            return None;
+        }
+        self.numbers(ep0, slot, buf + 2048)
+    }
+
+    /// The same of any device; its descriptor goes to `at`.
+    pub(super) fn numbers(&mut self, ep0: &mut Ring, slot: u32, at: u64) -> Option<(u16, u16)> {
         clear(at, 18);
-        if desc.get(14) != Some(&0xFF) || !self.control(ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((at, 18))) {
+        if !self.control(ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((at, 18))) {
             return None;
         }
         let d = unsafe { read_volatile(at as *const [u8; 18]) };
@@ -641,6 +652,8 @@ fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool 
                 clock::delay_us(us.min(1000));
                 chip.done(Some(&[]));
             }
+            // Only on PCI Express.
+            Some(Op::Rings) => chip.done(Some(&[])),
         }
         if clock::us_since(start) > budget {
             return true;

@@ -4903,7 +4903,8 @@ if [ -f build/wifi/rtl8188eufw.bin ] && python3 tests/usb/wifi.py check; then
   count wifi-8188eu -ge "$(grep -c "wifi: on home (" build/wifi-8188eu.serial)" 3 "times it joined"
   serial_lacks wifi-8188eu "battery staple\|correct horse"
   for line in "attack: message 3 again" "after 6000 frames of nonsense: 1" "attack: done" "junk: it still answers" "the rate went up"; do air_has wifi-8188eu "$line"; done
-  for chip in 8188cu:0bda:8176:rtl8192cu 8192cu:0bda:8178:rtl8192cu 8188fu:0bda:f179:rtl8188fu 8192eu:0bda:818b:rtl8192eu; do
+  for chip in 8188cu:0bda:8176:rtl8192cu 8192cu:0bda:8178:rtl8192cu 8188fu:0bda:f179:rtl8188fu 8192eu:0bda:818b:rtl8192eu \
+    8811cu:0bda:c811:rtl8821c 8812bu:0bda:b812:rtl8822b 8812cu:0bda:c812:rtl8822c; do
     IFS=: read -r name vendor product driver <<< "$chip"
     wifi_start "$name"
     # shellcheck disable=SC2046
