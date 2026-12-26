@@ -117,8 +117,12 @@ fn graphs<O: Os>(m: &Monitor<O>, c: &mut Canvas) {
     let two = |i: usize| format!("↓ {}  ↑ {}", a_second(now.moved[i]), a_second(now.moved[i + 1]));
     type Get = fn(&Look) -> u64;
     let memory = format!("{} / {}", size(now.memory), size(m.last.memory));
+    let mut processor = percent(now.cpu);
+    if m.last.heat > 0 {
+        processor += &text!(" · {} °C", m.last.heat / 10);
+    }
     let graphs: [(&str, String, u64, Get, Option<Get>); 4] = [
-        (t!("processor"), percent(now.cpu), 1000, |l| l.cpu as u64, None),
+        (t!("processor"), processor, 1000, |l| l.cpu as u64, None),
         (t!("memory"), memory, m.last.memory.max(1), |l| l.memory, None),
         (t!("network"), two(0), most(0), |l| l.moved[0], Some(|l| l.moved[1])),
         (t!("disk"), two(2), most(2), |l| l.moved[2], Some(|l| l.moved[3])),

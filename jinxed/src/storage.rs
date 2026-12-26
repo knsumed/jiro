@@ -8,10 +8,12 @@ pub mod megasas;
 pub mod mpt;
 pub mod nvme;
 pub mod pvscsi;
+pub mod rtsx;
 pub mod scsi;
 pub mod sd;
 pub mod ufs;
 pub mod virtio;
+pub mod vmd;
 pub mod wide;
 
 #[cfg(test)]

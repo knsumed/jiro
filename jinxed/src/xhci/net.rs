@@ -2,7 +2,8 @@
 //! at a time. What they say is in `jinxed::usb::net`; `netdev` moves frames.
 
 use jinxed::net::Mac;
-use jinxed::usb::net::{self, rndis, Kind, Layout, BUF};
+use jinxed::usb::asix::{self, Asix, Wire};
+use jinxed::usb::net::{self, rndis, Carry, Kind, Layout, BUF};
 
 use super::*;
 use crate::usbbus::next_gen;
@@ -36,6 +37,10 @@ pub struct Net {
     tx: [u64; TX],
     /// The next transfer to come.
     head: usize,
+    carry: Carry,
+    /// An adapter whose cable jinxed itself looks at: with its endpoint 0
+    /// and a page for it.
+    asix: Option<(Asix, Ring, u64)>,
     count: u16,
     /// Since when it has taken no frame, with no room for more.
     full: Option<u64>,
@@ -49,15 +54,25 @@ impl Net {
         self.pages[i / 2] + (i % 2 * BUF) as u64
     }
 
+    /// How many transfers wait for frames, and how long each is: an AX88179
+    /// sends up to a page at once.
+    fn shape(&self) -> (usize, usize) {
+        if self.kind == Kind::Ax179 { (RX / 2, 2 * BUF) } else { (RX, BUF) }
+    }
+
+    fn rx_buf(&self, i: usize) -> u64 {
+        self.buf(i * self.shape().1 / BUF)
+    }
+
     fn listen(&mut self, db: u64, i: usize) {
-        let at = self.ring_in.push(Trb::new(ring::TYPE_NORMAL, self.buf(i), BUF as u32, 1 << 5 | 1 << 2));
+        let at = self.ring_in.push(Trb::new(ring::TYPE_NORMAL, self.rx_buf(i), self.shape().1 as u32, 1 << 5 | 1 << 2));
         self.rx[i] = (at, None);
         wr(db + 4 * self.slot as u64, self.dci_in);
     }
 
     /// Queues the first transfers.
     pub fn start(&mut self, db: u64) {
-        for i in 0..RX {
+        for i in 0..self.shape().0 {
             self.listen(db, i);
         }
     }
@@ -68,9 +83,10 @@ impl Net {
             return;
         }
         let ok = t.code() == 1 || t.code() == 13;
+        let size = self.shape().1 as u32;
         if t.endpoint() == self.dci_in {
             let Some(r) = self.rx.iter_mut().find(|r| r.0 == t.param && r.1.is_none()) else { return };
-            r.1 = Some((BUF as u32).saturating_sub(t.status & 0xFF_FFFF));
+            r.1 = Some(size.saturating_sub(t.status & 0xFF_FFFF));
         } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
@@ -82,7 +98,47 @@ impl Net {
     }
 }
 
+/// Endpoint 0 of an ASIX adapter; what is asked and answered is at `buf`.
+struct Zero<'a> {
+    x: &'a mut Xhci,
+    ep0: &'a mut Ring,
+    slot: u32,
+    buf: u64,
+}
+
+impl Wire for Zero<'_> {
+    fn read(&mut self, request: u8, value: u16, index: u16, out: &mut [u8]) -> Option<()> {
+        let n = out.len() as u16;
+        clear(self.buf, n as usize);
+        if !self.x.ask(self.ep0, self.slot, setup(0xC0, request, value, index, n), Some((self.buf, n))) {
+            return None;
+        }
+        // SAFETY: the page of these requests, which no transfer writes now.
+        unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, out.as_mut_ptr(), out.len()) };
+        Some(())
+    }
+
+    fn write(&mut self, request: u8, value: u16, index: u16, data: &[u8]) -> Option<()> {
+        // SAFETY: as above.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.buf as *mut u8, data.len()) };
+        let n = data.len() as u16;
+        self.x.ask(self.ep0, self.slot, setup(0x40, request, value, index, n), (n > 0).then_some((self.buf, n))).then_some(())
+    }
+
+    fn sleep(&mut self, ms: u32) {
+        delay(ms);
+    }
+}
+
 impl Xhci {
+    /// One of ASIX's adapters that speaks only ASIX's way: its chip.
+    pub(super) fn asix(&mut self, id: Option<(u16, u16)>, buf: u64) -> Option<asix::Chip> {
+        let (vendor, product) = id?;
+        // `maker` left the device's descriptor there.
+        let release = unsafe { read_volatile((buf + 2048 + 12) as *const u16) };
+        asix::chip(vendor, product, release)
+    }
+
     /// As `control`; one the device refuses leaves endpoint 0 halted, one
     /// it does not answer leaves it waiting: this starts it again. Nothing
     /// is asked once the device took too long.
@@ -127,9 +183,9 @@ impl Xhci {
     }
 
     /// Network device `f` in `slot`: configured, told to start, and
-    /// listened to.
+    /// listened to. `chip`: it is one of ASIX's.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, chip: Option<asix::Chip>, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
         if !self.net_free() {
             return None;
         }
@@ -142,45 +198,54 @@ impl Xhci {
         }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
-        let ep0 = &mut ep0;
-        if !self.control(ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
+        if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
             return None;
         }
         self.bulk_pipes(at, slot, input, 0, &[Pipe::plain(dci_in, f.bulk_in.1, &ring_in), Pipe::plain(dci_out, f.bulk_out.1, &ring_out)])?;
         let control = f.control as u16;
+        let mut started = None;
         let mut layout = Layout::PLAIN;
         if f.kind == Kind::Ncm {
             // How it wants its blocks, and how long its own may be.
             clear(buf, 28);
-            if !self.ask(ep0, slot, setup(0xA1, 0x80, 0, control, 28), Some((buf, 28))) {
+            if !self.ask(&mut ep0, slot, setup(0xA1, 0x80, 0, control, 28), Some((buf, 28))) {
                 return None;
             }
             layout = Layout::new(unsafe { core::slice::from_raw_parts(buf as *const u8, 28) })?;
             unsafe { write_volatile(buf as *mut u32, BUF as u32) };
-            if !self.ask(ep0, slot, setup(0x21, 0x86, 0, control, 4), Some((buf, 4))) {
+            if !self.ask(&mut ep0, slot, setup(0x21, 0x86, 0, control, 4), Some((buf, 4))) {
                 return None;
             }
         }
-        let mac = if f.kind == Kind::Rndis {
-            self.rndis(ep0, slot, control, rndis::INIT, buf)?;
-            let mac = self.rndis(ep0, slot, control, rndis::QUERY, buf)?;
-            self.rndis(ep0, slot, control, rndis::SET, buf)?;
+        let mac = if let Some(chip) = chip {
+            let at = self.state.page_for(frames, slot)?;
+            let Some(a) = Asix::start(&mut Zero { x: self, ep0: &mut ep0, slot, buf: at }, chip) else {
+                crate::serial::write_str("usb: an ASIX network adapter did not start\n");
+                return None;
+            };
+            let mac = a.mac;
+            started = Some((a, at));
+            mac
+        } else if f.kind == Kind::Rndis {
+            self.rndis(&mut ep0, slot, control, rndis::INIT, buf)?;
+            let mac = self.rndis(&mut ep0, slot, control, rndis::QUERY, buf)?;
+            self.rndis(&mut ep0, slot, control, rndis::SET, buf)?;
             rndis::mac(&mac)?
         } else {
             clear(buf, 64);
             // In English, the one language all have.
-            if f.mac == 0 || !self.ask(ep0, slot, setup(0x80, 6, 0x0300 | f.mac as u16, 0x0409, 64), Some((buf, 64))) {
+            if f.mac == 0 || !self.ask(&mut ep0, slot, setup(0x80, 6, 0x0300 | f.mac as u16, 0x0409, 64), Some((buf, 64))) {
                 return None;
             }
             net::mac(unsafe { core::slice::from_raw_parts(buf as *const u8, 64) })?
         };
-        if f.setting != 0 && !self.ask(ep0, slot, setup(1, 11, f.setting as u16, f.data as u16, 0), None) {
+        if f.setting != 0 && !self.ask(&mut ep0, slot, setup(1, 11, f.setting as u16, f.data as u16, 0), None) {
             return None;
         }
-        if f.kind != Kind::Rndis {
+        if matches!(f.kind, Kind::Ecm | Kind::Ncm) {
             // Frames for this card, for all, and for groups. Some know no
             // filter, and give all there is.
-            self.ask(ep0, slot, setup(0x21, 0x43, 0xE, control, 0), None);
+            self.ask(&mut ep0, slot, setup(0x21, 0x43, 0xE, control, 0), None);
         }
         let mut n = Net {
             gen: next_gen(),
@@ -197,6 +262,8 @@ impl Xhci {
             rx: [(0, None); RX],
             tx: [0; TX],
             head: 0,
+            carry: Carry::new(),
+            asix: started.map(|(a, at)| (a, ep0, at)),
             count: 0,
             full: None,
             dead: false,
@@ -250,6 +317,21 @@ pub fn card() -> Option<(u32, Mac, &'static str)> {
     x.net.as_ref().map(|n| (gen, n.mac, n.kind.name()))
 }
 
+/// Whether its cable is in, as far as it says.
+pub fn link() -> bool {
+    let Some((x, _)) = both() else { return false };
+    let Some((mut a, mut ep0, buf)) = x.net.as_mut().and_then(|n| n.asix.take()) else { return true };
+    let slot = x.net.as_ref().map_or(0, |n| n.slot);
+    x.net_from = x.total;
+    let up = a.link(&mut Zero { x, ep0: &mut ep0, slot, buf });
+    // It may have been unplugged meanwhile, but its slot is still its own.
+    if let Some(n) = x.net.as_mut().filter(|n| n.slot == slot) {
+        n.asix = Some((a, ep0, buf));
+        n.dead |= up.is_none();
+    }
+    up == Some(true)
+}
+
 /// Calls `f` with each frame that came.
 pub fn receive(mut f: impl FnMut(&[u8])) {
     let Some((x, _)) = both() else { return };
@@ -263,13 +345,15 @@ pub fn receive(mut f: impl FnMut(&[u8])) {
         sched::wake_key();
     }
     let Some(n) = x.net.as_mut() else { return };
-    for _ in 0..RX {
+    let (many, _) = n.shape();
+    for _ in 0..many {
         let i = n.head;
         let Some(len) = n.rx[i].1.filter(|_| !n.dead) else { return };
+        let at = n.rx_buf(i);
         // SAFETY: a buffer of the device's own pages; its transfer ended.
-        net::unwrap(n.kind, unsafe { core::slice::from_raw_parts(n.buf(i) as *const u8, len as usize) }, &mut f);
+        net::unwrap(n.kind, &mut n.carry, unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) }, &mut f);
         n.listen(x.db, i);
-        n.head = (i + 1) % RX;
+        n.head = (i + 1) % many;
     }
 }
 

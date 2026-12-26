@@ -241,7 +241,7 @@ fn missed(d: &pci::Device) -> bool {
 fn what(class: (u8, u8, u8)) -> &'static str {
     match class {
         (0x01, 0x01, _) => "IDE",
-        (0x01, 0x04, _) => "RAID (or Intel RST: choose AHCI in the firmware's settings)",
+        (0x01, 0x04, _) => "RAID or Intel RST: its SATA disks are not seen",
         (0x01, 0x06, _) => "SATA",
         (0x01, 0x08, _) => "NVMe",
         (0x01, ..) => "disks",
@@ -267,7 +267,8 @@ fn what(class: (u8, u8, u8)) -> &'static str {
 
 fn pci_line(o: &mut Text, d: &pci::Device) -> fmt::Result {
     let ((bus, slot, func), (vendor, device), class) = (d.place(), d.vendor_device(), d.class());
-    write!(o, "{bus:02x}:{slot:02x}.{func} {vendor:04x}:{device:04x}  {:02x}{:02x}{:02x}  {}{};", class.0, class.1, class.2, what(class), if d.driven() { ", on" } else { "" })?;
+    let what = if d.is_vmd() { "Intel VMD, a bus of its own for disks" } else { what(class) };
+    write!(o, "{bus:02x}:{slot:02x}.{func} {vendor:04x}:{device:04x}  {:02x}{:02x}{:02x}  {what}{};", class.0, class.1, class.2, if d.driven() { ", on" } else { "" })?;
     // A bridge has two addresses, then other things.
     let n = if d.kind() == 0 { 6 } else { 2 };
     let mut i = 0;

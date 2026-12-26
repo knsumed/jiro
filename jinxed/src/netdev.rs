@@ -122,9 +122,9 @@ impl Card {
         }
     }
 
-    /// What it says of its link; one on USB is taken to have one.
+    /// What it says of its link; most on USB are taken to have one.
     fn link(&mut self) -> Link {
-        driver!(self, c => c.link().into(), Link::Up, wifi::online().into())
+        driver!(self, c => c.link().into(), usb::link().into(), wifi::online().into())
     }
 
     fn receive(&mut self, f: impl FnMut(&[u8])) {

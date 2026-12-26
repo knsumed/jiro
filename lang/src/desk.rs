@@ -191,6 +191,8 @@ pub const ROWS: &[Row] = &[
     ["48 kHz · 16-bit stereo", "48 kHz · stéréo 16 bits", "48 kHz · estéreo de 16 bits", "48 kHz · 16-Bit-Stereo"],
     ["on", "oui", "sí", "ein"],
     ["off", "non", "no", "aus"],
+    // The microphone key of a laptop.
+    ["the microphone", "le micro", "el micrófono", "das Mikrofon"],
     // Bluetooth and Wi-Fi.
     ["paired devices will appear here", "les appareils associés apparaîtront ici", "los dispositivos vinculados aparecerán aquí", "gekoppelte Geräte erscheinen hier"],
     ["search", "chercher", "buscar", "suchen"],

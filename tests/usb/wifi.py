@@ -828,14 +828,17 @@ class Adapter:
             ap.sta = None
         self.log(f"told: {what} {n}")
 
-if sys.argv[1] == "check": check(); sys.exit()
-folder = sys.argv[1]
-os.makedirs(folder, exist_ok=True)
-open(f"{folder}/say", "w").close()
-if sys.argv[2] in rtwifi.CHIPS: adapter = rtwifi.make(Adapter, GUEST, sys.argv[2], folder)
-else: adapter = Adapter(folder, sys.argv[2])
-with open(f"{folder}/say") as f:
-    while True:
-        line = f.readline()
-        if line.startswith("wifi="): adapter.say(line[5:].strip())
-        elif not line: time.sleep(0.02)
+def main():
+    if sys.argv[1] == "check": check(); sys.exit()
+    folder = sys.argv[1]
+    os.makedirs(folder, exist_ok=True)
+    open(f"{folder}/say", "w").close()
+    if sys.argv[2] in rtwifi.CHIPS: adapter = rtwifi.make(Adapter, GUEST, sys.argv[2], folder)
+    else: adapter = Adapter(folder, sys.argv[2])
+    with open(f"{folder}/say") as f:
+        while True:
+            line = f.readline()
+            if line.startswith("wifi="): adapter.say(line[5:].strip())
+            elif not line: time.sleep(0.02)
+
+if __name__ == "__main__": main()

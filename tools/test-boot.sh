@@ -2418,6 +2418,26 @@ serial_has usb-net-only "network: now USB (RNDIS)"
 serial_has usb-net-only "address: 10.0.2.15"
 serial_has usb-net-only "4 of 4 answered"
 
+# usb-adapters: Ethernet adapters with a chip of ASIX's (its own language) or
+# Realtek's (its second configuration, CDC ECM), made of software
+# (tests/usb/devices.py): an address, a ping, a page; and ASIX's know when
+# their cable is out.
+for one in ax179 ax772 r8153; do
+  usb_devices "$one"
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_EXTRA="-nic none -device qemu-xhci,id=x $(usb_redir "$one" bus=x.0,port=1)" \
+    boot build/arcane.img "usb-$one" until:gateway $(keys "net" "run ping 10.9.0.1" "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt \
+    "usb:$one=out" pause2 "usb:$one=in" pause4 $(keys "run get http://10.9.0.1/ small.txt") pause3 "usb:$one=gone" pause2
+  kill "$usb_pid"
+  case $one in ax179) name=AX88179 ;; ax772) name=AX88772 ;; *) name=ECM ;; esac
+  for line in "network: now USB ($name)" "network: 10.9.0.77, gateway 10.9.0.1" "4 of 4 answered" "320000 bytes saved in big.txt" "19 bytes saved in small.txt" "network: now none"; do
+    serial_has "usb-$one" "$line"
+  done
+  if [ "$name" != ECM ]; then serial_has "usb-$one" "network: USB ($name), no cable"; serial_has "usb-$one" "network: USB ($name), cable in"; fi
+  if grep -q "WRONG" "build/usbdev/$one.log"; then echo "FAIL [usb-$one] $(grep -m1 WRONG "build/usbdev/$one.log")"; ok=0; else echo "PASS [usb-$one] nothing wrong was asked"; fi
+  if grep -q "jinxed panic" "build/usb-$one.serial"; then echo "FAIL [usb-$one] unexpected panic"; ok=0; fi
+done
+
 # net-clock: a PC whose clock says 2020 takes the time from a server on the
 # host (clock.txt), once believed and once not (2019, before jinxed was made).
 rm -rf build/clock-root && cp -r build/root build/clock-root
@@ -3634,6 +3654,23 @@ then echo "PASS [nvme-many] the file is on the namespace it should be"
 else echo "FAIL [nvme-many] the disks are not as they should be"; ok=0; fi
 if grep -q "jinxed panic" build/nvme-many.serial; then echo "FAIL [nvme-many] unexpected panic"; ok=0; fi
 rm -rf build/nvme-empty.img build/nvme-files.img build/nvme-ext2.img build/nvme-ext2
+
+# intel-raid: two disks of an Intel RAID, one of 4096-byte blocks, on plain
+# controllers (as after RST or VMD was turned off): neither is shown.
+python3 -c 'for n, size, at in (("nvme", 16 << 20, 2 * 4096), ("sata", 16 << 20, 2 * 512)):
+    d = bytearray(size); d[-at:-at + 30] = b"Intel Raid ISM Cfg Sig. 1.3.00"; open(f"build/raid-{n}.img", "wb").write(d)'
+sha256sum build/raid-nvme.img build/raid-sata.img > build/raid.sums
+# shellcheck disable=SC2046
+BOOT_EXTRA="-drive if=none,id=rn,format=raw,file=build/raid-nvme.img -drive if=none,id=rs,format=raw,file=build/raid-sata.img \
+  -device nvme,serial=arcane0,drive=rn,logical_block_size=4096,physical_block_size=4096 -device ahci,id=ahci -device ide-hd,drive=rs,bus=ahci.0" \
+  boot build/arcane.img intel-raid $(keys "smart" "write /arcane/home/k.txt kept") pause1
+serial_has intel-raid "disks: nvme0 is part of an Intel RAID"
+serial_has intel-raid "disks: sata0 is part of an Intel RAID"
+serial_has intel-raid "files, on ata0"
+if ! grep -Eq "(nvme0|sata0): (NVMe|AHCI)" build/intel-raid.serial && sha256sum -c --quiet build/raid.sums
+then echo "PASS [intel-raid] neither is shown, nor written to"
+else echo "FAIL [intel-raid] a disk of the RAID is used"; ok=0; fi
+rm -f build/raid-nvme.img build/raid-sata.img build/raid.sums
 
 # stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
 # count in them. (QEMU's usb-storage always says 512: usb-bot does not.)

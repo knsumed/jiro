@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::storage::health::Health;
-use jinxed::storage::{wide, SECTOR};
+use jinxed::storage::{vmd, wide, SECTOR};
 
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
@@ -278,6 +278,21 @@ fn is_arcane_stick(b: &Blk) -> bool {
     b.read(jinxed::storage::ISO_PVD_SECTOR, &mut s).is_ok() && jinxed::storage::arcane_iso(&s)
 }
 
+/// Whether an Intel RAID may have `b`, a disk inside the PC: it is then left
+/// out, however the firmware's settings show it now (RST, VMD, or AHCI once
+/// that was changed).
+fn on_raid(b: &Blk) -> bool {
+    use core::fmt::Write;
+    let member = vmd::raid_member(b.sectors(), b.shift(), |lba, s| b.read(lba, s).is_ok());
+    let why = match member {
+        Some(false) => return false,
+        Some(true) => "is part of an Intel RAID or Optane volume",
+        None => "does not say if it is part of an Intel RAID (its end cannot be read)",
+    };
+    let _ = writeln!(crate::serial::Serial, "disks: {} {why}: left alone, neither shown nor written to", b.name());
+    true
+}
+
 /// The disks found at boot.
 pub fn disks() -> impl Iterator<Item = &'static Blk> {
     // SAFETY: filled once by `detect`, at boot, then only read.
@@ -300,7 +315,7 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
     if !f.looked {
         *f = Found { looked: true, disks: [None; MAX], n: 0, targets: [None; MAX], n_targets: 0 };
         let mut add = |b: Blk| {
-            if f.n < MAX {
+            if f.n < MAX && !(matches!(b, Blk::Nvme(_) | Blk::Sata(_) | Blk::Ata(_)) && on_raid(&b)) {
                 f.disks[f.n] = Some(b);
                 f.n += 1;
             }

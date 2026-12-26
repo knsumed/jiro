@@ -9,6 +9,7 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::PAGE;
@@ -194,6 +195,22 @@ pub fn card_name(records: bool) -> &'static str {
     if records && usb::hears() { "USB audio" } else { name().unwrap_or("arcane") }
 }
 
+/// The microphone's own key: programs hear nothing until the next press.
+static DEAF: AtomicBool = AtomicBool::new(false);
+
+/// True if the microphone is off now.
+pub fn microphone_key() -> bool {
+    !DEAF.fetch_xor(true, Relaxed)
+}
+
+fn hear(heard: &[i16]) {
+    if DEAF.load(Relaxed) {
+        snd::hear(&[0; 2 * OUT_RATE / 100][..heard.len().min(2 * OUT_RATE / 100)]);
+    } else {
+        snd::hear(heard);
+    }
+}
+
 /// Every timer tick: keep the card playing the mix, and give programs what
 /// the microphone hears.
 pub fn tick() {
@@ -224,10 +241,10 @@ pub fn tick() {
     o.now((card().is_some() as u8) << Output::Own as u8 | (on_usb as u8) << Output::Usb as u8 | (phones.is_some() as u8) << Output::Bluetooth as u8);
     let listen = snd::listening();
     // A headset's microphone comes before the PC's.
-    let own = !usb::record(listen, snd::hear) && listen;
+    let own = !usb::record(listen, hear) && listen;
     match card() {
-        Some(Card::Hda(c)) => c.record(own, snd::hear),
-        Some(Card::Ac97(c)) => c.record(own, snd::hear),
+        Some(Card::Hda(c)) => c.record(own, hear),
+        Some(Card::Ac97(c)) => c.record(own, hear),
         None => {}
     }
     // The microphone was taken out: programs hear nothing, but they go on.

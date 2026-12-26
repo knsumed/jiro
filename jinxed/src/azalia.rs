@@ -8,12 +8,14 @@
 //! is made silent, so a late jinxed is heard as silence, not as an echo. The
 //! microphone fills a ring of its own, only while a program listens.
 
+use core::fmt::Write;
 use core::ptr::{read_volatile, write_volatile};
 
 use jinxed::hda::{self, Codec, Ins, Outs, FORMAT, STREAM, STREAM_IN};
 use jinxed::memory::frames::FrameAllocator;
 
 use crate::arch::clock::{delay_us, until_us};
+use crate::serial::Serial;
 use crate::{mmio, pci};
 
 const BUFFERS: u32 = 32;
@@ -62,6 +64,8 @@ struct Link {
     /// Entries in the ring of commands, and of answers.
     corb: u32,
     rirb: u32,
+    /// The PC: its number in the controller's PCI registers.
+    board: u32,
 }
 
 impl Link {
@@ -97,6 +101,7 @@ impl Link {
         if !until(10_000, || self.r32(CONTROL) & 1 != 0) {
             return None;
         }
+        self.without_dsp();
         // The codecs have 521 µs to say they are there.
         delay_us(2000);
         self.w32(INTERRUPTS, 0);
@@ -136,6 +141,23 @@ impl Link {
 }
 
 impl Link {
+    /// The streams go to the codecs, not through a signal processor that the
+    /// firmware may have turned on (bit 30: "global processing").
+    fn without_dsp(&self) {
+        let mut at = self.r32(0x14) as u64 & 0xFFFF;
+        // The page that is mapped has all there are.
+        for _ in 0..8 {
+            if !(0x80..0xFF8).contains(&at) || at % 4 != 0 {
+                return;
+            }
+            let v = self.r32(at);
+            if v >> 16 & 0xFFF == 3 {
+                self.w32(at + 4, self.r32(at + 4) & !(3 << 30));
+            }
+            at = v as u64 & 0xFFFF;
+        }
+    }
+
     /// Stream `stream` out of reset, with the 32 buffers after the page
     /// `base`, for the converters of `tag`. Not started.
     fn stream(&self, stream: u64, base: u64, tag: u8) -> Option<()> {
@@ -171,6 +193,10 @@ impl Link {
 }
 
 impl Codec for Link {
+    fn board(&self) -> u32 {
+        self.board
+    }
+
     fn ask(&mut self, node: u8, verb: u32) -> Option<u32> {
         let had = self.r16(RIRB + 8) as u32 % self.rirb;
         let at = (self.r16(CORB + 8) as u32 + 1) % self.corb;
@@ -220,30 +246,54 @@ impl Azalia {
     pub fn init(frames: &mut FrameAllocator) -> Option<Azalia> {
         // A page of tables, then the buffers.
         let mut base = None;
-        for dev in pci::devices().filter(|d| matches!(d.class(), (4, 3, _))) {
+        // Intel's with a signal processor beside it (laptops since about 2018)
+        // say they are something else. Without a program in the processor they
+        // are as the others, but for the microphones wired to it; OpenBSD
+        // uses them so. (Intel's AC'97 has no memory in its first BAR.)
+        let dsp = |d: &pci::Device| d.vendor_device().0 == 0x8086 && matches!(d.class(), (4, 1 | 0x80, _));
+        for dev in pci::devices().filter(|d| d.class().0 == 4 && d.class().1 == 3 || dsp(d)) {
             let Some(phys) = dev.memory_bar(0) else { continue };
             let at = match base {
                 Some(at) => at,
                 None => *base.insert(frames.alloc_contiguous(16)?),
             };
+            // Its traffic is of the first class, the one that always works.
+            // Others than Intel's have something else there.
+            if dev.vendor_device().0 == 0x8086 {
+                dev.write(0x44, dev.read(0x44) & !7);
+            }
             let Some(regs) = mmio::map(frames, phys, 0x1000) else { continue };
             // SAFETY: the frames just taken; no card uses them yet.
             unsafe { core::ptr::write_bytes(at as *mut u8, 0, 16 * 4096) };
             dev.enable_memory_and_dma();
-            let mut link = Link { regs, base: at, codec: 0, corb: 256, rirb: 256 };
+            let mut link = Link { regs, base: at, codec: 0, corb: 256, rirb: 256, board: dev.read(0x2C) };
             if let Some(codecs) = link.start() {
                 for codec in (0..15).filter(|c| codecs & 1 << c != 0) {
                     link.codec = codec;
-                    if let Some(outs) = hda::set_up(&mut link) {
+                    let outs = hda::set_up(&mut link);
+                    // For the report: which codec is in which PC.
+                    let id = link.ask(0, 0xF0000).unwrap_or(0);
+                    let (vendor, product) = dev.vendor_device();
+                    let b = link.board;
+                    let _ = write!(Serial, "hda: {vendor:04x}:{product:04x}{}, codec {codec} is {id:08x}, PC {:04x}:{:04x}: ", if dsp(&dev) { " used without its DSP" } else { "" }, b as u16, b >> 16);
+                    if let Some(outs) = outs {
+                        for o in outs.iter() {
+                            let _ = write!(Serial, "{:?} {:02x}{}, ", o.kind, o.pin, if o.senses { " (says if plugged)" } else { "" });
+                        }
                         let mut card = Azalia::play(link, outs)?;
                         card.mic = card.find_mic(frames);
+                        let _ = writeln!(Serial, "{}", if card.hears() { "hears" } else { "no microphone" });
                         return Some(card);
                     }
+                    let _ = writeln!(Serial, "nothing to listen to");
                 }
             }
             // It must not read our memory any more.
             link.w32(CONTROL, 0);
-            until(10_000, || link.r32(CONTROL) & 1 == 0);
+            if !until(10_000, || link.r32(CONTROL) & 1 == 0) {
+                dev.write(4, dev.read(4) & 0xFFFF & !0b100);
+                base = None;
+            }
         }
         None
     }
