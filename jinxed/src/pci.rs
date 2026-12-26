@@ -117,6 +117,14 @@ impl Device {
         self.write(4, command);
     }
 
+    /// Its line to the PC stays awake (no ASPM).
+    pub fn line_awake(&self) {
+        if let Some(at) = self.capability(0x10).map(|at| at + 0x10) {
+            // The upper half is flags that a one clears.
+            self.write(at, self.read(at) & 0xFFFF & !0b11);
+        }
+    }
+
     /// No interrupts by messages (MSI, MSI-X): they would come at vectors the
     /// firmware chose.
     fn quiet_messages(&self) {

@@ -82,27 +82,33 @@ pub struct End {
     pub every: Option<u8>,
 }
 
+/// The addresses of the bulk and interrupt endpoints in configuration `desc`,
+/// and what they are.
+pub(super) fn endpoints(desc: &[u8]) -> impl Iterator<Item = (u8, End)> + '_ {
+    let mut d = desc;
+    core::iter::from_fn(move || loop {
+        let &[len, kind] = d.first_chunk()?;
+        let one = d.get(..len as usize).filter(|o| o.len() >= 2)?;
+        d = &d[len as usize..];
+        if kind != 5 || one.len() < 7 {
+            continue;
+        }
+        let (address, mps) = (one[2], u16::from_le_bytes([one[4], one[5]]) as u32 & 0x7FF);
+        let every = match one[3] & 3 {
+            2 => None,
+            3 => Some(one[6]),
+            _ => continue,
+        };
+        if (8..=1024).contains(&mps) && address & 15 != 0 {
+            return Some((address, End { dci: (address as u32 & 15) * 2 + (address as u32 >> 7), mps, every }));
+        }
+    })
+}
+
 /// Its pipes in configuration `desc`: answers in, commands out, frames in,
 /// frames out. None if one is not there.
 pub fn ends(desc: &[u8]) -> Option<[End; 4]> {
-    let find = |address: u8| {
-        let mut d = desc;
-        while let Some(&[len, kind]) = d.first_chunk() {
-            let one = d.get(..len as usize).filter(|o| o.len() >= 2)?;
-            if kind == 5 && one.len() >= 7 && one[2] == address {
-                let mps = u16::from_le_bytes([one[4], one[5]]) as u32 & 0x7FF;
-                let dci = (address as u32 & 15) * 2 + (address as u32 >> 7);
-                let every = match one[3] & 3 {
-                    2 => None,
-                    3 => Some(one[6]),
-                    _ => return None,
-                };
-                return (8..=1024).contains(&mps).then_some(End { dci, mps, every });
-            }
-            d = &d[len as usize..];
-        }
-        None
-    };
+    let find = |address: u8| endpoints(desc).find(|e| e.0 == address).map(|e| e.1);
     Some([find(0x83)?, find(4)?, find(0x82)?, find(1)?])
 }
 

@@ -121,6 +121,16 @@ impl Unit {
         Some(self.starting.is_none())
     }
 
+    /// A page of its own, while nothing is asked.
+    pub fn spare(&self) -> u64 {
+        self.data[0]
+    }
+
+    /// Has it throw its medium out.
+    pub fn eject(&mut self, b: &mut dyn Bulk) {
+        let _ = self.scsi(b, &[0x1B, 0, 0, 0, 2, 0], None);
+    }
+
     /// Whether it was starting, and may be asked again.
     pub fn is_due(&self, now: u64) -> bool {
         self.starting.is_some_and(|(_, at)| now >= at)

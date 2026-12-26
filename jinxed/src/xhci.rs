@@ -530,6 +530,12 @@ impl Xhci {
         }
         let mut wires = Wires { slot, root: at.root, ep0: ep0.take()?, dci_in, dci_out, ring_in, ring_out, mps_in, mps_out, uas: wire };
         let Some(ready) = unit.identify(&mut Open(self, &mut wires)) else {
+            // Realtek's Wi-Fi sticks are first a CD with their drivers for
+            // Windows; thrown out, they come back as what they are.
+            let buf = unit.spare();
+            if self.numbers(&mut wires.ep0, slot, buf) == Some((0x0BDA, 0x1A2B)) {
+                unit.eject(&mut Open(self, &mut wires));
+            }
             *ep0 = Some(wires.ep0);
             return None;
         };
@@ -665,8 +671,9 @@ impl Xhci {
                 self.stranger = Some((slot, id, maker));
                 return Some(());
             }
-            if jinxed::wifi::ath9k::is_it(id.0, id.1) && self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some()) {
-                return self.wifi(frames, at, slot, id, input, ep0, buf, desc);
+            let one = self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some());
+            if let Some(kind) = wifi::driven(id.0, id.1).filter(|_| one) {
+                return self.wifi(frames, at, slot, id, kind, input, ep0, buf, desc);
             }
         }
         let mut lan = usb::net::find(desc);

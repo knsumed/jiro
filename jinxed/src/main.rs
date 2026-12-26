@@ -3,6 +3,7 @@
 #![no_std]
 #![no_main]
 
+mod air;
 mod arch;
 mod console;
 mod cputime;
@@ -51,6 +52,7 @@ mod i2cbus;
 mod kept;
 mod media;
 mod r8169;
+mod rtw;
 mod rng;
 mod e1000;
 mod virtio_net;

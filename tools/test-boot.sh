@@ -4942,6 +4942,23 @@ if [ "$n" = 3 ]; then echo "PASS [suspend-own] slept three times"; else echo "FA
 if grep -q "jinxed panic" build/suspend*.serial; then echo "FAIL [suspend] unexpected panic"; ok=0; fi
 rm -f build/suspend*.img
 
+# wifi_start PROGRAM-OR-CHIP: the software adapter (tests/usb/wifi.py)
+wifi_start() {
+  mkdir -p build/usbdev && rm -f build/usbdev/wifi.sock
+  python3 tests/usb/wifi.py build/usbdev "${1:-build/wifi/htc_9271.fw}" &
+  usb_pid=$!
+  for _ in $(seq 50); do [ -e build/usbdev/wifi.sock ] && break; sleep 0.1; done
+  sleep 0.2
+}
+# air_has NAME TEXT: the software access points' log of boot NAME
+air_has() { if grep -qF -- "$2" "build/$1.air"; then echo "PASS [$1] $2"; else echo "FAIL [$1] no '$2' in build/$1.air"; ok=0; fi; }
+air_end() {
+  kill "$usb_pid"; mv build/usbdev/wifi.log "build/$1.air"
+  if grep WRONG "build/$1.air"; then echo "FAIL [$1] the adapter or an access point heard something wrong"; ok=0
+  else echo "PASS [$1] nothing wrong was heard"; fi
+  if grep -q "jinxed panic" "build/$1.serial"; then echo "FAIL [$1] unexpected panic"; ok=0; fi
+}
+
 # wifi: a USB Wi-Fi adapter and access points made of software
 # (tests/usb/wifi.py, which has crypto of its own): a wrong password, WPA3,
 # a hostile neighbour's frames, another access point of the same name, WPA2,
@@ -4949,21 +4966,6 @@ rm -f build/suspend*.img
 # the network is joined by itself, after the cable. Then the settings, and an
 # adapter without its program.
 if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
-  wifi_start() {
-    mkdir -p build/usbdev && rm -f build/usbdev/wifi.sock
-    python3 tests/usb/wifi.py build/usbdev build/wifi/htc_9271.fw &
-    usb_pid=$!
-    for _ in $(seq 50); do [ -e build/usbdev/wifi.sock ] && break; sleep 0.1; done
-    sleep 0.2
-  }
-  # air_has NAME TEXT: the software access points' log of boot NAME
-  air_has() { if grep -qF -- "$2" "build/$1.air"; then echo "PASS [$1] $2"; else echo "FAIL [$1] no '$2' in build/$1.air"; ok=0; fi; }
-  air_end() {
-    kill "$usb_pid"; mv build/usbdev/wifi.log "build/$1.air"
-    if grep WRONG "build/$1.air"; then echo "FAIL [$1] the adapter or an access point heard something wrong"; ok=0
-    else echo "PASS [$1] nothing wrong was heard"; fi
-    if grep -q "jinxed panic" "build/$1.serial"; then echo "FAIL [$1] unexpected panic"; ok=0; fi
-  }
   wifi_card="-device qemu-xhci,id=x $(usb_redir wifi bus=x.0,port=1)"
   wifi_start
   cp build/arcane-disk.img build/wifi-disk.img
@@ -5027,14 +5029,58 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
   wifi_start
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_DISK=build/wifi-glass.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh $(mouse 785,755 click pause2 260,313 click pause2 shot:wifi-none-1) \
-    usb:wifi=gone pause2 usb:wifi=ids:0bda8176 usb:wifi=back pause4 shot:wifi-none-2
+    usb:wifi=gone pause2 usb:wifi=ids:0bdab711 usb:wifi=back pause4 shot:wifi-none-2
   air_end wifi-none
   serial_has wifi-none "wifi: 0cf3:9271 needs /arcane/system/firmware/htc_9271.fw, which is not on the disk (tools/make-wifi.sh gets it)"
-  serial_has wifi-none "0bda:8176"
+  serial_has wifi-none "0bda:b711"
   same_box wifi-none-1 wifi-none-2 560 180 500 200 not
   rm -rf build/wifi-root build/wifi-disk.img build/wifi-glass.img build/wifi-classic.img
 else
   echo "SKIP [wifi] no program for the adapter (tools/make-wifi.sh), or no Python with cryptography"
+fi
+
+# wifi-realtek: Realtek's sticks, made of software too (tests/usb/rtwifi.py):
+# the first with WPA3, a hostile neighbour, transfers that lie, a register
+# that is refused, unplugged, WPA2, a suspend; the others join a network that
+# is known by then. Then one without its program.
+if [ -f build/wifi/rtl8188eufw.bin ] && python3 tests/usb/wifi.py check; then
+  wifi_card="-device qemu-xhci,id=x $(usb_redir wifi bus=x.0,port=1)"
+  wifi_start 8188eu
+  cp build/arcane-disk.img build/wifi-rt.img
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=400 BOOT_DISK=build/wifi-rt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-8188eu until:now:rtl8188eu \
+    $(keys 'wifi join home "battery staple"') until:gateway:10.9.0.1 $(keys "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt \
+    usb:wifi=fastest usb:wifi=attack pause45 usb:wifi=junk pause12 usb:wifi=stall until:it:does:not:answer pause20 \
+    usb:wifi=gone pause2 usb:wifi=back pause20 $(keys 'wifi join "old house" "correct horse"') until:on:old:house pause3 \
+    $(keys "suspend") $(wake) until:awake:after pause20 $(keys "wifi" "run ping 10.9.0.1") pause6
+  air_end wifi-8188eu
+  for line in "wifi: 0bda:8179 works, 02:15:6d:01:02:03" "wifi: on home (02:00:00:00:09:01, WPA3)" "network: now rtl8188eu (wi-fi)" "320000 bytes saved in big.txt" \
+    "wifi: on old house (02:00:00:00:09:03, WPA2)" "answer from 10.9.0.1 in " "suspend: awake after"; do
+    serial_has wifi-8188eu "$line"
+  done
+  count wifi-8188eu -ge "$(grep -c "wifi: on home (" build/wifi-8188eu.serial)" 3 "times it joined"
+  serial_lacks wifi-8188eu "battery staple\|correct horse"
+  for line in "attack: message 3 again" "after 6000 frames of nonsense: 1" "attack: done" "junk: it still answers" "the rate went up"; do air_has wifi-8188eu "$line"; done
+  for chip in 8188cu:0bda:8176:rtl8192cu 8192cu:0bda:8178:rtl8192cu 8188fu:0bda:f179:rtl8188fu 8192eu:0bda:818b:rtl8192eu \
+    8812au:0bda:8812:rtl8812a 8811au:0bda:a811:rtl8821a 8811cu:0bda:c811:rtl8821c 8812bu:0bda:b812:rtl8822b 8812cu:0bda:c812:rtl8822c; do
+    IFS=: read -r name vendor product driver <<< "$chip"
+    wifi_start "$name"
+    # shellcheck disable=SC2046
+    BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-rt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img "wifi-$name" "until:now:$driver" until:gateway:10.9.0.1 pause2 $(keys "wifi" "run ping 10.9.0.1" "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt
+    air_end "wifi-$name"
+    serial_has "wifi-$name" "wifi: $vendor:$product works, 02:15:6d:01:02:03"
+    serial_has "wifi-$name" "answer from 10.9.0.1 in "
+    serial_has "wifi-$name" "320000 bytes saved in big.txt"
+  done
+  cp -r build/root build/wifi-root && rm build/wifi-root/arcane/system/firmware/rtl8188eufw.bin
+  jfs/target/release/mkjfs build/wifi-rt.img build/wifi-root >/dev/null
+  wifi_start 8188eu
+  BOOT_DISK=build/wifi-rt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-rt-none until:make-wifi.sh pause4
+  air_end wifi-rt-none
+  serial_has wifi-rt-none "wifi: 0bda:8179 needs /arcane/system/firmware/rtl8188eufw.bin, which is not on the disk (tools/make-wifi.sh gets it)"
+  rm -rf build/wifi-root build/wifi-rt.img
+else
+  echo "SKIP [wifi-realtek] no programs for the adapters (tools/make-wifi.sh), or no Python with cryptography"
 fi
 
 # nonet: no card at all.

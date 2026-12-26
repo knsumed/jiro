@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
-# Fetches the AR9271's program (tools/wifi.lock) in build/wifi: htc_9271.fw
-# and htc_9271.txt, its licences. build.sh puts both on the files disk, in
-# /arcane/system/firmware, where jinxed looks for it.
+# Fetches the programs of the Wi-Fi adapters (tools/wifi.lock) in build/wifi,
+# each maker's licences beside them (*.txt). build.sh puts all of them on the
+# files disk, in /arcane/system/firmware, where jinxed looks for them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=build/wifi
-read -r url sum < <(grep -v '^#' tools/wifi.lock)
 mkdir -p $out
-deb=$out/$sum.deb
-if ! echo "$sum  $deb" | sha256sum -c --status 2>/dev/null; then
-  curl -fsSL --retry 3 -o $deb.part "$url"
-  if ! echo "$sum  $deb.part" | sha256sum -c --status; then
-    rm -f $deb.part
-    echo "error: $url is not the package of tools/wifi.lock" >&2
-    exit 1
+while read -r url sum licence files; do
+  deb=$out/$sum.deb
+  if ! echo "$sum  $deb" | sha256sum -c --status 2>/dev/null; then
+    curl -fsSL --retry 3 -o "$deb.part" "$url"
+    if ! echo "$sum  $deb.part" | sha256sum -c --status; then
+      rm -f "$deb.part"
+      echo "error: $url is not the package of tools/wifi.lock" >&2
+      exit 1
+    fi
+    mv "$deb.part" "$deb"
   fi
-  mv $deb.part $deb
-fi
-dpkg-deb --fsys-tarfile $deb | tar -xO ./usr/lib/firmware/ath9k_htc/htc_9271-1.4.0.fw > $out/htc_9271.fw
-dpkg-deb --fsys-tarfile $deb | tar -xO ./usr/share/doc/firmware-ath9k-htc/copyright > $out/htc_9271.txt
+  # licence is where it is in the package, and its name here; so is each file.
+  for f in $licence $files; do
+    dpkg-deb --fsys-tarfile "$deb" | tar -xO "./usr/${f%%=*}" > "$out/${f##*=}"
+  done
+done < <(grep -v '^#' tools/wifi.lock)
+# Debian's file has the licences of all makers: only Realtek's is for these.
+sed -n '/^License: binary-redist-Realtek-restrictive/,/^$/p' $out/realtek.txt > $out/realtek.part
+test -s $out/realtek.part
+{ echo "The files rtl*.bin and rtw*.bin beside this one: programs that run in Realtek's Wi-Fi chips."
+  echo "Copyright: 2009-2010, Realtek Semiconductor Corporation"; cat $out/realtek.part; } > $out/realtek.txt
+rm $out/realtek.part

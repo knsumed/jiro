@@ -687,7 +687,7 @@ fn smart_out(out: &mut dyn Write) -> bool {
 /// coming) and IPv6's. Whether there is a card.
 /// `wifi`: what it did is on the next `wifi`, as it takes a while.
 fn wifi_out(what: Wifi, out: &mut dyn Write) -> bool {
-    use crate::xhci::wifi;
+    use crate::air as wifi;
     let _ = match what {
         Wifi::Show => return wifi::with_air(|air| {
             if let Some((why, what)) = air.lack {

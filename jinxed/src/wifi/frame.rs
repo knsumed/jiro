@@ -294,7 +294,10 @@ pub struct Rates {
     pub r: [u8; 12],
 }
 
-/// 1 to 54 Mb/s: all that 2.4 GHz has, before 802.11n.
+/// Channels above it are of 5 GHz.
+pub const LAST_2GHZ: u8 = 14;
+/// 1 to 54 Mb/s: all that 2.4 GHz has, before 802.11n. 5 GHz has those from
+/// the fifth on.
 pub const ALL_RATES: [u8; 12] = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
 
 impl Bss {
@@ -309,7 +312,8 @@ impl Bss {
         let list = &body[12..];
         let ssid = element(list, E_SSID)?;
         let on = element(list, E_CHANNEL).or(element(list, E_HT_NOW)).and_then(|c| c.first().copied()).unwrap_or(channel);
-        if !(1..=13).contains(&on) {
+        let high = channel > LAST_2GHZ;
+        if !if high { (36..=177).contains(&on) } else { (1..=13).contains(&on) } {
             return None;
         }
         let name = if ssid.iter().all(|&c| c == 0) { Name::EMPTY } else { Name::new(ssid)? };
@@ -327,7 +331,7 @@ impl Bss {
         let mut rates = Rates::default();
         for r in elements(list).filter(|e| matches!(e.0, E_RATES | E_MORE_RATES)).flat_map(|e| e.1) {
             let r = r & 0x7F;
-            if ALL_RATES.contains(&r) && !rates.r.contains(&r) {
+            if ALL_RATES[if high { 4 } else { 0 }..].contains(&r) && !rates.r.contains(&r) {
                 rates.r[rates.len as usize] = r;
                 rates.len += 1;
             }
@@ -397,6 +401,10 @@ pub(super) mod tests {
         assert_eq!(b.rsn_raw.get(), RSN_WPA2);
         let b = read(&beacon(0x11, &[(E_SSID, b"home"), rates, (E_RSN, RSN_WPA3), (E_RSNX, &[0x20])])).unwrap();
         assert_eq!((b.security, b.channel, b.hash_to_element()), (Security::Wpa3, 6, true));
+        // 5 GHz: no 802.11b, and no number out of its range.
+        let f = beacon(0x11, &[(E_SSID, b"home"), rates, (E_RSN, RSN_WPA2)]);
+        let on = |c| Bss::parse(&Head::parse(&f).unwrap(), &f[24..], c, -50, 0);
+        assert!(on(36).is_some_and(|b| (b.channel, b.rates.len) == (36, 4)) && on(200).is_none());
         let b = read(&beacon(0x01, &[(E_SSID, &[0; 5]), rates])).unwrap();
         assert_eq!((b.name.get(), b.security), (&b""[..], Security::Open));
         // WEP, WPA of 2003, a company's network (802.1X), TKIP, and a cut element.

@@ -29,6 +29,18 @@ pub trait Radio {
     /// Whether `random` is good enough for keys yet.
     fn strong(&self) -> bool;
     fn random(&mut self, out: &mut [u8]);
+    /// The channel to listen on after this one: those of 2.4 GHz, if the
+    /// radio has no others.
+    fn after(&self, channel: u8) -> Option<u8> {
+        (channel < CHANNELS).then_some(channel + 1)
+    }
+    /// Whether the station may speak first on it.
+    fn asks(&self, channel: u8) -> bool {
+        channel <= ASK_UP_TO
+    }
+    /// The station has no access point any more: what it sent last is still
+    /// to go out.
+    fn leave(&mut self) {}
 }
 
 /// The access point the station is with, for the hardware.
@@ -351,6 +363,7 @@ impl Station {
         if matches!(self.phase, Phase::On | Phase::Shake) {
             self.manage(frame::DEAUTH, &[3, 0], radio);
         }
+        radio.leave();
         self.drop_all();
         self.phase = Phase::Rest(0);
         self.sweep.channel = 0;
@@ -563,12 +576,12 @@ impl Station {
                 self.sweep.until = now + if s.home { HOME } else { LISTEN };
                 if s.home {
                     self.null(false, radio);
-                } else if s.channel <= ASK_UP_TO {
-                    self.probe(&Name::EMPTY, &[0xFF; 6], radio);
+                } else if radio.asks(s.channel) {
+                    self.probe(&Name::EMPTY, &[0xFF; 6], s.channel, radio);
                     let mut hidden = [None; 4];
                     let of = self.trial.iter().chain(known.iter()).filter(|n| n.hidden);
                     hidden.iter_mut().zip(of).for_each(|(h, n)| *h = Some(n.name));
-                    hidden.iter().flatten().for_each(|n| self.probe(n, &[0xFF; 6], radio));
+                    hidden.iter().flatten().for_each(|n| self.probe(n, &[0xFF; 6], s.channel, radio));
                 }
             }
             return false;
@@ -580,16 +593,16 @@ impl Station {
             self.sweep = Sweep { until: 0, home: true, ..s };
             return false;
         }
-        if s.channel == CHANNELS {
+        let Some(next) = radio.after(s.channel) else {
             self.sweep.channel = 0;
             self.swept = now;
             return true;
-        }
+        };
         if on {
             // The access point keeps what is for us meanwhile.
             self.null(true, radio);
         }
-        self.sweep = Sweep { channel: s.channel + 1, until: 0, home: false };
+        self.sweep = Sweep { channel: next, until: 0, home: false };
         false
     }
 
@@ -618,7 +631,7 @@ impl Station {
         }
         if quiet > DOUBT && now >= self.until {
             self.until = now + 500;
-            self.probe(&t.net.name, &t.bss.bssid, radio);
+            self.probe(&t.net.name, &t.bss.bssid, t.bss.channel, radio);
         }
         if let Some((late, tries, id)) = self.query.filter(|q| now >= q.0) {
             // The access point does not know us any more.
@@ -720,7 +733,7 @@ impl Station {
         let mut w = Writer { buf: &mut b, len: 0, full: false };
         let caps = 1u16 | if t.akm != 0 { 0x10 } else { 0 } | (t.bss.short_preamble as u16) << 5 | (t.bss.short_slot as u16) << 10;
         w.put(&caps.to_le_bytes()).put(&[10, 0]).element(frame::E_SSID, t.net.name.get());
-        rates(&mut w);
+        rates(&mut w, t.bss.channel);
         w.put(Station::own_elements(t).get());
         if t.bss.ht {
             ht(&mut w);
@@ -732,11 +745,11 @@ impl Station {
         self.manage(frame::ASSOC_REQUEST, &b[..n], radio);
     }
 
-    fn probe(&mut self, name: &Name, to: &Mac, radio: &mut dyn Radio) {
+    fn probe(&mut self, name: &Name, to: &Mac, on: u8, radio: &mut dyn Radio) {
         self.seq = self.seq.wrapping_add(1);
         let mut w = Writer::new(&mut self.out, frame::PROBE_REQUEST, 0, to, &self.mac, to, self.seq);
         w.element(frame::E_SSID, name.get());
-        rates(&mut w);
+        rates(&mut w, on);
         ht(&mut w);
         let n = w.len;
         radio.send(&self.out[..n], false);
@@ -1148,7 +1161,11 @@ impl Station {
     }
 }
 
-fn rates(w: &mut Writer) {
+fn rates(w: &mut Writer, channel: u8) {
+    if channel > frame::LAST_2GHZ {
+        w.element(frame::E_RATES, &ALL_RATES[4..]);
+        return;
+    }
     w.element(frame::E_RATES, &ALL_RATES[..8]).element(frame::E_MORE_RATES, &ALL_RATES[8..]);
 }
 

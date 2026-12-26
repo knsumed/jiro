@@ -1,0 +1,329 @@
+//! Wi-Fi for the rest of jinxed, whichever adapter is there: the station
+//! (`jinxed::wifi::station`), the networks the user knows, and what the
+//! settings, jsh and `netdev` ask. The adapters' own drivers only move bytes:
+//! `xhci::wifi` those on USB, `rtw` Realtek's cards. One adapter at a time.
+
+use core::fmt::Write;
+use core::future::Future;
+use core::pin::Pin;
+use core::ptr::{addr_of_mut, NonNull};
+
+use jinxed::crypto::wipe;
+use jinxed::net::Mac;
+use jinxed::settings::draw::Buf;
+use jinxed::settings::wifi::{Air, NOT_NEAR, SHOWN};
+use jinxed::wifi::known::{self, Known, Network};
+use jinxed::wifi::station::{Near, Radio, State as Doing, Station, Why};
+use jinxed::wifi::{unknown, Name, Security};
+use lang::key;
+
+use crate::serial::Echo;
+use crate::usbbus::next_gen;
+use crate::xhci::wifi as usb;
+use crate::{disk, pci, rtw, sched};
+
+const PAGE: u64 = 4096;
+
+/// The station of the adapter that works, on frames made for the first one.
+struct Kept {
+    station: Option<Station>,
+    /// Its driver's name, as the network card's.
+    driver: &'static str,
+    /// The last name joined, and how often that or the adapter changed.
+    joined: Option<Name>,
+    gen: u32,
+}
+
+static mut KEPT: Option<NonNull<Kept>> = None;
+static mut KNOWN: Option<Known> = None;
+/// Why there is no Wi-Fi though there is an adapter, for the settings.
+static mut TROUBLE: Trouble = Trouble::None;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trouble {
+    None,
+    /// This file for it is not on the disk.
+    NoProgram(&'static str),
+    Broken(&'static str),
+}
+
+fn kept() -> Option<&'static mut Kept> {
+    // SAFETY: set once, to frames of its own that are never freed; borrows
+    // are short and jinxed runs one thing at a time.
+    unsafe { (*addr_of_mut!(KEPT)).map(|mut k| k.as_mut()) }
+}
+
+fn make() -> Option<()> {
+    let at = crate::process::frames().alloc_contiguous((size_of::<Kept>() as u64).div_ceil(PAGE))? as *mut Kept;
+    // SAFETY: frames of its own, identity-mapped, kept for good.
+    unsafe {
+        at.write(Kept { station: None, driver: "", joined: None, gen: 0 });
+        *addr_of_mut!(KEPT) = NonNull::new(at);
+    }
+    Some(())
+}
+
+/// Whether there is an adapter with a driver.
+fn there() -> bool {
+    usb::there() || rtw::there()
+}
+
+/// The adapter is gone, is broken, or starts again.
+pub fn off() {
+    if let Some(k) = kept() {
+        k.station = None;
+    }
+}
+
+/// The time of the station, at every tick that `radio` works: `hear` gives it
+/// the frames that came. True if the known networks changed: `step` saves
+/// them when the adapter is back in its place.
+pub fn work<R: Radio>(id: (u16, u16), driver: &'static str, mac: Mac, now: u64, radio: &mut R, hear: impl FnOnce(&mut Station, &mut R)) -> bool {
+    let Some(k) = kept().or_else(|| make().and_then(|_| kept())) else { return false };
+    let st = k.station.get_or_insert_with(|| {
+        let _ = writeln!(crate::serial::Serial, "wifi: {} works, {}", Id(id), Hex(mac));
+        (k.driver, k.joined, k.gen) = (driver, None, next_gen());
+        Station::new(mac)
+    });
+    let before = (st.state(known()), st.error);
+    hear(st, radio);
+    let changed = st.step(known(), now, radio);
+    said(st, before);
+    if let Some((name, ..)) = st.with().filter(|_| st.online() && k.joined != st.with().map(|n| n.0)) {
+        k.joined = Some(name);
+        k.gen = next_gen();
+    }
+    changed
+}
+
+/// A driver's life, polled by it, in frames of its own at `at`.
+pub fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> Pin<&'static mut dyn Future<Output = ()>> {
+    let at = at as *mut F;
+    // SAFETY: the caller's frames, big enough, and nothing else is in them;
+    // it stays there until it is dropped.
+    unsafe {
+        at.write(f);
+        Pin::new_unchecked(&mut *at)
+    }
+}
+
+pub fn trouble(t: Trouble) {
+    unsafe { *addr_of_mut!(TROUBLE) = t };
+}
+
+pub fn troubled() -> Trouble {
+    unsafe { *addr_of_mut!(TROUBLE) }
+}
+
+/// The networks known, from their file the first time.
+pub fn known() -> &'static mut Known {
+    let k = unsafe { &mut *addr_of_mut!(KNOWN) };
+    k.get_or_insert_with(|| {
+        let mut text = [0u8; known::FILE_MAX];
+        let n = disk::files().read(known::PATH, 0, &mut text).unwrap_or(0);
+        let k = Known::parse(&text[..n.min(text.len())]);
+        wipe(&mut text);
+        k
+    })
+}
+
+/// Writes them back. The buffer is on the stack: it holds passwords, and is
+/// wiped.
+fn save() {
+    let mut text = Buf::<{ known::FILE_MAX }>::new();
+    let _ = known().write(&mut text);
+    if disk::files().write(known::PATH, text.as_str().as_bytes()).is_err() {
+        let _ = writeln!(crate::serial::Serial, "wifi: the disk did not take the networks");
+    }
+    text.wipe();
+}
+
+/// An adapter's numbers, as lists of them have them.
+pub struct Id(pub (u16, u16));
+
+impl core::fmt::Display for Id {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        write!(f, "{:04x}:{:04x}", self.0 .0, self.0 .1)
+    }
+}
+
+/// What changed since `before`, for the log; the networks' names are not
+/// kept there, for a report.
+fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
+    let mut log = crate::serial::Serial;
+    if let Some((name, why)) = st.error.filter(|_| st.error != before.1) {
+        let _ = write!(log, "wifi: ");
+        let _ = write!(Echo, "{}", name);
+        let _ = match why {
+            Why::Refused(n) => writeln!(log, " refused, reason {}", n),
+            _ => writeln!(log, ": {}", why.text()),
+        };
+    }
+    if let Some((name, bssid, _)) = st.with().filter(|_| st.online() && before.0 != Doing::Online) {
+        let _ = write!(log, "wifi: on ");
+        let _ = write!(Echo, "{}", name);
+        let _ = writeln!(log, " ({}, {})", Hex(bssid), st.protection());
+    }
+}
+
+struct Hex(Mac);
+
+impl core::fmt::Display for Hex {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let [a, b, c, d, e, g] = self.0;
+        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
+    }
+}
+
+/// The adapter at work: its driver's time, once a tick at least. `deliver`
+/// gets the Ethernet frames that came.
+pub fn step(mut deliver: impl FnMut(&[u8])) {
+    if !there() {
+        return;
+    }
+    // The disk may be on the adapter's controller, whose events for it are
+    // only kept while it is in its place: read before, written after.
+    known();
+    // An adapter on USB goes before the card that is in the PC.
+    let changed = if usb::there() {
+        if rtw::runs() {
+            rtw::stop();
+        }
+        usb::step(&mut deliver)
+    } else {
+        rtw::step(&mut deliver)
+    };
+    if changed {
+        save();
+    }
+}
+
+/// The adapter and its station, for what the user asks.
+fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
+    let (mut f, mut r) = (Some(f), None);
+    let mut ask = |radio: &mut dyn Radio| r = kept().and_then(|k| k.station.as_mut()).zip(f.take()).map(|(s, f)| f(s, radio));
+    if usb::there() {
+        usb::with(&mut ask);
+    } else {
+        rtw::with(&mut ask);
+    }
+    r
+}
+
+/// The card, for `netdev`: which one, and on which network, of all since
+/// boot, and its address.
+pub fn card() -> Option<(u32, Mac)> {
+    let k = kept().filter(|_| usb::runs() || !usb::there() && rtw::runs())?;
+    Some((k.gen, k.station.as_ref()?.mac))
+}
+
+/// Its driver's name.
+pub fn driver() -> &'static str {
+    card().and_then(|_| kept()).map_or("", |k| k.driver)
+}
+
+pub fn online() -> bool {
+    card().is_some() && kept().and_then(|k| k.station.as_ref()).is_some_and(|s| s.online())
+}
+
+pub fn has_room() -> bool {
+    with(|s, air| s.has_room(air)).unwrap_or(false)
+}
+
+pub fn send(frame: &[u8]) -> bool {
+    with(|s, air| s.send(frame, sched::now_ms(), air)).unwrap_or(false)
+}
+
+/// Whether it is on, and the network it is on. None without an adapter that
+/// works.
+pub fn brief() -> Option<(bool, Option<Name>)> {
+    let on = known().on;
+    with(|s, _| (on, s.with().filter(|_| s.online()).map(|w| w.0)))
+}
+
+/// What the settings and `wifi` show. Asking keeps the list fresh.
+pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
+    const NONE: Near = Near { name: Name::EMPTY, signal: NOT_NEAR, channel: 0, security: Security::Open, known: false, used: false };
+    let k = known();
+    let now = sched::now_ms();
+    let mut near = [NONE; SHOWN + known::MAX];
+    let mut n = 0;
+    let got = with(|s, _| {
+        s.watch(now);
+        n = if k.on { s.list(k, now, &mut near[..SHOWN]) } else { 0 };
+        (s.state(k), s.with().map(|w| (w.0, w.2)), s.protection(), s.error)
+    });
+    let Some((state, with, protection, error)) = got else {
+        let mut what = Buf::new();
+        return f(&Air { lack: Some((lack(&mut what), what.as_str())), on: k.on, ..Air::NONE });
+    };
+    // The known ones that are not near, so that they can be forgotten.
+    for net in k.iter() {
+        if !near[..n].iter().any(|o| o.known && o.name == net.name) {
+            let security = if net.secret.get().is_empty() { Security::Open } else { Security::Wpa2 };
+            near[n] = Near { name: net.name, security, known: true, ..NONE };
+            n += 1;
+        }
+    }
+    f(&Air { lack: None, on: k.on, state, with, protection, error, near: &near[..n] })
+}
+
+/// Why no network can be joined, and what that is about.
+fn lack(what: &mut Buf<64>) -> &'static str {
+    if there() {
+        return match unsafe { *addr_of_mut!(TROUBLE) } {
+            Trouble::None => key!("the Wi-Fi adapter is starting"),
+            Trouble::NoProgram(path) => {
+                let _ = write!(what, " {}", path);
+                key!("a file for the adapter is missing:")
+            }
+            Trouble::Broken(why) => {
+                let _ = write!(what, " {}", why);
+                key!("the Wi-Fi adapter stopped working:")
+            }
+        };
+    }
+    let card = || {
+        pci::devices().find_map(|d| {
+            let (class, sub, _) = d.class();
+            Some((unknown::pci(class, sub, d.vendor_device().0)?, d.vendor_device()))
+        })
+    };
+    let Some((maker, id)) = usb::stranger().or_else(card) else {
+        return key!("no Wi-Fi card found");
+    };
+    let _ = write!(what, " {} {}", maker, Id(id));
+    key!("this Wi-Fi card is not supported yet:")
+}
+
+/// Joins `net`; it is known from then on if that works. Without a password,
+/// the one known is used. False if there is no adapter for it.
+pub fn connect(mut net: Network) -> bool {
+    if let Some(k) = known().find(&net.name).filter(|_| net.secret.get().is_empty()) {
+        net = *k;
+    }
+    if !known().on {
+        turn(true);
+    }
+    with(|s, air| s.connect(net, air)).is_some()
+}
+
+pub fn disconnect() {
+    with(|s, air| s.disconnect(air));
+}
+
+/// Whether it was known.
+pub fn forget(name: &Name) -> bool {
+    let was = known().forget(name);
+    if was {
+        save();
+    }
+    with(|s, air| s.forgotten(name, air));
+    was
+}
+
+/// Wi-Fi on or off.
+pub fn turn(on: bool) {
+    known().on = on;
+    save();
+}
