@@ -218,6 +218,8 @@ fn sleep() -> Result<u64, Why> {
         ps2mouse::keyboard_on(c);
     }
     irq::keys_before();
+    // Before the first tick, or that one counts the sleep too.
+    irq::slept();
     // Without the timer nothing would wait or end: a reset is better, with
     // everything on the disks.
     if intr::start().is_none() {

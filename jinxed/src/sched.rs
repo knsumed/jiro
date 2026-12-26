@@ -554,10 +554,10 @@ pub fn selectors() -> (u16, u16) {
 }
 
 /// Timer interrupt, on the first CPU. A program interrupted in ring 3 goes to
-/// the back of the queue. `missed`: ticks before this one that did not come.
-pub fn on_tick(from_program: bool, missed: u64) {
+/// the back of the queue. `ticks`: with those before it that did not come.
+pub fn on_tick(from_program: bool, ticks: u64) {
     let _jinxed = from_program.then(cputime::enter);
-    unsafe { TICKS += 1 + missed };
+    unsafe { TICKS += ticks };
     cputime::tick(now_ms());
     // Going to sleep, or waking: the devices are not there.
     if crate::suspend::busy() || intr::trying() {

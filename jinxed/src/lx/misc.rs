@@ -54,16 +54,13 @@ pub fn counts_sleep(clock: u64, absolute: bool) -> bool {
     }
 }
 
-/// How far the clock of the ticks is behind the CMOS clock, in ms: ticks
-/// are lost while jinxed works for more than 10 ms with interrupts off.
+/// How far the clock of the ticks is behind the CMOS clock, in ms.
 static AHEAD: AtomicU64 = AtomicU64::new(0);
 /// When (jinxed's ms) the two were last compared.
 static COMPARED: AtomicU64 = AtomicU64::new(0);
 const COMPARE_MS: u64 = 60_000;
 
 /// The time, in ns since 1970. Never goes back.
-/// shortcut: only the real time catches up, `mono_ns` and sleeps still lose
-/// those ticks; to fix them, count time with a calibrated TSC.
 pub fn real_ns() -> u64 {
     let now = sched::now_ms();
     let ticks = boot_unix() * 1000 + sched::boot_ms();

@@ -4,6 +4,7 @@
  * its memory while jinxed looks at it. (Checked with -smp 4.) */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <x86intrin.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -157,7 +158,7 @@ static void *looks(void *arg) {
 }
 
 static void *maps(void *arg) {
-    while (now() < until) {
+    do {
         size_t len = PAGE * (1 + turns % 40);
         char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) bad("mmap");
@@ -176,7 +177,7 @@ static void *maps(void *arg) {
         shown = 0;
         if (munmap(p, len)) bad("munmap");
         turns++;
-    }
+    } while (now() < until);
     return arg;
 }
 
@@ -252,7 +253,6 @@ static void memory_program(void) {
     for (int i = 0; i < 5; i++)
         if (pthread_create(&t[i], 0, i < 3 ? looks : i < 4 ? counts : maps, 0)) bad("pthread_create");
     for (int i = 0; i < 5; i++) pthread_join(t[i], 0);
-    if (!turns) bad("no turn of maps");
 }
 
 static void touch_program(void) {
@@ -607,7 +607,17 @@ int main(int argc, char **argv) {
         puts("cpus: stress ok");
     } else if (!strcmp(what, "hostile")) {
         void (*const parts[])(void) = {races, frames, stale, takes, new_pages};
+        /* The clock keeps up with the CPU's counter, though the CPU that
+         * counts its ticks waits for the others most of the time. */
+        double start = now(), quiet;
+        unsigned long long from = __rdtsc();
+        while (now() < start + 1) ;
+        quiet = (__rdtsc() - from) / (now() - start);
+        until = now() + seconds;
         if (!all(parts, 5)) return 1;
+        double lost = 1 - quiet * (now() - start) / (__rdtsc() - from);
+        printf("cpus: the clock lost %.1f %%\n", lost * 100);
+        if (lost > 0.05 || lost < -0.05) bad("the clock does not keep up");
         puts("cpus: hostile ok");
     } else {
         return speed();

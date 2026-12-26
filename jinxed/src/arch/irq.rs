@@ -3,12 +3,22 @@
 //! are ignored.
 
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use jinxed::mouse::Packet;
+use jinxed::ticks;
 
 use super::{clock, inb, intr, pic, pit, ps2mouse};
 use crate::cpus;
+
+/// Up to when (the CPU's cycle counter) the ticks are counted. Only the first
+/// CPU has them, and it loses some while it waits for jinxed's lock.
+static COUNTED: AtomicU64 = AtomicU64::new(0);
+
+/// The machine slept: that time is counted already.
+pub fn slept() {
+    COUNTED.store(0, Relaxed);
+}
 
 const QUEUE_SIZE: usize = 64;
 
@@ -121,14 +131,14 @@ pub fn spurious_stubs() -> (u64, u64) {
 extern "C" fn jinxed_irq_timer(regs: &mut crate::arch::syscall64::Regs) {
     intr::eoi(pic::TIMER_IRQ);
     let _kernel = cpus::enter();
-    // The ticks that did not come while this one waited for the lock; the
-    // first of them did, and waits.
-    let missed = (clock::us_since(cpus::came()) * pit::HZ / 1_000_000).saturating_sub(1);
+    let mut last = COUNTED.load(Relaxed);
+    let ticks = ticks::passed(&mut last, crate::rng::tsc(), clock::khz() * 1000 / pit::HZ);
+    COUNTED.store(last, Relaxed);
     let cs = regs.cs;
     crate::rng::stir(0, false);
     #[cfg(feature = "lx-sample")]
     sample(regs.rip, cs);
-    crate::sched::on_tick(cs & 3 == 3, missed);
+    crate::sched::on_tick(cs & 3 == 3, ticks);
     if cs & 3 == 3 {
         crate::lx::signal::deliver(regs, None);
     }

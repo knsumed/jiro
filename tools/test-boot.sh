@@ -1479,7 +1479,7 @@ build/jxrun build/jlc3.jx tests/hostile/plant.jl "$hp/plant.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm" "tasks" "stop 2" "tasks" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm") pause3 $(keys "tasks" "stop 2" "tasks" \
   "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run plant" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
@@ -1604,8 +1604,8 @@ if grep -q "jinxed panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-procs $(keys "cd linux" \
   "run threads") pause4 $(keys "run threads exit") pause2 $(keys "run procs") pause6 \
-  $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
-  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") pause10 \
+  $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") until:goes:on pause2 \
+  $(keys "run attack2 unmapwrite") until:unmapwrite:ok pause1 $(keys "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") until:pollmem:ok pause1 \
   $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /arcane/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
@@ -4670,8 +4670,8 @@ grep -a "times one" build/cpus.serial
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=400 BOOT_UNTIL=100 BOOT_EXTRA="-m 1G $smp" BOOT_WAIT=5 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-linux \
   $(keys "cd linux" "run threads") until:threads%:ok $(keys "run procs") until:procs%:ok $(keys "run share") until:share%:ok $(keys "run signals") until:signals%:ok \
-  $(keys "run kill") until:kill%:ok $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
-  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") until:pollmem:ok pause1 $(keys "run attack hole" "run attack tables") until:tables:ok pause1 $(keys "tasks")
+  $(keys "run kill") until:kill%:ok $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") until:goes:on pause2 \
+  $(keys "run attack2 unmapwrite") until:unmapwrite:ok pause1 $(keys "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") until:pollmem:ok pause1 $(keys "run attack hole" "run attack tables") until:tables:ok pause1 $(keys "tasks")
 for line in "threads: ok (8 threads, total 160000)" "procs: ok (sum 1001000)" "share: ok" "signals: ok" "kill: ok" "procs: fork refused after" \
   "attack2: unmapwrite ok" "attack2: pollmem ok" "attack: hole ok" "attack: tables ok"; do serial_has cpus-linux "$line"; done
 serial_lacks cpus-linux "threads: wrong"
@@ -4681,6 +4681,7 @@ BOOT_TIMEOUT=300 BOOT_UNTIL=100 BOOT_EXTRA="$smp" BOOT_WAIT=3 BOOT_DISK=build/cp
   $(keys "suspend") pause6 $(wake) pause2 $(keys "run cpus stress 4") pause2 until:awake:again pause9
 serial_has cpus-sleep "suspend: awake after"
 serial_has cpus-sleep "on CPUs 0xf"
+serial_has cpus-sleep "sleeper: ok, for"
 n=$(grep -c "suspend: awake after" build/cpus-sleep.serial)
 if [ "$n" = 2 ]; then echo "PASS [cpus-sleep] slept twice"; else echo "FAIL [cpus-sleep] slept $n times, expected 2"; ok=0; fi
 serial_lacks cpus-sleep "did not come back\|cpus: wrong"

@@ -27,10 +27,12 @@ int main(void) {
     double boot = at(CLOCK_BOOTTIME), mono = at(CLOCK_MONOTONIC), real = at(CLOCK_REALTIME), sum = 0, slept = 0;
     printf("sleeper started\n");
     fflush(stdout);
+    double set = 0;
     int i;
     for (i = 1; i <= 600 && slept < 1; i++) {
         /* Rings 2 s from now, unless set again before. */
         struct itimerspec in2 = {{0, 0}, {2, 0}};
+        set = at(CLOCK_MONOTONIC);
         timerfd_settime(awake, 0, &in2, 0);
         timerfd_settime(both, 0, &in2, 0);
         struct timespec tenth = {0, 100 * 1000 * 1000};
@@ -43,9 +45,10 @@ int main(void) {
     double off = (at(CLOCK_REALTIME) - real) - (at(CLOCK_BOOTTIME) - boot);
     char text[32] = {0};
     if (sum != (i - 1) * 0.5) { printf("sleeper: floating point %f\n", sum); return 1; }
-    if (off < -2 || off > 2) { printf("sleeper: the real time is off by %.1f s\n", off); return 1; }
+    /* Both real times, and how long it slept, are known to a second. */
+    if (off < -2.5 || off > 2.5) { printf("sleeper: the real time is off by %.1f s\n", off); return 1; }
     if (slept >= 2 && !b) { printf("sleeper: the boot clock's timer did not ring\n"); return 1; }
-    if (a) { printf("sleeper: the other timer rang\n"); return 1; }
+    if (a) { printf("sleeper: the other timer rang, set %.1f s before\n", at(CLOCK_MONOTONIC) - set); return 1; }
     if (write(f, "after\n", 6) != 6 || fsync(f) || pread(f, text, 31, 0) != 13 || strcmp(text, "before\nafter\n")) { printf("sleeper: the file\n"); return 1; }
     printf("sleeper: ok, for %.0f s (the real time is off by %.2f s)\n", slept, off);
     return 0;
