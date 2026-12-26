@@ -398,6 +398,7 @@ impl<'a> File<'a> {
 const BROADCOM: u16 = 15;
 const QUALCOMM: u16 = 29;
 const ATHEROS: u16 = 69;
+const MEDIATEK: u16 = 70;
 const REALTEK: u16 = 93;
 
 /// What the adapter says it is: company, HCI version and revision, LMP
@@ -427,7 +428,7 @@ pub async fn run(p: &Port, id: Id) -> Result<(), Fault> {
     p.command(hci::RESET, &[]).await;
     p.answer(hci::RESET, PROBE_MS).await;
     let Some(v) = version(p, PROBE_MS).await else {
-        // MediaTek's say nothing at all yet.
+        // MediaTek's may say nothing at all yet.
         return match mediatek::is_it(p).await {
             true => mediatek::run(p).await,
             false => Err(Fault::Silent),
@@ -437,6 +438,7 @@ pub async fn run(p: &Port, id: Id) -> Result<(), Fault> {
         REALTEK => realtek::run(p, v).await?,
         QUALCOMM | ATHEROS => atheros::qca(p).await?,
         BROADCOM => broadcom::run(p, id).await?,
+        MEDIATEK if mediatek::is_it(p).await => mediatek::run(p).await?,
         _ => {}
     }
     Ok(())

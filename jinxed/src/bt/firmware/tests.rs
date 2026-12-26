@@ -445,6 +445,24 @@ fn mediateks_sections() {
             }
         }
     }
+    /// Sold by another maker, and answers plain commands: MediaTek is 70
+    /// (Assigned Numbers, 7).
+    struct Answers(MediaTek, Atheros);
+    impl Adapter for Answers {
+        fn control(&mut self, s: u64, b: &[u8]) -> Option<Vec<u8>> {
+            if s as u16 == 0x20 && le16(b, 0) != Some(0xFC6F) { self.1.control(s, b) } else { self.0.control(s, b) }
+        }
+        fn events(&mut self) -> Vec<Vec<u8>> {
+            self.0.events();
+            self.1.events()
+        }
+    }
+    for (chip, loaded) in [(0x7961, true), (0x7663, false)] {
+        let a = MediaTek { id: chip, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, alone: 0, registers: HashMap::new() };
+        let mut a = Answers(a, atheros(70, 0xFF, 0));
+        let (r, _, log) = load(id(0x13D3, 0x3563), &[("BT_RAM_CODE_MT7961_1_2_hdr.bin", f.clone())], &mut a);
+        assert!(r.is_ok() && a.0.patched == loaded, "{log:?}");
+    }
     // Not theirs, and says nothing.
     let mut a = MediaTek { id: 0, patched: false, sent: vec![], asked: vec![], reply: vec![], late: 0, alone: 0, registers: HashMap::new() };
     let (r, ms, _) = load(id(0x0489, 1), &[], &mut a);
