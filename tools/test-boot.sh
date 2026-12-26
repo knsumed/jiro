@@ -206,8 +206,10 @@ serial_has() {
   else echo "FAIL [$1] serial lacks '$2'"; ok=0; fi
 }
 
-# serial_lacks NAME PATTERN
+# count NAME TEST N OTHER WHAT
 count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
+
+# serial_lacks NAME PATTERN
 serial_lacks() {
   if grep -qae "$2" "build/$1.serial"; then echo "FAIL [$1] serial has '$2'"; ok=0
   else echo "PASS [$1] serial lacks '$2'"; fi
