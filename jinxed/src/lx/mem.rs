@@ -320,7 +320,9 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
 /// Did the running program fault where it may touch, but past the end of the
 /// file that is mapped there (SIGBUS)?
 pub fn past_end(lx: &Lx, addr: u64, error: u64) -> bool {
-    error & 1 == 0 && lx.vmas.find(addr).is_some_and(|v| jinxed::linux::elf::may_touch(v.prot, error & 2 != 0))
+    // Bit 4: it was to be run.
+    let may = |prot| jinxed::linux::elf::may_touch(prot, error & 2 != 0) && (error & 16 == 0 || prot & PROT_EXEC != 0);
+    error & 1 == 0 && lx.vmas.find(addr).is_some_and(|v| may(v.prot))
 }
 
 /// The area behind `addr` in the running Linux program and, for a mapped
