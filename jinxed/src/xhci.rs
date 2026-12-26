@@ -652,7 +652,9 @@ impl Xhci {
             found.radios += 1;
             return Some(());
         }
-        if let Some(id) = self.maker(&mut ep0, slot, buf, desc) {
+        let id = self.maker(&mut ep0, slot, buf, desc);
+        let asix = self.asix(id, buf);
+        if let Some(id) = id {
             if let Some(maker) = jinxed::wifi::unknown::usb(id.0, id.1) {
                 let _ = core::fmt::Write::write_fmt(
                     &mut crate::serial::Serial,
@@ -673,7 +675,7 @@ impl Xhci {
         // A stick or a hub is that; anything else may have inputs.
         let has_inputs = inputs[0].is_some() && !known.is_some_and(|(_, i)| matches!(i.class, Class::Hub | Class::Storage));
         let config = desc[5];
-        if lan.is_none() {
+        if lan.is_none() && asix.is_none() {
             if let Some(f) = self.find_audio(&mut ep0, slot, buf, speed) {
                 if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
                     return None;
@@ -688,12 +690,17 @@ impl Xhci {
             }
         }
         if lan.is_none() && known.is_none() && !has_inputs {
+            let ends = asix.and_then(|_| usb::asix::pipes(desc));
             lan = self.find_net(&mut ep0, slot, buf);
+            if let (None, Some(chip), Some((bulk_in, bulk_out))) = (lan, asix, ends) {
+                let f = usb::net::Found { kind: chip.kind(), config, control: 0, data: 0, setting: 0, mac: 0, bulk_in, bulk_out };
+                return self.net(frames, at, slot, f, asix, input, ep0, buf);
+            }
         }
         // One that is also something else is that if there is a network
         // device already.
         if let Some(f) = lan.filter(|_| known.is_none() && !has_inputs || self.net_free()) {
-            return self.net(frames, at, slot, f, input, ep0, buf);
+            return self.net(frames, at, slot, f, None, input, ep0, buf);
         }
         if known.is_none() && !has_inputs || !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;

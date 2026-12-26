@@ -6,6 +6,8 @@ answer. Each is behind a socket that QEMU's `usb-redir`
 connects to (the usbredir protocol, 0.7, with the extensions it
 wants on xHCI: packet sizes, ids of 64 bits, long transfers). "dongle" is a
 Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
+"ax179", "ax772" and "r8153" are Ethernet adapters, with wifi.py's small
+network at the other end of the cable.
 
   devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
       a line "NAME=HEX" added to FOLDER/say makes it send that report (from
@@ -17,7 +19,7 @@ Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
       Enter, as words for test-boot.sh's send.
 """
 import os, queue, socket, struct, sys, threading, time
-import bluetooth
+import bluetooth, wifi
 
 def h(s): return bytes.fromhex(s)
 
@@ -63,6 +65,9 @@ FACES = {
     # at all once configured.
     "deaf": (0x1209, 0x0004, "Deaf", [(3, 1, 1, NKRO, 32)]),
     "mute": (0x1209, 0x0005, "Mute", [(3, 1, 1, NKRO, 32)] * 4),
+    "ax179": (0x0B95, 0x1790, "AX88179", [(0xFF, 0xFF, 0, None, 8)]),
+    "ax772": (0x0B95, 0x772B, "AX88772B", [(0xFF, 0xFF, 0, None, 8)]),
+    "r8153": (0x0BDA, 0x8153, "USB 10/100/1000 LAN", [(0xFF, 0xFF, 0, None, 2)]),
     "dongle": (0x1209, 0x0006, "Radio", [(0xE0, 1, 1, None, 16)]),
 }
 
@@ -126,6 +131,9 @@ class Device(threading.Thread):
         self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
         self.put(1, struct.pack("<BBBBHH", 1, 0, 0, 0, self.vendor, self.product))
 
+    def configure(self, n): pass
+    def setting(self, n): pass
+
     def run(self):
         while True:
             sock, _ = self.server.accept()
@@ -140,14 +148,17 @@ class Device(threading.Thread):
                     body = self.read(length)
                     if kind == 6:
                         self.configured = True
+                        self.configure(body[0])
                         self.put(8, bytes([0, body[0]]), id)
-                    elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
+                    elif kind == 9:
+                        self.setting(body[1])
+                        self.put(11, bytes([0, body[0], body[1]]), id)
                     elif kind in (15, 16):
                         if kind == 16: self.log.write("QEMU listens no more, for now\n")
                         self.put(17, bytes([0, body[0]]), id)
                     elif kind == 100: self.control(id, body)
                     elif kind == 101: self.bulk(id, body)
-                    elif kind == 21 and self.name == "dongle": self.cancel(id)
+                    elif kind == 21 and hasattr(self, "cancel"): self.cancel(id)
                     elif kind == 103:
                         self.log.write(f"out {body[4:].hex()}\n")
                         self.put(103, body[:4], id)
@@ -306,6 +317,165 @@ class Dongle(Device):
         if what in ("gone", "back"): return super().say(face, what)
         with self.turn: self.radio.say(what)
 
+class Adapter(Device):
+    """An Ethernet adapter: data on 82 and 03. ASIX's have the registers that
+    OpenBSD's and FreeBSD's drivers know; Realtek's has its maker's language in
+    configuration 1, which it only counts, and CDC ECM in 2. "=out" and "=in"
+    pull its cable and put it back; what it is told out of turn is WRONG."""
+    MAC = h("02a51c010203")
+
+    def __init__(self, folder, name):
+        super().__init__(folder, name)
+        self.turn = threading.RLock()
+        self.cable, self.config = True, 1
+        self.lan = wifi.Lan(self.log_line, lambda guest, b: self.hear(guest + wifi.GATE + b))
+        self.fresh()
+        threading.Thread(target=self.time, daemon=True).start()
+
+    def log_line(self, text): self.log.write(text + "\n")
+
+    def fresh(self):
+        self.mac, self.two, self.phy = {}, {}, [0] * 32
+        self.host_phy, self.sync, self.asked, self.stream, self.frames = False, None, [], b"", []
+        self.on = self.name != "r8153" and None
+
+    def time(self):
+        while True:
+            time.sleep(0.05)
+            with self.turn: self.lan.tick()
+
+    def descriptor(self, kind, index):
+        ends = lambda n: b"".join(struct.pack("<BBBBHB", 7, 5, *e) for e in ((0x81, 3, 8, 11), (0x82, 2, 512, 0), (3, 2, 512, 0))[-n:])
+        if kind == 1: return super().descriptor(1, 0)[:17] + (b"\2" if self.name == "r8153" else b"\1")
+        if kind == 3 and index == 3: return struct.pack("<BB", 26, 3) + self.MAC.hex().upper().encode("utf-16-le")
+        if kind != 2: return super().descriptor(kind, index)
+        own = h("0904000003ffff0000") + ends(3)
+        if index == 0: return struct.pack("<BBHBBBBB", 9, 2, 9 + len(own), 1, 1, 0, 0x80, 50) + own
+        if index > 1 or self.name != "r8153": return None
+        ecm = h("090400000102060000 0524001001 0524060001 0d240f0300000000ea05000000") + ends(3)[:7] + h("0904010000 0a000000 0904010102 0a000000") + ends(2)
+        return struct.pack("<BBHBBBBB", 9, 2, 9 + len(ecm), 2, 2, 0, 0x80, 50) + ecm
+
+    def told_of(self):
+        """Its interfaces and endpoints, as QEMU wants them after each change."""
+        pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
+        self.put(4, struct.pack("<I", self.config) + (pad([0]) + pad([0xFF]) + pad([0xFF]) + pad([0]) if self.config == 1 else pad([0, 1]) + pad([2, 10]) + pad([6, 0]) + pad([0, 0])))
+        types, every, face, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+        types[0] = types[16] = 0
+        types[17], every[17], mps[17] = 3, 11, 8
+        for i in (3, 18): types[i], mps[i], face[i] = 2, 512, self.config - 1
+        self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
+
+    def plug(self):
+        with self.turn: self.fresh()
+        self.config = 1
+        self.told_of()
+        self.put(1, struct.pack("<BBBBHH", 2, 0, 0, 0, self.vendor, self.product))
+
+    def configure(self, n):
+        with self.turn:
+            self.fresh()
+            self.config = max(n, 1)
+            self.log_line(f"configuration {n}")
+        self.told_of()
+
+    # What it is asked over endpoint 0.
+    def link(self): return self.cable and self.phy[0] == 0x1200 and time.monotonic() > self.begun + 1
+    def mii(self, at):
+        both = self.link()
+        return {1: 0x7949 | (0x24 if both else 0), 5: 0x41E1 if both else 0, 10: 0x3800 if both else 0}.get(at, self.phy[at])
+    def mii_set(self, at, v):
+        self.phy[at] = v & 0x7FFF if at == 0 else v
+        if at == 0: self.begun = time.monotonic()
+    def medium(self, v):
+        right = {"ax179": 0x10F, "ax772": 0x306}[self.name]
+        self.log_line(f"medium {v:04x}" if v == right and self.link() else f"WRONG medium {v:04x}")
+        self.on = v == right
+    def filter(self, v, right): self.log_line("listens" if v == right else f"WRONG filter {v:04x}")
+
+    def vendor_in(self, req, value, index, n):
+        if self.name == "ax772":
+            if req == 7 and self.host_phy and value == 16: return struct.pack("<H", self.mii(index))
+            return {0x19: b"\xe0\x10", 0x13: bytes(6), 0x11: h("150c12"), 0x0B: self.MAC[2 * value - 8:][:2]}.get(req)
+        if req == 2 and value == 3: return struct.pack("<H", self.mii(index))
+        if req == 1 and index == n: return {0x10: self.MAC, 2: b"\2"}.get(value)
+    def vendor_out(self, req, value, index, b):
+        if self.name == "ax772":
+            if req in (6, 10): self.host_phy = req == 6
+            elif req == 8 and self.host_phy: self.mii_set(index, struct.unpack("<H", b)[0])
+            elif req == 0x1B: self.medium(value)
+            elif req == 0x10 and value: self.filter(value, 0x18A)
+            elif req == 0x14 and b != self.MAC: self.log_line("WRONG address")
+        elif req == 2: self.mii_set(index, struct.unpack("<H", b)[0])
+        elif req == 1 and index != len(b): self.log_line(f"WRONG length for {value:02x}")
+        elif req == 1 and value == 0x22: self.medium(struct.unpack("<H", b)[0])
+        elif req == 1 and value == 0x0B: self.filter(struct.unpack("<H", b)[0], 0x18A)
+        elif req == 1 and value == 0x2E: self.log_line(f"gathers {b.hex()}")
+
+    def control(self, id, body):
+        ep, req, typ, _, value, index, length = struct.unpack("<BBBBHHH", body[:10])
+        if self.name != "r8153" and typ in (0x40, 0xC0):
+            with self.turn: a = self.vendor_in(req, value, index, length) if typ == 0xC0 else self.vendor_out(req, value, index, body[10:]) or b""
+            if a is None: self.log_line(f"WRONG request {typ:02x} {req:02x} {value:04x} {index:04x}")
+            n = len(a or b"") if typ == 0xC0 else length
+            return self.put(100, struct.pack("<BBBBHHH", ep, req, typ, 0 if a is not None else 4, value, index, n) + (a or b""), id)
+        if (typ, req) == (0x21, 0x43):
+            self.filter(value, 0xE)
+            return self.put(100, body[:3] + b"\0" + body[4:10], id)
+        super().control(id, body)
+    def setting(self, n):
+        with self.turn: self.on = self.config == 2 and n == 1
+
+    # Frames.
+    def hear(self, frame):
+        if not self.on or not self.cable: return
+        frame = frame.ljust(60, b"\0")
+        self.stream += struct.pack("<HH", len(frame), len(frame) ^ 0xFFFF) + frame + bytes(len(frame) % 2)
+        self.frames.append(frame)
+        self.flow()
+    def flow(self):
+        while self.asked and self.frames:
+            id, head, n = self.asked.pop(0)
+            if self.name == "ax772":
+                # A stream: it breaks off wherever a transfer is full.
+                b, self.stream = self.stream[:n], self.stream[n:]
+                if not self.stream: self.frames = []
+            elif self.name == "r8153": b = self.frames.pop(0)
+            else:
+                b = heads = b""
+                while self.frames and len(b) < 2048:
+                    f = self.frames.pop(0)
+                    b, heads = b + f + bytes(-len(f) % 8), heads + struct.pack("<II", len(f) << 16, 0)
+                b += heads + struct.pack("<HH", len(heads) // 4, len(b))
+                if len(b) > n: self.log_line("WRONG: no room for what it gathered")
+            self.put(101, struct.pack("<BBHIH", head[0], 0, len(b), head[3], 0) + b, id)
+    def bulk(self, id, body):
+        head = struct.unpack("<BBHIH", body[:10])
+        with self.turn:
+            if head[0] & 0x80:
+                self.asked.append((id, head, head[2]))
+                return self.flow()
+            self.put(101, body[:10], id)
+            b = body[10:]
+            if len(b) % 512 == 0: self.log_line("WRONG: the end of a transfer is not seen")
+            if self.name == "ax772":
+                n, no = struct.unpack("<HH", b[:4])
+                good, b = n ^ no == 0xFFFF and n == len(b) - 4, b[4:]
+            elif self.name == "ax179":
+                n, more = struct.unpack("<II", b[:8])
+                good, b = n == len(b) - 8 and more == 0, b[8:]
+            else: good = True
+            if not good: self.log_line("WRONG header of a frame")
+            elif self.on and self.cable and b[6:12] == self.MAC: self.lan.heard(b[6:12], b[:6], struct.unpack(">H", b[12:14])[0], b[14:])
+    def cancel(self, id):
+        with self.turn:
+            for a in [a for a in self.asked if a[0] == id]:
+                self.asked.remove(a)
+                self.put(101, struct.pack("<BBHIH", a[1][0], 1, 0, a[1][3], 0), id)
+
+    def say(self, face, what):
+        if what in ("out", "in"): self.cable, self.begun = what == "in", time.monotonic()
+        else: super().say(face, what)
+
 if sys.argv[1] == "type":
     usages = {" ": 0x2C, ".": 0x37, "/": 0x38, "\n": 0x28, "0": 0x27, "^": 0x39}
     for c in sys.argv[2] + "\n":
@@ -315,7 +485,7 @@ if sys.argv[1] == "type":
 folder, names = sys.argv[1], sys.argv[2:]
 os.makedirs(folder, exist_ok=True)
 open(f"{folder}/say", "w").close()
-devices = {n: {"dongle": Dongle, "ptp": Pad}.get(n, Device)(folder, n) for n in names}
+devices = {n: {"dongle": Dongle, "ptp": Pad, "ax179": Adapter, "ax772": Adapter, "r8153": Adapter}.get(n, Device)(folder, n) for n in names}
 for d in devices.values(): d.start()
 with open(f"{folder}/say") as f:
     while True:

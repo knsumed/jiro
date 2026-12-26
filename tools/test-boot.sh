@@ -2330,6 +2330,26 @@ serial_has usb-net-only "network: now USB (RNDIS)"
 serial_has usb-net-only "address: 10.0.2.15"
 serial_has usb-net-only "4 of 4 answered"
 
+# usb-adapters: Ethernet adapters with a chip of ASIX's (its own language) or
+# Realtek's (its second configuration, CDC ECM), made of software
+# (tests/usb/devices.py): an address, a ping, a page; and ASIX's know when
+# their cable is out.
+for one in ax179 ax772 r8153; do
+  usb_devices "$one"
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_EXTRA="-nic none -device qemu-xhci,id=x $(usb_redir "$one" bus=x.0,port=1)" \
+    boot build/arcane.img "usb-$one" until:gateway $(keys "net" "run ping 10.9.0.1" "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt \
+    "usb:$one=out" pause2 "usb:$one=in" pause4 $(keys "run get http://10.9.0.1/ small.txt") pause3 "usb:$one=gone" pause2
+  kill "$usb_pid"
+  case $one in ax179) name=AX88179 ;; ax772) name=AX88772 ;; *) name=ECM ;; esac
+  for line in "network: now USB ($name)" "network: 10.9.0.77, gateway 10.9.0.1" "4 of 4 answered" "320000 bytes saved in big.txt" "19 bytes saved in small.txt" "network: now none"; do
+    serial_has "usb-$one" "$line"
+  done
+  if [ "$name" != ECM ]; then serial_has "usb-$one" "network: USB ($name), no cable"; serial_has "usb-$one" "network: USB ($name), cable in"; fi
+  if grep -q "WRONG" "build/usbdev/$one.log"; then echo "FAIL [usb-$one] $(grep -m1 WRONG "build/usbdev/$one.log")"; ok=0; else echo "PASS [usb-$one] nothing wrong was asked"; fi
+  if grep -q "jinxed panic" "build/usb-$one.serial"; then echo "FAIL [usb-$one] unexpected panic"; ok=0; fi
+done
+
 # net-clock: a PC whose clock says 2020 takes the time from a server on the
 # host (clock.txt), once believed and once not (2019, before jinxed was made).
 rm -rf build/clock-root && cp -r build/root build/clock-root

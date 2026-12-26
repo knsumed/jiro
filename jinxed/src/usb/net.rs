@@ -1,5 +1,8 @@
 //! Network devices on USB: a phone that shares its connection (RNDIS on
-//! Android, NCM on newer ones) and USB Ethernet adapters (CDC ECM or NCM).
+//! Android, NCM on newer ones) and USB Ethernet adapters (CDC ECM or NCM, or
+//! ASIX's own way: `asix`). Realtek's (RTL8152, RTL8153, RTL8156), in most
+//! docks, have a second configuration that is CDC, which `find_net` in the
+//! bin takes: their own program then starts the PHY, and follows the cable.
 //! What a configuration descriptor says of them, RNDIS's messages, and how
 //! frames are wrapped in bulk transfers; the transfers are in the bin.
 
@@ -13,6 +16,11 @@ pub enum Kind {
     Ncm,
     /// Microsoft's: each frame after a header of 44 bytes.
     Rndis,
+    /// ASIX's of 100 megabit: each frame after 4 bytes, one stream over all
+    /// transfers.
+    Ax772,
+    /// ASIX's of a gigabit: frames, then a header for each.
+    Ax179,
 }
 
 impl Kind {
@@ -21,6 +29,8 @@ impl Kind {
             Kind::Ecm => "USB (ECM)",
             Kind::Ncm => "USB (NCM)",
             Kind::Rndis => "USB (RNDIS)",
+            Kind::Ax772 => "USB (AX88772)",
+            Kind::Ax179 => "USB (AX88179)",
         }
     }
 }
@@ -107,6 +117,40 @@ pub fn mac(d: &[u8]) -> Option<Mac> {
 
 /// Bytes in one transfer, either way: a frame and what goes with it.
 pub const BUF: usize = 2048;
+
+/// What came of a frame whose rest is in the next transfer.
+pub struct Carry {
+    b: [u8; BUF + 4],
+    have: usize,
+}
+
+impl Carry {
+    pub const fn new() -> Carry {
+        Carry { b: [0; BUF + 4], have: 0 }
+    }
+
+    /// The frames of ASIX's stream: a length, the same upside down, then
+    /// the frame, of an even length.
+    fn stream(&mut self, b: &[u8], f: &mut dyn FnMut(Option<&[u8]>)) {
+        for &v in b {
+            self.b[self.have] = v;
+            self.have += 1;
+            if self.have < 4 {
+                continue;
+            }
+            let [len, not] = [0, 2].map(|i| u16::from_le_bytes([self.b[i], self.b[i + 1]]) as usize & 0x7FF);
+            if len ^ not != 0x7FF {
+                // Not a header: the next transfer may start with one.
+                self.have = 0;
+                return;
+            }
+            if self.have == 4 + len + len % 2 {
+                self.have = 0;
+                f(self.b.get(4..4 + len));
+            }
+        }
+    }
+}
 
 fn le32(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
@@ -198,8 +242,11 @@ pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mu
         Kind::Ecm => 0,
         Kind::Rndis => 44,
         Kind::Ncm => layout.frame(),
+        Kind::Ax772 => 4,
+        Kind::Ax179 => 8,
     };
     let end = at + frame.len();
+    let short = end % mps.max(1) as usize != 0;
     // One more for the byte below.
     if end >= BUF || frame.is_empty() {
         return None;
@@ -209,6 +256,12 @@ pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mu
     let mut put = |at: usize, b: &[u8]| out[at..at + b.len()].copy_from_slice(b);
     match kind {
         Kind::Ecm => {}
+        // The byte below is part of the frame.
+        Kind::Ax772 => {
+            let n = (frame.len() + !short as usize) as u32;
+            put(0, &(n | !n << 16).to_le_bytes());
+        }
+        Kind::Ax179 => put(0, &(frame.len() as u32 + !short as u32).to_le_bytes()),
         Kind::Rndis => {
             for (i, w) in [1, end as u32, 36, frame.len() as u32].into_iter().enumerate() {
                 put(4 * i, &w.to_le_bytes());
@@ -224,11 +277,11 @@ pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mu
         }
     }
     out[end] = 0;
-    Some(end + (end % mps.max(1) as usize == 0) as usize)
+    Some(end + !short as usize)
 }
 
-/// Calls `f` with each frame of transfer `b`.
-pub fn unwrap(kind: Kind, b: &[u8], f: &mut dyn FnMut(&[u8])) {
+/// Calls `f` with each frame of transfer `b`; `carry` is the device's.
+pub fn unwrap(kind: Kind, carry: &mut Carry, b: &[u8], f: &mut dyn FnMut(&[u8])) {
     // Nothing on a wire is shorter than its two addresses and its type.
     let mut frame = |r: Option<&[u8]>| {
         if let Some(r) = r.filter(|r| r.len() >= 14) {
@@ -237,6 +290,25 @@ pub fn unwrap(kind: Kind, b: &[u8], f: &mut dyn FnMut(&[u8])) {
     };
     match kind {
         Kind::Ecm => frame(Some(b)),
+        Kind::Ax772 => carry.stream(b, &mut frame),
+        Kind::Ax179 => {
+            // Last: how many headers, and where they are.
+            let Some(end) = b.len().checked_sub(4) else { return };
+            let (count, table) = (le16(b, end).unwrap_or(0), le16(b, end + 2).unwrap_or(0));
+            let mut at = 0;
+            for i in 0..count.min(end.saturating_sub(table) / 4) {
+                let head = le32(b, table + 4 * i).unwrap_or(0);
+                let len = (head >> 16 & 0x1FFF) as usize;
+                if at + len > table {
+                    break;
+                }
+                // Bad, or cut; the newer ones have empty ones too.
+                if head & 0xA000_0000 == 0 && len > 0 {
+                    frame(b.get(at..at + len));
+                }
+                at += len.next_multiple_of(8);
+            }
+        }
         Kind::Rndis => {
             let mut rest = b;
             while let (Some(1), Some(len), Some(at), Some(n)) = (le32(rest, 0), le32(rest, 4), le32(rest, 8), le32(rest, 12)) {
@@ -366,7 +438,7 @@ mod tests {
                     let n = wrap(kind, layout, 7, 512, &frame, &mut out).unwrap();
                     assert_ne!(n % 512, 0, "a short packet ends it");
                     let mut got = vec![];
-                    unwrap(kind, &out[..n], &mut |f| got.push(f.to_vec()));
+                    unwrap(kind, &mut Carry::new(), &out[..n], &mut |f| got.push(f.to_vec()));
                     assert_eq!(got.len(), 1);
                     assert!(got[0].starts_with(&frame) && got[0].len() <= len + 1, "{kind:?} {len}");
                 }
@@ -375,6 +447,56 @@ mod tests {
         }
         assert_eq!(Layout::new(&[0; 28]), None, "no room for a frame");
         assert_eq!(Layout::new(&[0; 10]), None);
+    }
+
+    #[test]
+    fn asix_frames() {
+        let frame = |len: usize| (0..len).map(|i| (i * 7 + len) as u8).collect::<Vec<u8>>();
+        // Lengths that end on a packet get one byte more, as part of them.
+        for (kind, len) in [(Kind::Ax772, 508), (Kind::Ax179, 504), (Kind::Ax772, 60), (Kind::Ax179, 1514)] {
+            let mut out = [0xAA; BUF];
+            let n = wrap(kind, Layout::PLAIN, 0, 512, &frame(len), &mut out).unwrap();
+            assert!(n % 512 != 0 && n == len + if kind == Kind::Ax772 { 4 } else { 8 } + (len > 500 && len < 510) as usize);
+            assert_eq!(le16(&out, 0), Some(n - if kind == Kind::Ax772 { 4 } else { 8 }));
+        }
+        // The stream, cut anywhere.
+        let lens = [60, 61, 1514, 14, 99];
+        let mut all = vec![];
+        for len in lens {
+            all.extend((len as u32 | !(len as u32) << 16).to_le_bytes());
+            all.extend(frame(len));
+            all.resize(all.len().next_multiple_of(2), 0);
+        }
+        for cut in [1, 2, 3, 63, 64, 512, BUF] {
+            let (mut carry, mut got) = (Carry::new(), vec![]);
+            all.chunks(cut).for_each(|b| unwrap(Kind::Ax772, &mut carry, b, &mut |f| got.push(f.to_vec())));
+            assert_eq!(got, lens.map(frame));
+            // Nonsense, then a good transfer.
+            unwrap(Kind::Ax772, &mut carry, &[9; 40], &mut |_| panic!());
+            unwrap(Kind::Ax772, &mut carry, &all[..64], &mut |f| assert_eq!(f, frame(60)));
+        }
+        // Frames, one of them bad, with an empty header between.
+        let (mut b, mut heads) = (vec![], vec![]);
+        for (len, bad) in [(60, 0), (0, 0), (1514, 0), (99, 1 << 29), (61, 0)] {
+            b.extend(frame(len));
+            b.resize(b.len().next_multiple_of(8), 0);
+            heads.extend(((len as u32) << 16 | bad).to_le_bytes());
+        }
+        let end = 5 | (b.len() as u32) << 16;
+        b.extend(heads);
+        b.extend(end.to_le_bytes());
+        let mut got = vec![];
+        unwrap(Kind::Ax179, &mut Carry::new(), &b, &mut |f| got.push(f.to_vec()));
+        assert_eq!(got, [60, 1514, 61].map(frame));
+        // Anything else at the end of it, and a stream of anything.
+        let (mut x, mut carry) = (1u32, Carry::new());
+        for i in 0..200_000 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = b.len();
+            b[n - 1 - (x >> 16) as usize % 24] = (x >> 24) as u8;
+            unwrap(Kind::Ax179, &mut Carry::new(), &b[(x >> 3) as usize % n * (i % 2)..], &mut |_| {});
+            unwrap(Kind::Ax772, &mut carry, &[x as u8, (x >> 8) as u8 & 7, !x as u8, !(x >> 8) as u8, 1, 2][..(x >> 20) as usize % 7], &mut |_| {});
+        }
     }
 
     /// Whatever a device sends: nothing outside the transfer is read, and
@@ -391,7 +513,7 @@ mod tests {
                     out[(x >> 8) as usize % 48] = (x >> 24) as u8;
                 }
                 let mut frames = 0;
-                unwrap(kind, &out[..n - (x as usize >> 4) % 90], &mut |_| frames += 1);
+                unwrap(kind, &mut Carry::new(), &out[..n - (x as usize >> 4) % 90], &mut |_| frames += 1);
                 assert!(frames <= BUF / 44);
             }
         }
@@ -399,7 +521,7 @@ mod tests {
         wrap(Kind::Ncm, Layout::PLAIN, 0, 512, &[1; 100], &mut out).unwrap();
         out[18] = 12;
         let mut frames = 0;
-        unwrap(Kind::Ncm, &out, &mut |_| frames += 1);
+        unwrap(Kind::Ncm, &mut Carry::new(), &out, &mut |_| frames += 1);
         assert_eq!(frames, 4);
     }
 }
