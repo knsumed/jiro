@@ -114,6 +114,12 @@ pub fn program_may_write(path: &str) -> bool {
     !matches!(rest, Some(r) if r.is_empty() || r.starts_with('/'))
 }
 
+/// May a program drag what it asked `kind` of to another's window, which reads
+/// it as itself? One the user did not start, only a file it can read.
+pub fn may_drag(trusted: bool, path: &str, kind: Result<jfs::Kind, jfs::Error>) -> bool {
+    trusted || !is_private(path) && matches!(kind, Ok(jfs::Kind::File | jfs::Kind::Link))
+}
+
 /// Programs may delete or move any file or folder they may write, but
 /// arcane's own folders and where the sticks are.
 pub fn program_may_remove(path: &str) -> bool {
@@ -213,6 +219,16 @@ mod tests {
         let mut none = [0u8; 0];
         assert_eq!(list_lines("/", &mut none, each), Some(41));
         assert_eq!(list_lines("/nothing", &mut buf, |_| false), None);
+    }
+
+    #[test]
+    fn a_program_drags_only_what_it_reads() {
+        use jfs::{Error, Kind};
+        // A folder may hold what it may not read.
+        for (kind, may) in [(Ok(Kind::File), true), (Ok(Kind::Folder), false), (Err(Error::Protected), false), (Err(Error::NotFound), false)] {
+            assert_eq!((may_drag(false, "/a", kind), may_drag(true, "/a", kind)), (may, true));
+        }
+        assert!(!may_drag(false, PRIVATE[0], Ok(Kind::File)));
     }
 
     #[test]

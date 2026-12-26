@@ -1002,7 +1002,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         SYS_CAMERA => crate::camera::call(a1, a2, user_room(s, a2).filter(|_| a1 == 2)),
         SYS_DRAG => match (user_path(s, a1), user_text(s, a2), user_bytes(s, a3)) {
-            (Some(p), Some(openers), Some(px)) if ui::carry::start(sched::current_id(), p, openers, px) => 0,
+            (Some(p), Some(openers), Some(px)) if fs::may_drag(sched::trusted(), p.as_str(), files().info(p.as_str()).map(|i| i.kind)) && ui::carry::start(sched::current_id(), p, openers, px) => 0,
             _ => FAIL,
         },
         // Once, and only for the program whose window it was dropped on.
