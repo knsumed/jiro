@@ -216,7 +216,7 @@ fn load() {
         s.load = Some(l);
         crate::hcd::radio_pump(sched::now_ms());
         crate::xhci::radio_pump(sched::now_ms());
-        clock::delay_us(50);
+        clock::delay_us(firmware::REST_US);
     }
 }
 
@@ -300,9 +300,10 @@ pub fn play(volume: Option<u8>, mix: &mut dyn FnMut(&mut [i16], u8)) -> Option<H
     host()?.0.play(clock::us_since(0), volume, mix)
 }
 
-/// Every timer tick, as `usb::record`: the microphone of a headset.
-pub fn record(listen: bool, mut hear: impl FnMut(&[i16])) -> bool {
-    host().is_some_and(|(h, w)| h.record(listen, &mut hear, w))
+/// Every timer tick, as `usb::record`: the microphone of a headset. `held`:
+/// a program that listened may go on.
+pub fn record(listen: bool, held: bool, mut hear: impl FnMut(&[i16])) -> bool {
+    host().is_some_and(|(h, w)| h.record(listen, held, &mut hear, w))
 }
 
 pub fn hears() -> bool {

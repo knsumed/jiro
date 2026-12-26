@@ -11,8 +11,9 @@ use crate::bt::voice::Voice;
 /// How long (ms) after the sound arcane asks for the line itself: most
 /// headsets do.
 const LINE_MS: u64 = 3_000;
-/// How long the microphone stays on once no program listens: the next may
-/// come at once.
+/// How long the link for the microphone stays once a program that keeps it
+/// does not listen: it may go on at once. What is heard then is given to
+/// nobody.
 const LINGER_MS: u64 = 1_500;
 const OFFER_MS: u64 = 3_000;
 const LINK_MS: u64 = 10_000;
@@ -148,7 +149,7 @@ impl Host {
                 Did::Battery(_) => self.changed = true,
                 Did::Codec(wide) => {
                     let handle = self.links[i].as_ref().map(|l| l.handle);
-                    if self.talk.as_ref().is_some_and(|t| Some(t.handle) == handle && t.step == Step::Offered) {
+                    if self.wanted() && self.talk.as_ref().is_some_and(|t| Some(t.handle) == handle && t.step == Step::Offered) {
                         self.ask_link(wide, 0);
                     }
                 }
@@ -211,14 +212,21 @@ impl Host {
         self.links[i].as_ref().is_some_and(|l| self.talk.as_ref().is_some_and(|t| t.handle == l.handle))
     }
 
+    /// The microphone may be on.
+    fn wanted(&self) -> bool {
+        self.listened.is_some_and(|t| self.now.saturating_sub(t) < LINGER_MS)
+    }
+
     /// From the timer: `hear` gets what the microphone heard, if a program
-    /// listens. False if there is none.
-    pub fn record(&mut self, listen: bool, hear: &mut dyn FnMut(&[i16]), w: &mut dyn World) -> bool {
+    /// listens; `held`: one has it, and may go on. False if there is none.
+    pub fn record(&mut self, listen: bool, held: bool, hear: &mut dyn FnMut(&[i16]), w: &mut dyn World) -> bool {
         let now = self.now;
         if listen {
             self.listened = Some(now);
+        } else if !held {
+            self.listened = None;
         }
-        let wanted = self.listened.is_some_and(|t| now.saturating_sub(t) < LINGER_MS);
+        let wanted = self.wanted();
         let at = self.headset();
         if let Some(t) = self.talk.as_mut() {
             let late = now.saturating_sub(t.since);
@@ -231,6 +239,7 @@ impl Host {
                         w.log(format_args!("bluetooth: microphone off"));
                     }
                 }
+                Step::Offered if !wanted => self.end_talk(),
                 Step::Offered if late > OFFER_MS => self.ask_link(false, 0),
                 Step::Asked(_) if late > LINK_MS => self.no_talk(w),
                 Step::Ending(_) if late > LINK_MS => self.end_talk(),
@@ -270,6 +279,9 @@ impl Host {
     pub(super) fn link_refused(&mut self, why: u8, w: &mut dyn World) {
         let Some((Step::Asked(way), wide, handle)) = self.talk.as_ref().map(|t| (t.step, t.voice.wide, t.handle)) else { return };
         w.log(format_args!("bluetooth: no link for the microphone (mSBC: {}, way {}): {:#04x}", wide, way, why));
+        if !self.wanted() {
+            return self.end_talk();
+        }
         if way + 1 < if wide { WIDE.len() } else { NARROW.len() } {
             return self.ask_link(wide, way + 1);
         }
@@ -290,9 +302,12 @@ impl Host {
             self.link_refused(status, w);
             return Some(());
         }
-        let now = self.now;
-        let Some(t) = self.talk.as_mut().filter(|t| matches!(t.step, Step::Asked(_))) else {
+        let (now, wanted) = (self.now, self.wanted());
+        let Some(t) = self.talk.as_mut().filter(|t| wanted && matches!(t.step, Step::Asked(_))) else {
             // Nobody waits for it any more.
+            if self.talk.as_ref().is_some_and(|t| matches!(t.step, Step::Asked(_))) {
+                self.end_talk();
+            }
             self.command(hci::DISCONNECT, &[&link.to_le_bytes(), &[hci::USER_ENDED]]);
             return Some(());
         };

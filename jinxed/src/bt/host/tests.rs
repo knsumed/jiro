@@ -848,7 +848,7 @@ fn a_headset_is_heard() {
         heard.clear();
         for _ in 0..n {
             b.run(1);
-            assert!(b.h.record(on, &mut |s| heard.extend(s.to_vec()), &mut b.w));
+            assert!(b.h.record(on, true, &mut |s| heard.extend(s.to_vec()), &mut b.w));
         }
         heard.clone()
     };
@@ -910,6 +910,41 @@ fn a_headset_is_heard() {
     assert_eq!((b.told(hci::SYNCHRONOUS_CONNECTION), b.h.talk.is_none()), (None, true));
     listens(&mut b, true, 200);
     assert!(b.h.talk.is_some());
+    // The program goes before the headset answers, while its link is on its
+    // way, or while it is heard: nothing is opened, or it is closed at once.
+    let leaves = |b: &mut Bench| {
+        for _ in 0..2 {
+            b.run(1);
+            b.h.record(false, false, &mut |_| panic!("it is heard"), &mut b.w);
+        }
+    };
+    b.told.clear();
+    leaves(&mut b);
+    says(&mut b, "AT+BCS=1\r");
+    b.run(400);
+    leaves(&mut b);
+    assert_eq!((b.told(hci::SYNCHRONOUS_CONNECTION), b.h.talk.is_none()), (None, true));
+    for status in [0, 0x1A] {
+        listens(&mut b, true, 1);
+        says(&mut b, "AT+BCS=1\r");
+        b.run(1);
+        assert!(b.told(hci::SYNCHRONOUS_CONNECTION).is_some());
+        leaves(&mut b);
+        came(&mut b, status);
+        b.run(1);
+        assert_eq!((b.h.voice(), b.h.talk.is_none(), b.told(hci::SYNCHRONOUS_CONNECTION)), (None, true, None));
+        assert_eq!(b.told(hci::DISCONNECT).map(|d| d[0]), (status == 0).then_some(0x50));
+    }
+    listens(&mut b, true, 1);
+    says(&mut b, "AT+BCS=1\r");
+    b.run(1);
+    came(&mut b, 0);
+    assert_eq!(b.h.voice(), Some((0x50, false)));
+    leaves(&mut b);
+    assert_eq!((b.told(hci::DISCONNECT).unwrap()[..2].to_vec(), b.h.voice()), (vec![0x50, 0], None));
+    b.event(0x05, &[0, 0x50, 0, 0x16]);
+    listens(&mut b, true, 1);
+    assert!(b.h.talk.is_some());
     // It goes in the middle of it.
     b.event(0x05, &[0, 0x40, 0, 8]);
     assert!(b.h.talk.is_none() && !b.h.hears());
@@ -945,7 +980,7 @@ fn a_headset_that_waits_is_called() {
     far.hears(&mut b, ours + 0x30, ours);
     // An old one: no codecs, no question about them.
     assert!(far.says(&mut b, ours, "AT+BRSF=24\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r").ends_with("|OK|"));
-    assert!(b.h.record(true, &mut |_| {}, &mut b.w));
+    assert!(b.h.record(true, true, &mut |_| {}, &mut b.w));
     b.run(1);
     assert_eq!(b.told(hci::SYNCHRONOUS_CONNECTION).unwrap()[10..], [12, 0, 0x60, 0, 2, 0x80, 3]);
 }

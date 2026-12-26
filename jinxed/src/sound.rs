@@ -231,10 +231,10 @@ pub fn tick() {
     // A headset's microphone comes before the PC's, and first that of the
     // one that plays.
     let phones_first = o.playing == Some(Output::Bluetooth);
-    let phones_hear = phones_first && bluetooth::record(listen, snd::hear);
+    let phones_hear = phones_first && bluetooth::record(listen, snd::held(), snd::hear);
     let mut own = !usb::record(listen && !phones_hear, snd::hear) && listen && !phones_hear;
     if !phones_first {
-        own &= !bluetooth::record(own, snd::hear);
+        own &= !bluetooth::record(own, snd::held(), snd::hear);
     }
     match card() {
         Some(Card::Hda(c)) => c.record(own, snd::hear),
