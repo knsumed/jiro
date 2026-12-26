@@ -364,6 +364,7 @@ fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     for (place, c) in nics()[..USB].iter_mut().zip(found) {
         *place = Some(Nic::new(c));
     }
+    crate::iwl::init(frames, ram);
     frames.keep(kept);
     let now = choose(&links(), None);
     unsafe { *addr_of_mut!(NOW) = now };

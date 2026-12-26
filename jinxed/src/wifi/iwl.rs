@@ -721,7 +721,7 @@ pub async fn run<H: Host>(c: &Card<H>) {
             Stop::Switch => (State::Switch, 0),
             Stop::NoFile(f) => {
                 if !core::mem::replace(&mut missing, true) {
-                    c.h.say(format_args!("{} is not on the disk (tools/make-wifi.sh gets it)", f));
+                    c.h.say(format_args!("{} is not on the disk (tools/make-wifi-intel.sh gets it)", f));
                 }
                 (State::NoFile(f), 10_000)
             }

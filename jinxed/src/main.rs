@@ -47,6 +47,7 @@ mod xhci;
 mod hcd;
 mod input;
 mod i2cbus;
+mod iwl;
 mod kept;
 mod media;
 mod r8169;

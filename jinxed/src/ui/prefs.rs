@@ -467,7 +467,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
         (key!("nvidia gpu"), "", false),
-        (key!("wi-fi"), "ath9k_htc", wifi::card().is_some()),
+        (key!("wi-fi"), if crate::iwl::there() { "iwx" } else { "ath9k_htc" }, wifi::card().is_some()),
         (key!("bluetooth"), "USB (HCI)", crate::bluetooth::there()),
     ]
 }

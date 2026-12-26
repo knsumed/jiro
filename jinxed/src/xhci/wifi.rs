@@ -366,7 +366,9 @@ fn parts() -> Option<(&'static mut Xhci, Wifi)> {
 pub fn step(mut deliver: impl FnMut(&[u8])) {
     // The disk may be on this controller too, whose events for the adapter
     // are only kept while it is in its place: read before, written after.
-    if all().all(|x| x.wifi.is_none()) {
+    let none = all().all(|x| x.wifi.is_none());
+    crate::iwl::step(none, &mut deliver);
+    if none {
         return;
     }
     known();
@@ -465,7 +467,7 @@ fn begin(k: &mut Kept, now: u64) {
     });
 }
 
-fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> &'static mut dyn Future<Output = ()> {
+pub fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> &'static mut dyn Future<Output = ()> {
     let at = at as *mut F;
     // SAFETY: the caller's frames, big enough, and nothing else is in them.
     unsafe {
@@ -623,7 +625,7 @@ pub(super) fn sleeps(x: &mut Xhci) {
 
 /// The adapter and its station, for what the user asks.
 fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
-    let (x, mut w) = parts()?;
+    let Some((x, mut w)) = parts() else { return crate::iwl::with(f) };
     let r = kept().filter(|_| w.stage == Stage::Run).and_then(|k| {
         let chip = k.chip();
         Some(f(k.station.as_mut()?, &mut Way { chip, w: &mut w, db: x.db }))
@@ -635,7 +637,10 @@ fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
 /// The card, for `netdev`: which one, and on which network, of all since
 /// boot, and its address.
 pub fn card() -> Option<(u32, Mac)> {
-    let w = all().find_map(|x| x.wifi.as_ref()).filter(|w| w.stage == Stage::Run)?;
+    let Some(w) = all().find_map(|x| x.wifi.as_ref()) else { return crate::iwl::card() };
+    if w.stage != Stage::Run {
+        return None;
+    }
     let k = kept()?;
     Some((k.gen.max(w.gen), k.station.as_ref()?.mac))
 }
@@ -700,6 +705,9 @@ fn lack(what: &mut Buf<64>) -> &'static str {
                 key!("the Wi-Fi adapter stopped working:")
             }
         };
+    }
+    if let Some(why) = crate::iwl::lack(what) {
+        return why;
     }
     let card = || {
         pci::devices().find_map(|d| {

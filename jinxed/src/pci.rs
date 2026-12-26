@@ -82,7 +82,7 @@ impl Device {
     }
 
     /// Where its capability `id` is.
-    fn capability(&self, id: u8) -> Option<u8> {
+    pub fn capability(&self, id: u8) -> Option<u8> {
         if self.read(4) >> 16 & 1 << 4 == 0 {
             return None;
         }
