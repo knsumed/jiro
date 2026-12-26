@@ -30,6 +30,9 @@ impl Os for Fake {
         names.dedup();
         (!names.is_empty()).then_some(names)
     }
+    fn keep(&mut self, text: &str) {
+        self.files.insert(KEPT.into(), text.into());
+    }
     fn open(&mut self, path: &str) -> Option<Box<dyn jaudio::Source>> {
         Some(Box::new(self.files.get(path)?.clone()))
     }
@@ -157,6 +160,28 @@ fn the_volume_is_heard() {
     m.event(Event::Release { x: 0, y: 0 });
     ticks(&mut m, 60);
     assert_eq!(m.os.heard.last(), Some(&[250, 250]), "a quarter of the height");
+}
+
+#[test]
+fn volume_shuffle_and_repeat_are_remembered() {
+    let mut m = music("/m");
+    ticks(&mut m, 1);
+    assert!(!m.os.files.contains_key(KEPT), "nothing changed");
+    let r = m.loudness();
+    m.event(Event::Click { x: r.x + r.w / 2, y: r.y + 1 });
+    ticks(&mut m, 1);
+    assert!(!m.os.files.contains_key(KEPT), "still held");
+    m.event(Event::Release { x: 0, y: 0 });
+    m.act(Act::Shuffle);
+    m.act(Act::Repeat);
+    ticks(&mut m, 1);
+    assert_eq!(m.os.files[KEPT], b"volume 50\nshuffle on\nrepeat all\n");
+    let mut m = Music::new(m.os, "/m", 900, 600, look::JINX);
+    assert_eq!((m.volume, m.shuffle, m.repeat, m.order.len()), (50, true, Repeat::All, 4));
+    // A file that someone spoilt.
+    m.os.files.insert(KEPT.into(), b"volume 900\nrepeat \xff\nx".to_vec());
+    let m = Music::new(m.os, "/m", 900, 600, look::JINX);
+    assert_eq!((m.volume, m.shuffle, m.repeat), (100, false, Repeat::Off));
 }
 
 #[test]

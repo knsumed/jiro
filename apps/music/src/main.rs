@@ -37,6 +37,8 @@ pub trait Os {
     fn play(&mut self, frames: &[[i16; 2]], held: bool, anew: bool) -> Option<(usize, usize)>;
     fn time_ms(&mut self) -> u64;
     fn random(&mut self) -> u64;
+    /// The settings file is `text`, and no more.
+    fn keep(&mut self, text: &str);
     /// Shows a title over the other windows, in place of the one before.
     fn tell(&mut self, title: &str, artist: &str);
 }
@@ -80,6 +82,11 @@ impl Os for Jinxed {
     }
     fn random(&mut self) -> u64 {
         jrt::sys::random().map_or(0, u64::from_le_bytes)
+    }
+    fn keep(&mut self, text: &str) {
+        // Refused when it is there already.
+        let _ = jrt::sys::make_folder("/arcane/home/.music");
+        jrt::sys::write_file(app::KEPT, text.as_bytes());
     }
     fn tell(&mut self, title: &str, artist: &str) {
         let old = self.told.map_or(String::new(), |id| alloc::format!("\nreplace\t{id}"));
