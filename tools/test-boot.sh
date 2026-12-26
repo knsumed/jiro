@@ -5265,7 +5265,7 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
   jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
   wifi_start
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_DISK=build/wifi-glass.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh $(mouse 785,755 click pause2 260,313 click pause2 shot:wifi-none-1) \
+  BOOT_VGA=std BOOT_DISK=build/wifi-glass.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh until:jyu%:ready pause4 $(mouse 785,755 click pause2 260,313 click pause2 shot:wifi-none-1) \
     usb:wifi=gone pause2 usb:wifi=ids:0bdab711 usb:wifi=back pause4 shot:wifi-none-2
   air_end wifi-none
   serial_has wifi-none "wifi: 0cf3:9271 needs /arcane/system/firmware/htc_9271.fw, which is not on the disk (tools/make-wifi.sh gets it)"
