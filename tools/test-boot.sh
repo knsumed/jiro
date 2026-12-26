@@ -5264,6 +5264,45 @@ else
   echo "SKIP [wifi-realtek] no programs for the adapters (tools/make-wifi.sh), or no Python with cryptography"
 fi
 
+# wifi-mediatek: MediaTek's stick, made of software too (tests/usb/mtwifi.py):
+# WPA3, a hostile neighbour, transfers that lie, a program that breaks down,
+# WPA2 on 5 GHz, a hidden network, unplugged, a suspend; then the same chip of
+# another maker, and one without its program.
+if [ -f build/wifi-mediatek/WIFI_RAM_CODE_MT7961_1.bin ] && python3 tests/usb/wifi.py check; then
+  wifi_card="-device qemu-xhci,id=x $(usb_redir wifi bus=x.0,port=1)"
+  wifi_start 7961
+  cp build/arcane-disk.img build/wifi-mt.img
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=500 BOOT_DISK=build/wifi-mt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-7961 until:now:mt7921 \
+    $(keys 'wifi join home "battery staple"') until:gateway:10.9.0.1 $(keys "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt \
+    usb:wifi=fastest usb:wifi=attack pause45 usb:wifi=junk pause12 usb:wifi=breaks until:broke:down pause20 \
+    $(keys 'wifi hidden cellar "correct horse"') until:on:cellar pause3 $(keys 'wifi join upstairs "correct horse"') until:on:upstairs pause3 \
+    usb:wifi=gone pause2 usb:wifi=back pause20 $(keys "suspend") $(wake) until:awake:after pause20 $(keys "wifi" "run ping 10.9.0.1") pause6
+  air_end wifi-7961
+  for line in "wifi: 0e8d:7961 works, 02:15:6d:01:02:03" "wifi: on home (02:00:00:00:09:01, WPA3)" "network: now mt7921 (wi-fi)" "320000 bytes saved in big.txt" \
+    "stopped: its program broke down (at \"the radio works\", chip 79610010, program 2024" "wifi: on cellar (" "wifi: on upstairs (02:00:00:00:09:08, WPA2)" "answer from 10.9.0.1 in " "suspend: awake after"; do
+    serial_has wifi-7961 "$line"
+  done
+  count wifi-7961 -ge "$(grep -c "0e8d:7961 works" build/wifi-7961.serial)" 4 "times it started"
+  serial_lacks wifi-7961 "battery staple\|correct horse"
+  for line in "attack: message 3 again" "after 6000 frames of nonsense: 1" "attack: done" "junk: it still answers" "it chooses the rate"; do air_has wifi-7961 "$line"; done
+  wifi_start a8000
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-mt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-a8000 until:gateway:10.9.0.1 pause2 $(keys "run ping 10.9.0.1") pause3
+  air_end wifi-a8000
+  serial_has wifi-a8000 "wifi: 0846:9060 works, 02:15:6d:01:02:03"
+  serial_has wifi-a8000 "answer from 10.9.0.1 in "
+  cp -r build/root build/wifi-root && rm build/wifi-root/arcane/system/firmware/WIFI_RAM_CODE_MT7961_1.bin.z
+  jfs/target/release/mkjfs build/wifi-mt.img build/wifi-root >/dev/null
+  wifi_start 7961
+  BOOT_DISK=build/wifi-mt.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-mt-none until:make-wifi-mediatek.sh pause4
+  air_end wifi-mt-none
+  serial_has wifi-mt-none "wifi: 0e8d:7961 needs /arcane/system/firmware/WIFI_RAM_CODE_MT7961_1.bin.z, which is not on the disk (tools/make-wifi-mediatek.sh gets it)"
+  rm -rf build/wifi-root build/wifi-mt.img
+else
+  echo "SKIP [wifi-mediatek] no program for the adapter (tools/make-wifi-mediatek.sh), or no Python with cryptography"
+fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

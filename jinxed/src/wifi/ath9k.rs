@@ -764,7 +764,7 @@ fn rates(p: &Peer) -> [u8; 72] {
     r[..2].copy_from_slice(&[1, 1]);
     let n = p.rates.len as usize;
     r[8] = p.rates.len;
-    r[9..9 + n].copy_from_slice(&p.rates.r[..n]);
+    r[9..9 + n].iter_mut().zip(&p.rates.r).for_each(|(to, r)| *to = r & 0x7F);
     r[9..9 + n].sort_unstable();
     if p.ht {
         r[7] = 8;

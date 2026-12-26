@@ -1227,6 +1227,19 @@ fn the_right_file_for_each_chip() {
     assert_eq!(file(0x7E40, 0x440, 0x10_D000), None);
 }
 
+/// The access point marks its basic rates (0x80), which the cards are not told.
+#[test]
+fn marked_rates_are_the_same_rates() {
+    let peer = |r: &[u8]| {
+        let mut rates = frame::Rates { len: r.len() as u8, ..frame::Rates::default() };
+        rates.r[..r.len()].copy_from_slice(r);
+        Peer { bssid: AP, aid: 1, rates, ht: false, short_slot: true, short_preamble: true, interval: 100 }
+    };
+    let (marked, plain) = (peer(&[0x82, 0x84, 0x8B, 0x96, 12, 0x98, 24, 108]), peer(&[2, 4, 11, 22, 12, 24, 24, 108]));
+    assert_eq!((air::rates(&marked, true), air::rates(&marked, false)), (air::rates(&plain, true), air::rates(&plain, false)));
+    assert_eq!((air::rates(&marked, true), air::rates(&marked, false)), (0b1000_0101_1111, 0b1000_0101_0000));
+}
+
 fn goes_through(mut w: World, m: Fake) {
     assert!(w.st.online());
     // The card knows, and chooses the speed of what follows.

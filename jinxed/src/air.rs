@@ -1,8 +1,8 @@
 //! Wi-Fi for the rest of jinxed, whichever adapter is there: the station
 //! (`jinxed::wifi::station`), the networks the user knows, and what the
 //! settings, jsh and `netdev` ask. The adapters' own drivers only move bytes:
-//! `xhci::wifi` those on USB, `rtw` Realtek's cards, `iwl` Intel's. One adapter
-//! at a time, in that order.
+//! `xhci::wifi` those on USB, `rtw` Realtek's cards, `mtw` MediaTek's, `iwl`
+//! Intel's. One adapter at a time, in that order.
 
 use core::fmt::Write;
 use core::future::Future;
@@ -21,7 +21,7 @@ use lang::key;
 use crate::serial::Echo;
 use crate::usbbus::next_gen;
 use crate::xhci::wifi as usb;
-use crate::{disk, iwl, pci, rtw, sched};
+use crate::{disk, iwl, mtw, pci, rtw, sched};
 
 const PAGE: u64 = 4096;
 
@@ -66,7 +66,7 @@ fn make() -> Option<()> {
 
 /// Whether there is an adapter with a driver.
 fn there() -> bool {
-    usb::there() || rtw::there() || iwl::there()
+    usb::there() || rtw::there() || mtw::there() || iwl::there()
 }
 
 /// The adapter is gone, is broken, or starts again.
@@ -105,6 +105,59 @@ pub fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> Pin<&'static mut 
     unsafe {
         at.write(f);
         Pin::new_unchecked(&mut *at)
+    }
+}
+
+/// MediaTek's files (`jinxed::wifi::unpack`), unpacked while a chip
+/// takes them: both at once, as an adapter on USB must not wait for a disk
+/// that is there too.
+static mut FILES: [Option<(&'static str, u64, usize)>; 2] = [None; 2];
+/// More than any of them; the frames are given back after the start.
+const FILE_MAX: usize = 4 << 20;
+
+/// The length of `name` unpacked, 0 if it is damaged. None: it is not there.
+pub fn unpack(name: &'static str) -> Option<u32> {
+    // SAFETY: jinxed runs one thing at a time, and this is only for `FILES`.
+    let files = unsafe { &mut *addr_of_mut!(FILES) };
+    if let Some(f) = files.iter().flatten().find(|f| f.0 == name) {
+        return Some(f.2 as u32);
+    }
+    let mut b = [0; 4];
+    let len = match disk::files().read(name, 0, &mut b) {
+        Ok(n) if n >= 4 => u32::from_le_bytes(b) as usize,
+        Ok(_) => return Some(0),
+        Err(_) => return None,
+    };
+    let Some(free) = files.iter_mut().find(|f| f.is_none()).filter(|_| (1..=FILE_MAX).contains(&len)) else { return Some(0) };
+    let pages = (len as u64).div_ceil(PAGE);
+    let Some(at) = crate::process::frames().alloc_contiguous(pages) else { return Some(0) };
+    // SAFETY: frames of its own, identity-mapped.
+    let out = unsafe {
+        core::ptr::write_bytes(at as *mut u8, 0, len);
+        core::slice::from_raw_parts_mut(at as *mut u8, len)
+    };
+    if !jinxed::wifi::unpack(|from, b| disk::files().read(name, from, b).ok(), out) {
+        crate::process::frames().free_contiguous(at, pages);
+        return Some(0);
+    }
+    *free = Some((name, at, len));
+    Some(len as u32)
+}
+
+/// What is from `at` on in the unpacked file `name`.
+pub fn unpacked(name: &str, at: u32) -> &'static [u8] {
+    // SAFETY: as in `unpack`; who asks copies it at once.
+    let files = unsafe { &*addr_of_mut!(FILES) };
+    let Some(f) = files.iter().flatten().find(|f| f.0 == name) else { return &[] };
+    unsafe { core::slice::from_raw_parts(f.1 as *const u8, f.2) }.get(at as usize..).unwrap_or(&[])
+}
+
+/// The files are not needed any more.
+pub fn packed() {
+    for f in unsafe { &mut *addr_of_mut!(FILES) }.iter_mut() {
+        if let Some((_, at, len)) = f.take() {
+            crate::process::frames().free_contiguous(at, (len as u64).div_ceil(PAGE));
+        }
     }
 }
 
@@ -186,16 +239,21 @@ pub fn step(mut deliver: impl FnMut(&[u8])) {
     // only kept while it is in its place: read before, written after.
     known();
     // An adapter on USB goes before the card that is in the PC.
-    if usb::there() || rtw::there() {
+    if usb::there() || rtw::there() || mtw::there() {
         iwl::step(false, &mut |_| {});
     }
     let changed = if usb::there() {
         if rtw::runs() {
             rtw::stop();
         }
+        if mtw::runs() {
+            mtw::stop();
+        }
         usb::step(&mut deliver)
     } else if rtw::there() {
         rtw::step(&mut deliver)
+    } else if mtw::there() {
+        mtw::step(&mut deliver)
     } else {
         iwl::step(true, &mut deliver)
     };
@@ -215,6 +273,8 @@ fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
         usb::with(&mut ask);
     } else if rtw::there() {
         rtw::with(&mut ask);
+    } else if mtw::there() {
+        mtw::with(&mut ask);
     } else {
         iwl::with(&mut ask);
     }
@@ -224,7 +284,7 @@ fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
 /// The card, for `netdev`: which one, and on which network, of all since
 /// boot, and its address.
 pub fn card() -> Option<(u32, Mac)> {
-    let k = kept().filter(|_| usb::runs() || !usb::there() && (rtw::runs() || iwl::runs()))?;
+    let k = kept().filter(|_| usb::runs() || !usb::there() && (rtw::runs() || mtw::runs() || iwl::runs()))?;
     Some((k.gen, k.station.as_ref()?.mac))
 }
 
@@ -281,7 +341,7 @@ pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
 
 /// Why no network can be joined, and what that is about.
 fn lack(what: &mut Buf<64>) -> &'static str {
-    if !usb::there() && !rtw::there() {
+    if !usb::there() && !rtw::there() && !mtw::there() {
         if let Some(why) = iwl::lack(what) {
             return why;
         }

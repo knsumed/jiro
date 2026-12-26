@@ -13,9 +13,26 @@ pub mod iwl;
 pub mod keys;
 pub mod known;
 pub mod sae;
+pub mod mediatek;
 pub mod realtek;
 pub mod station;
 pub mod unknown;
+
+/// Fills `out` from a file as tools/make-wifi-*.sh pack them: 4 bytes, the
+/// length of `out`, then a zlib stream. `read` gives the file from a byte on.
+pub fn unpack(mut read: impl FnMut(u32, &mut [u8]) -> Option<usize>, out: &mut [u8]) -> bool {
+    let mut b = [0; 1024];
+    let (mut at, mut n, mut i) = (4u32, 0, 0);
+    let bytes = core::iter::from_fn(|| {
+        if i == n {
+            n = read(at, &mut b)?.min(b.len());
+            (at, i) = (at.checked_add(n as u32)?, 0);
+        }
+        i += 1;
+        b[..n].get(i - 1).copied()
+    });
+    crate::image::inflate::zlib(bytes, out) == Ok(out.len())
+}
 
 pub use crate::net::Mac;
 

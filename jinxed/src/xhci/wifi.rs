@@ -1,5 +1,5 @@
-//! USB Wi-Fi adapters: the bytes between `jinxed::wifi::ath9k` (Atheros) or
-//! `jinxed::wifi::realtek`, which know what they mean, and the adapter's
+//! USB Wi-Fi adapters: the bytes between `jinxed::wifi::ath9k` (Atheros),
+//! `jinxed::wifi::realtek` or `jinxed::wifi::mediatek`, which know what they mean, and the adapter's
 //! pipes and registers; its program, from the disk; for the station (`air`)
 //! on top. One adapter at a time. Everything runs from `step`, once a tick and while a
 //! program waits for the network.
@@ -11,8 +11,9 @@ use core::ptr::NonNull;
 use core::task::{Context, Waker};
 
 use jinxed::wifi::ath9k::{self, End, AIR, OUT_MAX, PART, PROGRAM_AT, PROGRAM_MAX, PROGRAM_START};
+use jinxed::wifi::mediatek::{self, usb as mtk, Pipe as Way2};
 use jinxed::wifi::realtek::{self, Model, Op, Wires};
-use jinxed::wifi::station::{Peer, Radio};
+use jinxed::wifi::station::{Peer, Radio, ASK_UP_TO, CHANNELS};
 
 use super::*;
 use crate::air::{self, trouble, Id, Trouble};
@@ -28,6 +29,8 @@ const _: () = assert!(realtek::AIR == AIR && realtek::OUT_MAX == OUT_MAX && real
 /// slot when an adapter is faster than that.
 const RX: usize = 6;
 const TOLD: usize = 8;
+/// MediaTek's have one frame or event in each transfer: a page is enough.
+const PAGES: usize = RX * AIR_PAGES;
 const TX: usize = 16;
 const AIR_PAGES: usize = AIR / PAGE as usize;
 /// The longest answer, and how long a tick waits for answers
@@ -49,13 +52,14 @@ const WORK_US: u64 = 2000;
 pub enum Kind {
     Ath,
     Rtl(Model),
+    Mtk(mediatek::Model),
 }
 
 pub fn driven(vendor: u16, product: u16) -> Option<Kind> {
     if ath9k::is_it(vendor, product) {
         return Some(Kind::Ath);
     }
-    realtek::usb(vendor, product).map(Kind::Rtl)
+    realtek::usb(vendor, product).map(Kind::Rtl).or_else(|| mtk::usb(vendor, product).map(Kind::Mtk))
 }
 
 /// What knows the chip: in frames of its own.
@@ -63,6 +67,7 @@ pub fn driven(vendor: u16, product: u16) -> Option<Kind> {
 enum Chip {
     Ath(&'static ath9k::Bus),
     Rtl(&'static realtek::Bus),
+    Mtk(&'static mediatek::Bus),
 }
 
 impl Chip {
@@ -70,6 +75,7 @@ impl Chip {
         match self {
             Chip::Ath(c) => c.set_now(now),
             Chip::Rtl(c) => c.set_now(now),
+            Chip::Mtk(c) => c.set_now(now),
         }
     }
 
@@ -77,6 +83,7 @@ impl Chip {
         match self {
             Chip::Ath(c) => c.fault(),
             Chip::Rtl(c) => c.fault(),
+            Chip::Mtk(c) => c.fault(),
         }
     }
 
@@ -84,6 +91,7 @@ impl Chip {
         match self {
             Chip::Ath(c) => c.mac(),
             Chip::Rtl(c) => c.mac(),
+            Chip::Mtk(c) => c.mac(),
         }
     }
 }
@@ -116,14 +124,16 @@ pub struct Wifi {
     stage: Stage,
     /// Atheros: answers in, commands out, frames in, frames out. Realtek:
     /// three for frames out, of which there may be less, but for `IN`.
+    /// MediaTek: commands, data and the program, frames and events in, and
+    /// management out.
     lanes: [Lane; 4],
     /// The size of the packets of frames in.
     mps: u32,
     told: [(u64, Option<u32>); TOLD],
     told_head: usize,
-    /// 16 KiB in one piece for each; its parts in the ring, and what came.
+    /// `slots` of it; the parts of each in the ring, and what came.
     air: u64,
-    rx: [([u64; AIR_PAGES], Option<u32>); RX],
+    rx: [([u64; AIR_PAGES], Option<u32>); PAGES],
     rx_head: usize,
     pages: [u64; TX / 2],
     tx: [u64; TX],
@@ -135,7 +145,7 @@ const TELL: usize = 0;
 const ASK: usize = 1;
 const IN: usize = 2;
 const OUT: usize = 3;
-/// Realtek's pipes out.
+/// Realtek's pipes out, and MediaTek's.
 const OUTS: [usize; 3] = [TELL, ASK, OUT];
 
 impl Wifi {
@@ -153,10 +163,24 @@ impl Wifi {
         self.ring(db, TELL);
     }
 
+    /// How many transfers in there are, and the room for each.
+    fn slots(&self) -> (usize, usize) {
+        if let Kind::Mtk(_) = self.kind { (PAGES, PAGE as usize) } else { (RX, AIR) }
+    }
+
+    /// What came in transfer `i`.
+    fn came(&self, i: usize) -> Option<&'static mut [u8]> {
+        let (len, room) = (self.rx[i].1? as usize, self.slots().1);
+        // SAFETY: the transfer ended: nobody writes there until `listen_air`,
+        // before which each of the callers is done with it.
+        Some(unsafe { core::slice::from_raw_parts_mut((self.air + (i * room) as u64) as *mut u8, len.min(room)) })
+    }
+
     fn listen_air(&mut self, db: u64, i: usize) {
-        let at = self.air + (i * AIR) as u64;
+        let room = self.slots().1;
+        let at = self.air + (i * room) as u64;
         let bufs: [u64; AIR_PAGES] = core::array::from_fn(|p| at + p as u64 * PAGE);
-        for (at, t) in self.rx[i].0.iter_mut().zip(ring::transfer(&bufs, AIR as u32, self.mps)) {
+        for (at, t) in self.rx[i].0.iter_mut().zip(ring::transfer(&bufs, room as u32, self.mps)) {
             *at = self.lanes[IN].ring.push(t);
         }
         self.rx[i].1 = None;
@@ -166,8 +190,9 @@ impl Wifi {
     /// Puts `len` bytes at `buf` into the pipe `lane`: where it is in the ring.
     fn push(&mut self, db: u64, lane: usize, buf: u64, len: usize) -> u64 {
         let at = self.lanes[lane].ring.push(Trb::new(ring::TYPE_NORMAL, buf, len as u32, 1 << 5));
-        if (len as u32).is_multiple_of(self.mps.max(1)) {
-            // Only a packet that is not full tells the adapter where it ends.
+        if (len as u32).is_multiple_of(self.mps.max(1)) && !matches!(self.kind, Kind::Mtk(_)) {
+            // Only a packet that is not full tells the adapter where it ends,
+            // but for MediaTek's, which read a length.
             self.lanes[lane].ring.push(Trb::new(ring::TYPE_NORMAL, buf, 0, 0));
         }
         self.ring(db, lane);
@@ -209,6 +234,7 @@ struct Kept {
     /// In their own frames: `task` holds on to one of them.
     ath: NonNull<ath9k::Bus>,
     rtl: NonNull<realtek::Bus>,
+    mtk: NonNull<mediatek::Bus>,
     /// The chip's life, polled: in its own frames, `room` bytes.
     task: Option<Pin<&'static mut dyn Future<Output = ()>>>,
     room: Option<(u64, u64)>,
@@ -224,6 +250,7 @@ impl Kept {
         match kind {
             Kind::Ath => Chip::Ath(unsafe { self.ath.as_ref() }),
             Kind::Rtl(_) => Chip::Rtl(unsafe { self.rtl.as_ref() }),
+            Kind::Mtk(_) => Chip::Mtk(unsafe { self.mtk.as_ref() }),
         }
     }
 }
@@ -231,6 +258,8 @@ impl Kept {
 static mut KEPT: Option<NonNull<Kept>> = None;
 /// When an adapter was started again last.
 static mut AGAIN: u64 = 0;
+/// The same for MediaTek's, since it was plugged in.
+static mut FALLS: mediatek::Falls = mediatek::Falls::new();
 
 fn kept() -> Option<&'static mut Kept> {
     // SAFETY: set once, to frames of its own that are never freed; borrows
@@ -250,6 +279,7 @@ impl Radio for Way<'_> {
         match self.chip {
             Chip::Ath(c) => c.tune(channel, peer),
             Chip::Rtl(c) => c.tune(channel, peer),
+            Chip::Mtk(c) => c.tune(channel, peer),
         }
     }
 
@@ -257,6 +287,7 @@ impl Radio for Way<'_> {
         match self.chip {
             Chip::Ath(c) => c.ready(),
             Chip::Rtl(c) => c.ready(),
+            Chip::Mtk(c) => c.ready(),
         }
     }
 
@@ -268,6 +299,7 @@ impl Radio for Way<'_> {
         let ready = match self.chip {
             Chip::Ath(c) => c.wrap(frame, data, to).map(|len| (OUT, len)),
             Chip::Rtl(c) => c.wrap(frame, data, to).map(|(pipe, len)| (OUTS[pipe], len)),
+            Chip::Mtk(c) => c.describe(frame, data).and_then(|d| Some((OUTS[mtk::lane(&d)], mtk::pack(Some(&d), frame, to)?))),
         };
         let Some((lane, len)) = ready else { return false };
         self.w.tx[i] = self.w.push(self.db, lane, buf, len);
@@ -278,6 +310,7 @@ impl Radio for Way<'_> {
         let room = match self.chip {
             Chip::Ath(c) => c.has_room(),
             Chip::Rtl(c) => c.has_room(),
+            Chip::Mtk(c) => c.has_room(),
         };
         room && self.w.tx.contains(&0)
     }
@@ -288,6 +321,20 @@ impl Radio for Way<'_> {
 
     fn random(&mut self, out: &mut [u8]) {
         crate::rng::bytes(out);
+    }
+
+    fn after(&self, channel: u8) -> Option<u8> {
+        if let Chip::Mtk(c) = self.chip { c.after(channel) } else { (channel < CHANNELS).then_some(channel + 1) }
+    }
+
+    fn asks(&self, channel: u8) -> bool {
+        if let Chip::Mtk(c) = self.chip { c.asks(channel) } else { channel <= ASK_UP_TO }
+    }
+
+    fn leave(&mut self) {
+        if let Chip::Mtk(c) = self.chip {
+            c.leave()
+        }
     }
 }
 
@@ -324,6 +371,10 @@ impl Xhci {
                 let out = out.map(|e| e.unwrap_or(NONE));
                 [out[0], out[1], into, out[2]]
             }
+            Kind::Mtk(_) => {
+                let (into, out) = mtk::ends(desc)?;
+                [out[0], out[1], into, out[2]]
+            }
         };
         let mut lane = |x: &mut Xhci, e: &End| {
             let m = x.state.page_for(frames, slot)?;
@@ -349,6 +400,7 @@ impl Xhci {
         let own = if ends[ASK].dci == 0 { [0, 2, 1, 3] } else { [0, 1, 2, 3] };
         let pipes = own.map(|i| Pipe { every: ends[i].every.map(|e| interval(at.speed, e)), ..Pipe::plain(ends[i].dci, ends[i].mps, &lanes[i].ring) });
         self.bulk_pipes(at, slot, input, 0, &pipes[..ends.iter().filter(|e| e.dci != 0).count()])?;
+        unsafe { *addr_of_mut!(FALLS) = mediatek::Falls::new() };
         self.wifi = Some(Wifi {
             slot,
             id,
@@ -361,7 +413,7 @@ impl Xhci {
             told: [(0, None); TOLD],
             told_head: 0,
             air,
-            rx: [([0; AIR_PAGES], None); RX],
+            rx: [([0; AIR_PAGES], None); PAGES],
             rx_head: 0,
             pages,
             tx: [0; TX],
@@ -373,11 +425,11 @@ impl Xhci {
 
     /// Endpoint 0, for the adapter's program and registers: 0x40 writes what
     /// is in `buf`, 0xC0 reads into it.
-    fn vendor(&mut self, w: &mut Wifi, way: u8, request: u8, value: u16, len: usize) -> bool {
+    fn vendor(&mut self, w: &mut Wifi, (way, request, value, index): (u8, u8, u16, u16), len: usize) -> bool {
         let Some(mut ep0) = w.ep0.take() else { return false };
         let data = (len > 0).then_some((w.buf, len as u16));
         // Its program may say that it runs before the request has ended.
-        let done = self.control_and(&mut ep0, w.slot, setup(way, request, value, 0, len as u16), data, |t| {
+        let done = self.control_and(&mut ep0, w.slot, setup(way, request, value, index, len as u16), data, |t| {
             if t.kind() == ring::TYPE_TRANSFER_EVENT && t.slot() == w.slot {
                 w.handle(t);
             }
@@ -389,6 +441,16 @@ impl Xhci {
     /// The adapter starts from nothing, and is found again by its port: when
     /// its program is stuck, or still runs from before this start.
     fn again(&mut self, w: &mut Wifi, now: u64) {
+        if let (Kind::Mtk(_), None) = (w.kind, w.bad) {
+            // SAFETY: jinxed runs one thing at a time.
+            match unsafe { &mut *addr_of_mut!(FALLS) }.again(now) {
+                Some(at) => w.stage = Stage::File(at),
+                None => {
+                    let _ = writeln!(crate::serial::Serial, "wifi: {} stopped too often, it stays off until it is plugged in again", w.name());
+                }
+            }
+            return;
+        }
         let last = unsafe { &mut *addr_of_mut!(AGAIN) };
         if w.kind != Kind::Ath {
             // `run` turns the chip off first. A pipe that is stuck stays so.
@@ -436,6 +498,11 @@ pub fn step(deliver: &mut dyn FnMut(&[u8])) -> bool {
         Stage::File(at) if now >= at => match w.kind {
             Kind::Ath => load(x, &mut w, 0, now),
             Kind::Rtl(_) => start(&mut w, now),
+            Kind::Mtk(_) => {
+                start(&mut w, now);
+                // Its answers come there too.
+                listen(&mut w, x.db);
+            }
         },
         Stage::Load(n) => load(x, &mut w, n, now),
         Stage::Run => changed = work(x, &mut w, now, deliver),
@@ -475,7 +542,7 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
         // SAFETY: the adapter's own page; nothing of it is on its way.
         unsafe { core::ptr::copy_nonoverlapping(k.part.as_ptr(), w.buf as *mut u8, got) };
         w.stage = Stage::Load(n + got);
-        x.vendor(w, 0x40, ath9k::LOAD, ((PROGRAM_AT + n as u32) >> 8) as u16, got)
+        x.vendor(w, (0x40, ath9k::LOAD, ((PROGRAM_AT + n as u32) >> 8) as u16, 0), got)
     } else {
         for i in 0..TOLD {
             w.listen_told(x.db, i);
@@ -485,7 +552,7 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
         }
         begin(k, w, now);
         w.stage = Stage::Run;
-        x.vendor(w, 0x40, ath9k::START, (PROGRAM_START >> 8) as u16, 0)
+        x.vendor(w, (0x40, ath9k::START, (PROGRAM_START >> 8) as u16, 0), 0)
     };
     if !done {
         let _ = writeln!(log, "wifi: {} did not take its program at byte {}: started again, or unplug it", w.name(), n);
@@ -502,13 +569,13 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
 /// again.
 fn missing(w: &mut Wifi, file: &'static str, now: u64) {
     if air::troubled() != Trouble::NoProgram(file) {
-        let _ = writeln!(crate::serial::Serial, "wifi: {} needs {}, which is not on the disk (tools/make-wifi.sh gets it)", w.name(), file);
+        let _ = writeln!(crate::serial::Serial, "wifi: {} needs {}, which is not on the disk (tools/make-wifi{}.sh gets it)", w.name(), file, if let Kind::Mtk(_) = w.kind { "-mediatek" } else { "" });
     }
     trouble(Trouble::NoProgram(file));
     w.stage = Stage::File(now + RETRY_MS);
 }
 
-/// Realtek's start: the chip asks for its program itself.
+/// Realtek's and MediaTek's start: the chip asks for its program itself.
 fn start(w: &mut Wifi, now: u64) {
     let Some(k) = kept().or_else(|| make(crate::process::frames())) else {
         w.stage = Stage::Dead;
@@ -522,8 +589,9 @@ fn start(w: &mut Wifi, now: u64) {
 fn make(frames: &mut FrameAllocator) -> Option<&'static mut Kept> {
     let ath = NonNull::new(frames.alloc_contiguous((size_of::<ath9k::Bus>() as u64).div_ceil(PAGE))? as *mut ath9k::Bus)?;
     let rtl = NonNull::new(frames.alloc_contiguous((size_of::<realtek::Bus>() as u64).div_ceil(PAGE))? as *mut realtek::Bus)?;
+    let mtk = NonNull::new(frames.alloc_contiguous((size_of::<mediatek::Bus>() as u64).div_ceil(PAGE))? as *mut mediatek::Bus)?;
     let at = frames.alloc_contiguous((size_of::<Kept>() as u64).div_ceil(PAGE))? as *mut Kept;
-    let new = Kept { ath, rtl, task: None, room: None, part: [0; PART] };
+    let new = Kept { ath, rtl, mtk, task: None, room: None, part: [0; PART] };
     // SAFETY: frames of its own, identity-mapped, kept for good.
     unsafe {
         at.write(new);
@@ -543,12 +611,14 @@ fn begin(k: &mut Kept, w: &Wifi, now: u64) {
             let outs = OUTS.iter().filter(|&&i| w.lanes[i].dci != 0).count() as u8;
             unsafe { k.rtl.write(realtek::Bus::new(model, Wires::Usb { outs, mps: w.mps as u16 })) }
         }
+        Kind::Mtk(model) => unsafe { k.mtk.write(mediatek::Bus::new(model, mediatek::Wires::Usb)) },
     }
     let chip = k.chip(w.kind);
     chip.set_now(now);
     match chip {
         Chip::Ath(c) => live(k, ath9k::run(c)),
         Chip::Rtl(c) => live(k, realtek::run(c)),
+        Chip::Mtk(c) => live(k, mediatek::run(c)),
     }
 }
 
@@ -611,12 +681,12 @@ fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool 
         match chip.take(&mut k.part) {
             None => return true,
             Some(Op::Read(reg, n)) => {
-                let good = x.vendor(w, 0xC0, 5, reg, n as usize);
+                let good = x.vendor(w, (0xC0, 5, reg, 0), n as usize);
                 chip.done(good.then_some(&half(0)[..n as usize]));
             }
             Some(Op::Write(reg, n)) => {
                 half(0)[..n].copy_from_slice(&k.part[..n]);
-                let good = x.vendor(w, 0x40, 5, reg, n);
+                let good = x.vendor(w, (0x40, 5, reg, 0), n);
                 chip.done(good.then_some(&[]));
             }
             // Its frames only come later: no event of it is lost, should the
@@ -648,6 +718,80 @@ fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool 
     }
 }
 
+/// The same for MediaTek's.
+fn serve_mtk(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &mediatek::Bus) -> bool {
+    let (start, buf) = (tsc(), w.buf);
+    let half = |i: usize| {
+        // SAFETY: as in `serve`.
+        unsafe { &mut *((buf + i as u64 * 2048) as *mut [u8; 2048]) }
+    };
+    // Once it works, `work` takes its answers together with the frames.
+    let starts = chip.mac().is_none();
+    let budget = if starts { START_US } else { WORK_US };
+    loop {
+        if starts {
+            x.hear(w, 0);
+            while let Some(b) = w.came(w.rx_head) {
+                chip.heard(b, |_, _, _| {});
+                w.listen_air(x.db, w.rx_head);
+                w.rx_head = (w.rx_head + 1) % PAGES;
+            }
+        }
+        if !poll(k, w.kind) {
+            return false;
+        }
+        match chip.take(&mut k.part) {
+            None => return true,
+            Some(mediatek::Op::Read(reg)) => {
+                let good = x.vendor(w, mtk::request(reg, false), 4);
+                chip.done(good.then_some(&half(0)[..4]));
+            }
+            Some(mediatek::Op::Write(reg, v)) => {
+                half(0)[..4].copy_from_slice(&v.to_le_bytes());
+                let good = x.vendor(w, mtk::request(reg, true), 4);
+                chip.done(good.then_some(&[]));
+            }
+            Some(mediatek::Op::Power) => {
+                let good = x.vendor(w, mtk::POWER, 0);
+                chip.done(good.then_some(&[]));
+            }
+            // Before the first command: no event of it is lost, should the
+            // disk be on this controller too.
+            Some(mediatek::Op::Length(name)) => {
+                let len = air::unpack(name).map(u32::to_le_bytes);
+                chip.done(Some(len.as_ref().map_or(&[], |l| &l[..])));
+            }
+            Some(mediatek::Op::File(name, at)) => {
+                let b = air::unpacked(name, at);
+                chip.done(Some(&b[..b.len().min(mediatek::CHUNK)]));
+            }
+            Some(mediatek::Op::Send(pipe, n)) => {
+                let slot = w.tx.iter().position(|at| *at == 0);
+                let Some((i, len)) = slot.zip(mtk::pack(None, &k.part[..n], half(1))) else {
+                    chip.done(Some(&[0]));
+                    return true;
+                };
+                let lane = if pipe == Way2::Command { TELL } else { ASK };
+                w.tx[i] = w.push(x.db, lane, buf + 2048, len);
+                let from = tsc();
+                while w.tx[i] != 0 && w.bad.is_none() && clock::us_since(from) < 200_000 {
+                    x.hear(w, 1);
+                }
+                chip.done((w.tx[i] == 0 && w.bad.is_none()).then_some(&[1]));
+            }
+            Some(mediatek::Op::Wait(us)) => {
+                clock::delay_us(us.min(1000));
+                chip.done(Some(&[]));
+            }
+            // Only on PCI Express.
+            Some(mediatek::Op::Rings) => chip.done(Some(&[])),
+        }
+        if clock::us_since(start) > budget {
+            return true;
+        }
+    }
+}
+
 /// True if the known networks changed.
 fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) -> bool {
     let Some(k) = kept() else { return false };
@@ -665,6 +809,7 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
     let lives = match chip {
         Chip::Ath(c) => talk(x, w, k, c),
         Chip::Rtl(c) => serve(x, w, k, c),
+        Chip::Mtk(c) => serve_mtk(x, w, k, c),
     };
     if !lives {
         broken(x, w, k, now);
@@ -673,20 +818,20 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
     let Some(mac) = chip.mac() else { return false };
     if !hears && w.kind != Kind::Ath {
         trouble(Trouble::None);
-        for i in 0..RX {
-            if w.rx[i].1.is_some() || w.rx[i].0[0] == 0 {
-                w.listen_air(db, i);
-            }
-        }
+        air::packed();
+        listen(w, db);
     }
     // What came through the air.
-    let name = if let Kind::Rtl(model) = w.kind { model.name() } else { "ath9k_htc (wi-fi)" };
+    let name = match w.kind {
+        Kind::Ath => "ath9k_htc (wi-fi)",
+        Kind::Rtl(model) => model.name(),
+        Kind::Mtk(model) => model.name(),
+    };
+    let slots = w.slots().0;
     air::work(w.id, name, mac, now, &mut Way { chip, w, db }, |st, air| {
-        for _ in 0..RX {
+        for _ in 0..slots {
             let i = air.w.rx_head;
-            let Some(len) = air.w.rx[i].1 else { break };
-            // SAFETY: the transfer ended: nobody writes there.
-            let b = unsafe { core::slice::from_raw_parts_mut((air.w.air + (i * AIR) as u64) as *mut u8, (len as usize).min(AIR)) };
+            let Some(b) = air.w.came(i) else { break };
             let mut each = |f: &mut [u8], signal: i8, channel: u8| {
                 crate::rng::stir(signal as u64 ^ (f.len() as u64) << 8, true);
                 st.receive(f, channel, signal, now, air, deliver)
@@ -694,11 +839,24 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
             match chip {
                 Chip::Ath(c) => c.heard(b, each),
                 Chip::Rtl(c) => c.heard(b, &mut each),
+                Chip::Mtk(c) => c.heard(b, each),
             }
             air.w.listen_air(db, i);
-            air.w.rx_head = (i + 1) % RX;
+            air.w.rx_head = (i + 1) % slots;
         }
     })
+}
+
+/// All transfers in are on their way, in their order; what came before is not
+/// looked at.
+fn listen(w: &mut Wifi, db: u64) {
+    for _ in 0..w.slots().0 {
+        if w.rx[w.rx_head].1.is_none() && w.rx[w.rx_head].0[0] != 0 {
+            break;
+        }
+        w.listen_air(db, w.rx_head);
+        w.rx_head = (w.rx_head + 1) % w.slots().0;
+    }
 }
 
 /// The adapter's answers, in their order.
@@ -724,6 +882,14 @@ fn broken(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, now: u64) {
             let _ = write!(log, "wifi: {} stopped: {} (chip {:08x}, program {}.{}, command {}, note \"{}\", {:08x} {:08x} {:08x}", w.name(), why, c.chip.get(), v.0, v.1, c.last.get(), c.note.get(), words[0], words[1], words[2]);
         }
         Chip::Rtl(c) => {
+            if let Some(file) = c.lacks() {
+                return missing(w, file, now);
+            }
+            let _ = write!(log, "wifi: {} stopped: {} (", w.name(), why);
+            c.report(&mut log);
+        }
+        Chip::Mtk(c) => {
+            air::packed();
             if let Some(file) = c.lacks() {
                 return missing(w, file, now);
             }

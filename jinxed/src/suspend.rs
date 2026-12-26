@@ -190,6 +190,7 @@ pub fn now() -> Result<u64, Why> {
     i2cbus::stop();
     crate::rtw::stop();
     crate::iwl::stop();
+    crate::mtw::stop();
     BUSY.store(true, Relaxed);
     let keys = ps2mouse::config();
     xhci::stop(frames);

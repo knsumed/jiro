@@ -78,7 +78,7 @@ impl Fake {
 const PEER: Peer = Peer {
     bssid: [2, 0, 0, 0, 0, 9],
     aid: 5,
-    rates: Rates { len: 4, r: [22, 11, 4, 2, 0, 0, 0, 0, 0, 0, 0, 0] },
+    rates: Rates { len: 4, r: [0x96, 11, 4, 0x82, 0, 0, 0, 0, 0, 0, 0, 0] },
     ht: true,
     short_slot: true,
     short_preamble: true,
@@ -257,4 +257,10 @@ fn its_pipes() {
     d[39] = 1;
     assert_eq!(ends(&d), None, "one with a length of 1");
     assert_eq!(ends(&[]), None);
+}
+
+#[test]
+fn rates_without_their_mark() {
+    let r = rates(&PEER);
+    assert_eq!((r[8], &r[9..14]), (4, &[2, 4, 11, 22, 0][..]));
 }

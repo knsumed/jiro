@@ -3,7 +3,6 @@
 //! itself, once told where they lie.
 
 use super::*;
-use crate::image::inflate::zlib;
 use core::fmt::Write;
 
 /// What a file says of the card, and its parts are in place.
@@ -101,8 +100,8 @@ impl<H: Host> Card<H> {
         let mut z = crate::settings::draw::Buf::<64>::new();
         let _ = write!(z, "{}.z", name);
         let packed = z.as_str();
-        let mut b = [0; 1024];
-        match self.h.file(packed, 0, &mut b[..4]) {
+        let mut b = [0; 4];
+        match self.h.file(packed, 0, &mut b) {
             None => return Ok(()),
             Some(4) => {}
             _ => return Err(DAMAGED),
@@ -114,16 +113,7 @@ impl<H: Host> Card<H> {
         let to = self.room(2, len as u64)?;
         // SAFETY: the driver's own pages, which the card is never told of.
         let out = unsafe { core::slice::from_raw_parts_mut(to as *mut u8, len as usize) };
-        let (mut at, mut n, mut i) = (4u32, 0, 0);
-        let bytes = core::iter::from_fn(|| {
-            if i == n {
-                n = self.h.file(packed, at, &mut b)?;
-                (at, i) = (at.checked_add(n as u32)?, 0);
-            }
-            i += 1;
-            b[..n].get(i - 1).copied()
-        });
-        if zlib(bytes, out) != Ok(len as usize) {
+        if !super::super::unpack(|at, b| self.h.file(packed, at, b), out) {
             return Err(DAMAGED);
         }
         self.unpacked.set((name, len));

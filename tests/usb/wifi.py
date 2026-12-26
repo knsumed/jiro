@@ -13,7 +13,8 @@ against the standard's own examples ("wifi.py check").
   wifi.py check               the examples of the standards
   wifi.py FOLDER PROGRAM      listens on FOLDER/wifi.sock (usbredir, see
       devices.py) for QEMU. PROGRAM is the file the driver has to load into it.
-      Or it is one of rtwifi.py's names of Realtek's chips, "8188eu"...
+      Or it is one of rtwifi.py's names of Realtek's chips, "8188eu"..., or of
+      mtwifi.py's of MediaTek's, "7961".
       A line "wifi=WHAT" added to FOLDER/say makes it do something:
         attack           all that a hostile neighbour can send ("KRACK",
                          "FragAttacks", nonsense), and checks after each
@@ -27,7 +28,7 @@ against the standard's own examples ("wifi.py check").
       the driver's.
 """
 import hashlib, hmac, os, socket, struct, sys, threading, time
-import rtwifi
+import mtwifi, rtwifi
 try:
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESCCM
@@ -834,6 +835,7 @@ def main():
     os.makedirs(folder, exist_ok=True)
     open(f"{folder}/say", "w").close()
     if sys.argv[2] in rtwifi.CHIPS: adapter = rtwifi.make(Adapter, GUEST, sys.argv[2], folder)
+    elif sys.argv[2] in mtwifi.CHIPS: adapter = mtwifi.make(Adapter, GUEST, sys.argv[2], folder)
     else: adapter = Adapter(folder, sys.argv[2])
     with open(f"{folder}/say") as f:
         while True:

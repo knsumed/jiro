@@ -55,6 +55,7 @@ mod iwl;
 mod kept;
 mod media;
 mod r8169;
+mod mtw;
 mod rtw;
 mod rng;
 mod e1000;

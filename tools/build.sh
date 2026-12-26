@@ -77,6 +77,13 @@ if tools/make-bluetooth.sh >/dev/null 2>&1; then
 else
   echo "build: no Bluetooth firmware (tools/make-bluetooth.sh failed)" >&2
 fi
+# And those of MediaTek's (tools/wifi-mediatek.lock).
+if tools/make-wifi-mediatek.sh >/dev/null 2>&1; then
+  mkdir -p build/root/arcane/system/firmware
+  cp build/wifi-mediatek-packed/* build/root/arcane/system/firmware/
+else
+  echo "build: no firmware for MediaTek's Wi-Fi (tools/make-wifi-mediatek.sh failed)" >&2
+fi
 
 # ARCANE_STYLE=classic: a disk whose desktop has the flat look (the boot
 # tests know where everything is in it).
