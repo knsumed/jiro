@@ -117,7 +117,7 @@ type Saved = [Option<(pci::Device, [u32; 16])>; FUNCTIONS];
 static mut PCI: Saved = [None; FUNCTIONS];
 
 fn is_bridge(d: &pci::Device) -> bool {
-    d.class().0 == 6
+    d.class().0 == 6 || d.is_vmd()
 }
 
 /// Notes what the PCI functions are set to, then keeps the devices from the
@@ -151,7 +151,7 @@ fn restore_pci() {
             }
         }
         // The drivers let the devices reach the memory again.
-        d.write(4, regs[1] & 0xFFFF & if bridge { !0 } else { !0b100 });
+        d.write(4, regs[1] & 0xFFFF & if bridge || d.is_vmd() { !0 } else { !0b100 });
     }
 }
 

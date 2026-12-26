@@ -1,6 +1,14 @@
-//! PCI configuration space, through the legacy ports 0xCF8 / 0xCFC.
+//! PCI configuration space, through the legacy ports 0xCF8 / 0xCFC, and for
+//! what is behind an Intel VMD through the memory it has for that.
+
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+
+use jinxed::memory::frames::FrameAllocator;
+use jinxed::memory::{device_memory_ok, MemRegion};
+use jinxed::storage::vmd;
 
 use crate::arch::{inl, outl};
+use crate::mmio;
 
 const ADDRESS: u16 = 0xCF8;
 const DATA: u16 = 0xCFC;
@@ -11,12 +19,23 @@ pub struct Device {
     bus: u8,
     slot: u8,
     func: u8,
+    /// Behind a VMD: where its registers are mapped. 0: not.
+    regs: u64,
 }
 
 impl Device {
     /// The one at that `place`.
     pub fn at((bus, slot, func): (u8, u8, u8)) -> Device {
-        Device { bus, slot, func }
+        Device { bus, slot, func, regs: 0 }
+    }
+
+    /// An Intel VMD: a bridge of its own kind.
+    pub fn is_vmd(&self) -> bool {
+        vmd::is(self.vendor_device())
+    }
+
+    pub fn behind_vmd(&self) -> bool {
+        self.regs != 0
     }
 
     fn address(&self, offset: u8) -> u32 {
@@ -137,6 +156,10 @@ impl Device {
     }
 
     pub fn read(&self, offset: u8) -> u32 {
+        if self.regs != 0 {
+            // SAFETY: `find_behind` mapped the function's page.
+            return unsafe { read_volatile((self.regs + (offset & 0xFC) as u64) as *const u32) };
+        }
         unsafe {
             outl(ADDRESS, self.address(offset));
             inl(DATA)
@@ -144,6 +167,10 @@ impl Device {
     }
 
     pub fn write(&self, offset: u8, v: u32) {
+        if self.regs != 0 {
+            // SAFETY: as in `read`.
+            return unsafe { write_volatile((self.regs + (offset & 0xFC) as u64) as *mut u32, v) };
+        }
         unsafe {
             outl(ADDRESS, self.address(offset));
             outl(DATA, v);
@@ -172,7 +199,7 @@ impl Device {
 
 /// The most functions jinxed knows: a large workstation has about 200.
 const MOST: usize = 256;
-static mut ALL: ([Device; MOST], usize) = ([Device { bus: 0, slot: 0, func: 0 }; MOST], 0);
+static mut ALL: ([Device; MOST], usize) = ([Device { bus: 0, slot: 0, func: 0, regs: 0 }; MOST], 0);
 
 /// Every device function, on every bus, as `init` found them.
 pub fn devices() -> impl Iterator<Item = Device> {
@@ -192,28 +219,103 @@ pub fn init() {
         all.0[all.1] = d;
         all.1 += 1;
     }
-    for d in devices() {
-        let command = d.read(4) & 0xFFFF;
-        if d.kind() == 1 {
-            d.write(4, command | 0b111);
+    devices().for_each(settle);
+}
+
+/// As `init` says.
+fn settle(d: Device) {
+    let command = d.read(4) & 0xFFFF;
+    if d.kind() == 1 {
+        d.write(4, command | 0b111);
+        return;
+    }
+    d.wake();
+    d.quiet_messages();
+    // The USB controllers are taken from the firmware first, which plays a
+    // keyboard with them; the screen is the firmware's; and host bridges
+    // are no device.
+    if !matches!(d.class(), (0x0C, 0x03, _) | (0x03 | 0x06, ..)) {
+        d.write(4, command & !0b100);
+    }
+}
+
+/// The configuration space of a VMD's bus, at that physical address.
+struct Behind<'a>(&'a mut FrameAllocator, u64);
+
+impl Behind<'_> {
+    fn page(&self, (bus, slot, func): vmd::Place) -> u64 {
+        self.1 + ((bus as u64) << 20 | (slot as u64) << 15 | (func as u64) << 12)
+    }
+}
+
+impl vmd::Config for Behind<'_> {
+    fn read(&mut self, at: vmd::Place, offset: u8) -> u32 {
+        let page = self.page(at);
+        // SAFETY: mapped for it, and inside the BAR (`vmd::set_up` keeps to
+        // the buses there are).
+        mmio::poke(self.0, page, 0x1000, |v| unsafe { read_volatile((v + offset as u64) as *const u32) }).unwrap_or(!0)
+    }
+
+    fn write(&mut self, at: vmd::Place, offset: u8, v: u32) {
+        let page = self.page(at);
+        // SAFETY: as in `read`.
+        mmio::poke(self.0, page, 0x1000, |a| unsafe { write_volatile((a + offset as u64) as *mut u32, v) });
+    }
+}
+
+/// Adds what is behind Intel's VMDs to `devices`. After `init`, before any
+/// driver.
+pub fn find_behind(frames: &mut FrameAllocator, ram: &[MemRegion]) {
+    use core::fmt::Write;
+    for d in devices().filter(Device::is_vmd) {
+        // No memory yet: what is behind it may still be at work.
+        d.write(4, d.read(4) & 0xFFFF & !0b100);
+        let log = &mut crate::serial::Serial;
+        let ok = |b: &(u64, u64)| device_memory_ok(ram, b.0, b.1, crate::arch::phys_bits());
+        let (config, window) = (d.memory_bar_sized(0).filter(ok), d.memory_bar_sized(2).filter(ok));
+        let first = vmd::first_bus(d.vendor_device().1, d.read(0x40), d.read(0x44));
+        let _ = write!(log, "vmd: {:04x}, registers {config:x?}, addresses {window:x?}, first bus {first:?}: ", d.vendor_device().1);
+        let (Some(config), Some(window), Some(first)) = (config, window, first) else {
+            let _ = writeln!(log, "left alone, its disks are not seen (choose AHCI or no VMD in the firmware's settings)");
             continue;
+        };
+        d.write(4, d.read(4) & 0xFFFF | 0b10);
+        let buses = (config.1 >> 20).min(256 - first as u64).min(255) as u8;
+        let mut found = [None; 32];
+        let mut n = 0;
+        let mut c = Behind(frames, config.0);
+        vmd::set_up(&mut c, first, buses, window, |at| {
+            if n < found.len() {
+                found[n] = Some(at);
+                n += 1;
+            }
+        });
+        let mut disks = 0;
+        for at in found.into_iter().flatten() {
+            let page = c.page(at);
+            let Some(regs) = mmio::map(c.0, page, 0x1000) else { break };
+            let one = Device { bus: first + at.0, slot: at.1, func: at.2, regs };
+            // SAFETY: at boot, before any driver looks at the list.
+            let all = unsafe { &mut *addr_of_mut!(ALL) };
+            if all.1 == MOST {
+                break;
+            }
+            all.0[all.1] = one;
+            all.1 += 1;
+            settle(one);
+            disks += (one.class().0 == 1) as usize;
         }
-        d.wake();
-        d.quiet_messages();
-        // The USB controllers are taken from the firmware first, which plays a
-        // keyboard with them; the screen is the firmware's; and host bridges
-        // are no device.
-        if !matches!(d.class(), (0x0C, 0x03, _) | (0x03 | 0x06, ..)) {
-            d.write(4, command & !0b100);
-        }
+        // What is behind it reaches the memory through it.
+        d.enable_memory_and_dma();
+        let _ = writeln!(log, "{n} functions, {disks} of them for disks");
     }
 }
 
 fn search() -> impl Iterator<Item = Device> {
     (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))).filter(|&(bus, slot)| {
-        Device { bus, slot, func: 0 }.vendor_device().0 != 0xFFFF
-    }).flat_map(|(bus, slot)| (0..8u8).map(move |func| Device { bus, slot, func })).filter(|d| {
-        let first = Device { bus: d.bus, slot: d.slot, func: 0 };
+        Device::at((bus, slot, 0)).vendor_device().0 != 0xFFFF
+    }).flat_map(|(bus, slot)| (0..8u8).map(move |func| Device::at((bus, slot, func)))).filter(|d| {
+        let first = Device::at((d.bus, d.slot, 0));
         let present = d.vendor_device().0 != 0xFFFF;
         // Functions above 0 exist only on multi-function devices.
         present && (d.func == 0 || first.read(0x0C) >> 16 & 0x80 != 0)

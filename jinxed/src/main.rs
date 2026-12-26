@@ -259,6 +259,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
     pci::init();
+    pci::find_behind(process::frames(), regions);
     suspend::drivers_first();
     // USB first: its disks are disks too.
     let mut usb = [None; 1 + hcd::MAX_BUSES];
