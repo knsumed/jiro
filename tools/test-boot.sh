@@ -3497,6 +3497,23 @@ else echo "FAIL [nvme-many] the disks are not as they should be"; ok=0; fi
 if grep -q "jinxed panic" build/nvme-many.serial; then echo "FAIL [nvme-many] unexpected panic"; ok=0; fi
 rm -rf build/nvme-empty.img build/nvme-files.img build/nvme-ext2.img build/nvme-ext2
 
+# intel-raid: two disks of an Intel RAID, one of 4096-byte blocks, on plain
+# controllers (as after RST or VMD was turned off): neither is shown.
+python3 -c 'for n, size, at in (("nvme", 16 << 20, 2 * 4096), ("sata", 16 << 20, 2 * 512)):
+    d = bytearray(size); d[-at:-at + 30] = b"Intel Raid ISM Cfg Sig. 1.3.00"; open(f"build/raid-{n}.img", "wb").write(d)'
+sha256sum build/raid-nvme.img build/raid-sata.img > build/raid.sums
+# shellcheck disable=SC2046
+BOOT_EXTRA="-drive if=none,id=rn,format=raw,file=build/raid-nvme.img -drive if=none,id=rs,format=raw,file=build/raid-sata.img \
+  -device nvme,serial=arcane0,drive=rn,logical_block_size=4096,physical_block_size=4096 -device ahci,id=ahci -device ide-hd,drive=rs,bus=ahci.0" \
+  boot build/arcane.img intel-raid $(keys "smart" "write /arcane/home/k.txt kept") pause1
+serial_has intel-raid "disks: nvme0 is part of an Intel RAID"
+serial_has intel-raid "disks: sata0 is part of an Intel RAID"
+serial_has intel-raid "files, on ata0"
+if ! grep -Eq "(nvme0|sata0): (NVMe|AHCI)" build/intel-raid.serial && sha256sum -c --quiet build/raid.sums
+then echo "PASS [intel-raid] neither is shown, nor written to"
+else echo "FAIL [intel-raid] a disk of the RAID is used"; ok=0; fi
+rm -f build/raid-nvme.img build/raid-sata.img build/raid.sums
+
 # stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
 # count in them. (QEMU's usb-storage always says 512: usb-bot does not.)
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.fat mcopy >/dev/null; then echo "SKIP [stick-4k] no mkfs.fat or mcopy here"; else

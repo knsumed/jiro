@@ -34,10 +34,6 @@ impl Device {
         vmd::is(self.vendor_device())
     }
 
-    pub fn behind_vmd(&self) -> bool {
-        self.regs != 0
-    }
-
     fn address(&self, offset: u8) -> u32 {
         0x8000_0000 | (self.bus as u32) << 16 | (self.slot as u32) << 11 | (self.func as u32) << 8 | (offset as u32 & 0xFC)
     }
@@ -272,11 +268,13 @@ pub fn find_behind(frames: &mut FrameAllocator, ram: &[MemRegion]) {
         d.write(4, d.read(4) & 0xFFFF & !0b100);
         let log = &mut crate::serial::Serial;
         let ok = |b: &(u64, u64)| device_memory_ok(ram, b.0, b.1, crate::arch::phys_bits());
-        let (config, window) = (d.memory_bar_sized(0).filter(ok), d.memory_bar_sized(2).filter(ok));
+        // One bus at least, or what is asked of it is not its own.
+        let config = d.memory_bar_sized(0).filter(ok).filter(|c| c.1 >= vmd::BUS);
+        let window = d.memory_bar_sized(2).filter(ok);
         let first = vmd::first_bus(d.vendor_device().1, d.read(0x40), d.read(0x44));
         let _ = write!(log, "vmd: {:04x}, registers {config:x?}, addresses {window:x?}, first bus {first:?}: ", d.vendor_device().1);
         let (Some(config), Some(window), Some(first)) = (config, window, first) else {
-            let _ = writeln!(log, "left alone, its disks are not seen (choose AHCI or no VMD in the firmware's settings)");
+            let _ = writeln!(log, "left alone, its disks are not seen (no VMD in the firmware's settings shows them, but a Windows on them may then not start)");
             continue;
         };
         d.write(4, d.read(4) & 0xFFFF | 0b10);

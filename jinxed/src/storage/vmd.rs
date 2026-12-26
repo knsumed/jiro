@@ -29,6 +29,8 @@
 //! OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 //! SUCH DAMAGE.
 
+use super::SECTOR;
+
 /// Xeons; Ice Lake and later Xeons; Alder, Rocket, Meteor, Tiger, Raptor and
 /// Arrow Lake.
 const CHIPS: [u16; 8] = [0x201D, 0x28C0, 0x467F, 0x4C3D, 0x7D0B, 0x9A0B, 0xA77F, 0xAD0B];
@@ -57,6 +59,8 @@ pub trait Config {
 }
 
 const MIB: u64 = 1 << 20;
+/// What the registers of one bus take in the first BAR.
+pub const BUS: u64 = MIB;
 
 /// Gives everything on the bus its number and its addresses, out of the
 /// `window` (where, how much) of the second BAR; `found` gets each function,
@@ -71,9 +75,10 @@ pub fn set_up(c: &mut impl Config, first: u8, buses: u8, window: (u64, u64), mut
     for slot in 0..32 {
         for func in functions(c, 0, slot) {
             let at = (0, slot, func);
-            if c.read(at, 0x0C) >> 16 & 0x7F != 1 {
-                addresses(c, at, &mut next, end);
-                found(at);
+            if kind(c, at) != 1 {
+                if device(c, at, &mut next, end) {
+                    found(at);
+                }
                 continue;
             }
             let command = c.read(at, 4) & 0xFFFF;
@@ -90,8 +95,9 @@ pub fn set_up(c: &mut impl Config, first: u8, buses: u8, window: (u64, u64), mut
             let Some(from) = next.checked_next_multiple_of(MIB) else { continue };
             let mut to = from;
             for func in functions(c, bus, 0) {
-                addresses(c, (bus, 0, func), &mut to, end);
-                found((bus, 0, func));
+                if device(c, (bus, 0, func), &mut to, end) {
+                    found((bus, 0, func));
+                }
             }
             let limit = to.next_multiple_of(MIB);
             let none = 0x0000_FFF0;
@@ -110,6 +116,24 @@ pub fn set_up(c: &mut impl Config, first: u8, buses: u8, window: (u64, u64), mut
             c.write(at, 4, command & !1 | 0b110);
         }
     }
+}
+
+/// 0: a device, 1: a bridge.
+fn kind(c: &mut impl Config, at: Place) -> u32 {
+    c.read(at, 0x0C) >> 16 & 0x7F
+}
+
+/// Addresses for `at`, if it is a device. A bridge has other registers where
+/// a device has its BARs: it is only shut.
+fn device(c: &mut impl Config, at: Place, next: &mut u64, end: u64) -> bool {
+    let is = kind(c, at) == 0;
+    if is {
+        addresses(c, at, next, end);
+    } else {
+        let command = c.read(at, 4) & 0xFFFF;
+        c.write(at, 4, command & !0b111);
+    }
+    is
 }
 
 fn functions(c: &mut impl Config, bus: u8, slot: u8) -> impl Iterator<Item = u8> {
@@ -158,11 +182,15 @@ fn addresses(c: &mut impl Config, at: Place, next: &mut u64, end: u64) {
     }
 }
 
-/// Whether a disk's last sector but one says it belongs to an "Intel RAID"
-/// (or to an Optane cache): alone, it is not a disk to write to. As
-/// FreeBSD's md_intel.c finds them.
-pub fn raid_member(sector: &[u8]) -> bool {
-    sector.starts_with(b"Intel Raid ISM Cfg Sig. ")
+/// Whether a disk of `sectors` belongs to an "Intel RAID" (or to an Optane
+/// cache): its last block but one says so, whatever the version. One disk of
+/// several, or with a cache elsewhere: written to alone, all would be lost.
+/// None: `read` cannot read there. As FreeBSD's g_raid's md_intel.c finds
+/// them.
+pub fn raid_member(sectors: u64, shift: u8, read: impl FnOnce(u64, &mut [u8]) -> bool) -> Option<bool> {
+    let mut sector = [0; SECTOR];
+    let at = sectors.checked_sub(2 << shift)?;
+    read(at, &mut sector).then(|| sector.starts_with(b"Intel Raid ISM Cfg Sig. "))
 }
 
 /// The NVMe disks that an Intel SATA controller hides among its own registers
@@ -254,11 +282,38 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_behind_a_port_is_shut_and_kept() {
+        // Its bus numbers and windows are where a device has BARs.
+        let mut c = Bus::default().port(6, 0).with((1, 0, 0), &[(0, 0x1578_8086, 0), (4, 0x10_0007, 0x7), (0x0C, 0x1_0000, 0), (0x18, 0x0302_01, !0), (0x20, 0xA000_9000, !0)]);
+        assert_eq!(all(&mut c, 0, 32, (0x8000_0000, 32 * MIB)), [(0, 6, 0)]);
+        assert_eq!([0x18, 0x20, 4].map(|o| c.is((1, 0, 0), o)), [0x0302_01, 0xA000_9000, 0x10_0000]);
+    }
+
+    /// md_intel.c: INTEL_MAGIC, INTEL_VERSION_*, and
+    /// "pp->mediasize - (2 * pp->sectorsize)".
+    #[test]
+    fn members_of_an_intel_raid() {
+        for (bytes, block, shift) in [(500_107_862_016u64, 512u64, 0), (4_000_787_030_016, 4096, 3)] {
+            let end = bytes - 2 * block;
+            for version in ["1.0.00", "1.1.00", "1.2.01", "1.2.06", "1.3.00"] {
+                let is = raid_member(bytes / 512, shift, |lba, s| {
+                    assert_eq!((lba * 512, s.len()), (end, 512));
+                    s[..30].copy_from_slice(format!("Intel Raid ISM Cfg Sig. {version}").as_bytes());
+                    true
+                });
+                assert_eq!(is, Some(true));
+            }
+            assert_eq!(raid_member(bytes / 512, shift, |_, s| { s[..8].copy_from_slice(b"EFI PART"); true }), Some(false));
+            assert_eq!(raid_member(bytes / 512, shift, |_, _| false), None);
+        }
+        assert_eq!(raid_member(1, 0, |_, _| true), None);
+    }
+
+    #[test]
     fn which_and_where() {
         assert!(is((0x8086, 0x9A0B)) && !is((0x8086, 0x09AB)));
         assert_eq!([0, 0x100, 0x200, 0x300].map(|c| first_bus(0x9A0B, 1, c)), [Some(0), Some(128), Some(224), None]);
         assert_eq!((first_bus(0x9A0B, 0, 0x200), first_bus(0x201D, 1, 0x200)), (Some(0), Some(0)));
-        assert!(raid_member(b"Intel Raid ISM Cfg Sig. 1.3.00") && !raid_member(b"Intel"));
         let r = |at| match at { 0xA4 => 1, 0x800 => 0b1011, 0x880 => 0x10802, 0x900 => 0x10601, 0x980 => 0x10802, _ => panic!() };
         assert_eq!(remapped(512 << 10, r).collect::<Vec<_>>(), [0x4000]);
         assert_eq!(remapped(2048, r).count(), 0);

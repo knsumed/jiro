@@ -20,9 +20,6 @@ pub const MAX_DISKS: usize = 4;
 /// here).
 static mut CTRLS: [Option<Ctrl<Regs>>; MAX_DISKS] = [const { None }; MAX_DISKS];
 
-/// The sector where Intel's RAID signs, at the largest size.
-static mut LAST: [u8; 4096] = [0; 4096];
-
 /// One namespace.
 #[derive(Clone, Copy)]
 pub struct Nvme {
@@ -38,7 +35,6 @@ impl Nvme {
         let ctrls = unsafe { &mut *addr_of_mut!(CTRLS) };
         *ctrls = [const { None }; MAX_DISKS];
         let mut n = 0;
-        // Each with whether Intel's RAID may have it.
         let mut all = [None; MAX_DISKS];
         let mut free = all.iter_mut();
         let ok = |b: &(u64, u64)| device_memory_ok(ram, b.0, b.1, crate::arch::phys_bits());
@@ -47,7 +43,7 @@ impl Nvme {
                 (0x01, 0x08, 0x02) => {
                     let Some(bar) = dev.memory_bar_sized(0).filter(ok) else { continue };
                     if let Some(f) = free.next() {
-                        *f = Some((dev, bar, dev.behind_vmd()));
+                        *f = Some((dev, bar));
                     }
                 }
                 (0x01, 0x04 | 0x06, _) if dev.vendor_device().0 == 0x8086 && !dev.is_vmd() => {
@@ -59,14 +55,14 @@ impl Nvme {
                     let Some(regs) = mmio::map(frames, phys, 0x1000).map(Regs) else { continue };
                     for at in vmd::remapped(size, |at| regs.r32(at)) {
                         if let Some(f) = free.next() {
-                            *f = Some((dev, (phys + at, vmd::REMAPPED), true));
+                            *f = Some((dev, (phys + at, vmd::REMAPPED)));
                         }
                     }
                 }
                 _ => {}
             }
         }
-        for (i, (dev, (phys, size), raid)) in all.into_iter().flatten().enumerate() {
+        for (i, (dev, (phys, size))) in all.into_iter().flatten().enumerate() {
             dev.enable_memory_and_dma();
             let frames = core::cell::RefCell::new(&mut *frames);
             let map = |len| if len <= size { mmio::map(&mut frames.borrow_mut(), phys, len).map(Regs) } else { None };
@@ -80,14 +76,6 @@ impl Nvme {
                 crate::serial::write_str("nvme: a namespace has blocks jinxed cannot use\n");
             }
             for ns in found.into_iter().flatten() {
-                // One disk of several, or with a cache elsewhere: written to
-                // alone, all would be lost.
-                // SAFETY: one thing at a time, before any disk is used.
-                let sector = unsafe { &mut *addr_of_mut!(LAST) };
-                if raid && !ns.sectors.checked_sub(2 << ns.shift).is_some_and(|at| c.read(&ns, at, &mut sector[..512 << ns.shift]).is_ok() && !vmd::raid_member(sector)) {
-                    crate::serial::write_str("nvme: a disk is part of an Intel RAID or Optane volume, or cannot be read: left alone\n");
-                    continue;
-                }
                 out[n] = Some(Nvme { ctrl: i as u8, index: n as u8, ns });
                 n += 1;
             }

@@ -241,7 +241,7 @@ fn missed(d: &pci::Device) -> bool {
 fn what(class: (u8, u8, u8)) -> &'static str {
     match class {
         (0x01, 0x01, _) => "IDE",
-        (0x01, 0x04, _) => "RAID (or Intel RST: choose AHCI in the firmware's settings)",
+        (0x01, 0x04, _) => "RAID or Intel RST: its SATA disks are not seen",
         (0x01, 0x06, _) => "SATA",
         (0x01, 0x08, _) => "NVMe",
         (0x01, ..) => "disks",
