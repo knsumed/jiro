@@ -53,6 +53,8 @@ static ID3DBlob *compile(const char *entry, const char *target)
 
 int main(int argc, char **argv)
 {
+    // Else each letter is a write, and others' come between them.
+    setvbuf(stdout, NULL, _IOFBF, 4096);
     int secs = argc > 1 ? atoi(argv[1]) : 10;
     WNDCLASSA c = {0};
     c.lpfnWndProc = proc;

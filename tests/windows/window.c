@@ -54,6 +54,8 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 
 int main(int argc, char **argv)
 {
+    // Else each letter is a write, and others' come between them.
+    setvbuf(stdout, NULL, _IOFBF, 4096);
     if (argc > 2 && !strcmp(argv[1], "keep")) {
         GetDesktopWindow();
         printf("win: desktop kept\n");

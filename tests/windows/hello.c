@@ -7,6 +7,8 @@
 
 int main(int argc, char **argv)
 {
+    // Else each letter is a write, and others' come between them.
+    setvbuf(stdout, NULL, _IOFBF, 4096);
     char buf[64] = {0};
     DWORD n = 0;
     HANDLE f = CreateFileA("C:\\arcane-test.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
