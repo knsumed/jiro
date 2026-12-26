@@ -103,6 +103,22 @@ const MINI_CARD: u8 = 2;
 /// Power to send with, by chip rate: 4 of 802.11b, 8 of g, 16 of n.
 type Powers = [u32; 28];
 
+/// Where the factory wrote nothing: FreeBSD's rtwn (r12a_rom_image.h,
+/// r92e_rom_image.h, r88e_rom_image.h) has these for the later chips, 0xFF would
+/// be the most a chip can send. `c`: RTL8188CU and 8192CU, whose memory is
+/// laid out in another way.
+fn known(rom: &mut [u8; 512], c: bool) {
+    let mut fill = |at: core::ops::Range<usize>, v| rom[at].iter_mut().filter(|b| **b == 0xFF).for_each(|b| *b = v);
+    if c {
+        fill(0x5A..0x66, 0x2D);
+        fill(0x66..0x6F, 0);
+    } else {
+        fill(0x10..0x1B, 0x2D);
+        fill(0x3A..0x45, 0x2D);
+        fill(0xB9..0xBA, 0x20);
+    }
+}
+
 impl Chip {
     pub fn new(model: Model) -> Chip {
         Chip {
@@ -380,6 +396,7 @@ impl Chip {
         }
         let mac = if c { 0x16 } else { 0xD7 };
         self.mac.copy_from_slice(&rom[mac..mac + 6]);
+        known(&mut rom, c);
         self.rom = rom;
     }
 
@@ -1316,5 +1333,31 @@ pub fn percent(model: Model, rate: u8, dbm: i32) -> i32 {
         ..=34 => 6,
         ..=42 => 2,
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R92E_DEF_TX_PWR_2G and R88E_ROM_CRYSTALCAP_DEF of FreeBSD's rtwn: where
+    /// nothing is written, it is not the most that is sent.
+    #[test]
+    fn a_memory_with_nothing_in_it() {
+        for model in [Model::R92c, Model::R88e, Model::R88f, Model::R92e] {
+            let mut c = Chip::new(model);
+            known(&mut c.rom, model == Model::R92c);
+            for (chain, channel) in [(0, 1), (0, 13), (1, 6)] {
+                let p = c.powers(chain, channel);
+                let more = |i| if c.is_c() { POWER_92C[chain][i] as u32 } else { 0 };
+                assert!(p.iter().enumerate().all(|(i, p)| *p <= 0x2D + more(i)), "{model:?} {p:?}");
+            }
+            if !c.is_c() {
+                assert_eq!(c.rom[0xB9], 0x20);
+            }
+            let mut rom = [0x11; 512];
+            known(&mut rom, c.is_c());
+            assert_eq!(rom, [0x11; 512], "what is there stays");
+        }
     }
 }
