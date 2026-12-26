@@ -221,7 +221,7 @@ pub fn known() -> &'static mut Known {
 
 /// Writes them back. The buffer is on the stack: it holds passwords, and is
 /// wiped.
-fn save() {
+pub fn save() {
     let mut text = Buf::<{ known::FILE_MAX }>::new();
     let _ = known().write(&mut text);
     if disk::files().write(known::PATH, text.as_str().as_bytes()).is_err() {
@@ -567,7 +567,7 @@ fn broken(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, now: u64) {
 
 /// What changed since `before`, for the log; the networks' names are not
 /// kept there, for a report.
-fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
+pub fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
     let mut log = crate::serial::Serial;
     if let Some((name, why)) = st.error.filter(|_| st.error != before.1) {
         let _ = write!(log, "wifi: ");
@@ -584,7 +584,7 @@ fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
     }
 }
 
-struct Hex(Mac);
+pub struct Hex(pub Mac);
 
 impl core::fmt::Display for Hex {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
@@ -622,7 +622,7 @@ pub(super) fn sleeps(x: &mut Xhci) {
 }
 
 /// The adapter and its station, for what the user asks.
-fn with<R>(f: impl FnOnce(&mut Station, &mut Way) -> R) -> Option<R> {
+fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
     let (x, mut w) = parts()?;
     let r = kept().filter(|_| w.stage == Stage::Run).and_then(|k| {
         let chip = k.chip();
@@ -641,7 +641,7 @@ pub fn card() -> Option<(u32, Mac)> {
 }
 
 pub fn online() -> bool {
-    card().is_some() && kept().and_then(|k| k.station.as_ref()).is_some_and(|s| s.online())
+    with(|s, _| s.online()).unwrap_or(false)
 }
 
 pub fn has_room() -> bool {
