@@ -5,7 +5,7 @@
 //!
 //! Copyright (c) 2022 Claudio Jeker <claudio@openbsd.org>
 //! Copyright (c) 2020-2023 MediaTek Inc.
-//! Copyright (c) 2021 Lorenzo Bianconi <lorenzo.bianconi83@gmail.com>
+//! Copyright (c) 2018-2021 Lorenzo Bianconi <lorenzo.bianconi83@gmail.com>
 //! Copyright (c) 2017 Stefan Sperling <stsp@openbsd.org>
 //! Copyright (c) 2016 Felix Fietkau <nbd@nbd.name>
 //! Copyright (c) 2007-2010 Damien Bergamini <damien.bergamini@free.fr>
@@ -244,9 +244,8 @@ enum Cmd {
     /// Of the loader.
     Plain(u8),
     Ext(u8),
-    /// "CE": to set something, and to ask for something.
+    /// "CE". What only asks goes as if it set something, too.
     Set(u8),
-    Query(u8),
     Uni(u8),
 }
 
@@ -266,7 +265,7 @@ const QUEUES: Cmd = Cmd::Set(0x1D);
 const POWER: Cmd = Cmd::Set(0x5D);
 const LOG: Cmd = Cmd::Set(0xC5);
 const CONFIG: Cmd = Cmd::Set(0xCA);
-const ABILITIES: Cmd = Cmd::Query(0x8A);
+const ABILITIES: Cmd = Cmd::Set(0x8A);
 const DEVICE: Cmd = Cmd::Uni(1);
 const NETWORK: Cmd = Cmd::Uni(2);
 const STATION: Cmd = Cmd::Uni(3);
@@ -330,14 +329,13 @@ fn head(cmd: Cmd, seq: u8, body: usize, to: &mut [u8]) -> usize {
             // With an answer.
             to[43] = 7;
         }
-        Cmd::Plain(c) | Cmd::Ext(c) | Cmd::Set(c) | Cmd::Query(c) => {
+        Cmd::Plain(c) | Cmd::Ext(c) | Cmd::Set(c) => {
             to[34..36].copy_from_slice(&0x8000u16.to_le_bytes());
             to[39] = seq;
             to[36] = c;
             to[38] = 3;
             match cmd {
                 Cmd::Set(_) => to[38] = 1,
-                Cmd::Query(_) => to[38] = 0,
                 Cmd::Ext(_) => {
                     (to[36], to[38]) = (0xED, 1);
                     (to[41], to[43]) = (c, 1);
@@ -847,7 +845,8 @@ fn frame_in(b: &mut [u8]) -> Option<(usize, i8, u8)> {
     at += if group(2) { 8 } else { 0 };
     let mut loud = -95;
     if group(3) {
-        let says = at + 4;
+        // The loudness: in its second word, or in the first of group 5.
+        let says = at + if group(5) { 32 } else { 4 };
         at += if group(5) { 8 + 72 } else { 8 };
         let of = |i: usize| b.get(says + i).map(|&v| (v as i32 - 220) / 2).filter(|&v| v < 0);
         loud = (0..2).filter_map(of).max().unwrap_or(-95);
@@ -1106,8 +1105,9 @@ fn station(w: &mut Body, p: &Peer, on: u8, bond: Bond) {
     w.part(0, 20).w32(1 << 16 | 2).put(&[if gone { 0 } else { 2 }, p.ht as u8]).w16(p.aid).put(&p.bssid).w16(1 | ((bond == Bond::New) as u16) << 1);
     if !gone {
         if p.ht {
-            // 20 MHz, with the short pause, as the station says of itself.
-            w.part(9, 8).w16(0x2C).w16(0);
+            // 20 MHz. Not the short pause: `Peer` does not say whether the
+            // access point can hear it.
+            w.part(9, 8).w16(0x0C).w16(0);
         }
         let high = on > LAST_2GHZ;
         let kind = if high { 1 << 3 } else { 1 | 1 << 1 } | (p.ht as u8) << 4;

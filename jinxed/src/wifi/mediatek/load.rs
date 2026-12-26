@@ -62,8 +62,8 @@ pub(super) async fn load(b: &Bus) -> bool {
     b.at("its files");
     let (Some(a), Some(z)) = (length(b, patch).await, length(b, program).await) else { return false };
     // On USB the power alone shows there.
-    if b.wires == Wires::Pci && b.r(STATE).await & RUNS != 0 {
-        // The reset left it there.
+    if b.wires == Wires::Pci && b.r(STATE).await & RUNS == RUNS {
+        // The reset left it there. The lower bit alone is the power.
         return b.good();
     }
     b.at("the patch");

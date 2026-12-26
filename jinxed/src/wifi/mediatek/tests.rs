@@ -88,6 +88,18 @@ pub fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
+/// The parts of a command: kind, and all of each.
+fn tlvs(mut b: &[u8]) -> Vec<(u16, Vec<u8>)> {
+    let mut list = vec![];
+    while !b.is_empty() {
+        let n = u16_at(b, 2) as usize;
+        assert!(n >= 4 && n % 4 == 0);
+        list.push((u16_at(b, 0), b[..n].to_vec()));
+        b = &b[n..];
+    }
+    list
+}
+
 /// Two pieces of a patch, as `mt76_connac2_patch_hdr` and `_sec` have them.
 fn patch() -> Vec<u8> {
     let mut b = vec![0; 96 + 2 * 64];
@@ -138,9 +150,16 @@ pub fn rx(f: &[u8], channel: u8, groups: u32, odd: bool, rcpi: [u8; 2]) -> Vec<u
     let has = |n: u32| groups & 1 << (n - 1) != 0;
     b.extend(vec![0xEE; 16 * has(4) as usize + 16 * has(1) as usize + 8 * has(2) as usize]);
     if has(3) {
-        b.extend([0xEE, 0xEE, 0xEE, 0xEE, rcpi[0], rcpi[1], 0xFF, 0xFF]);
-    }
-    if has(5) {
+        let says = [rcpi[0], rcpi[1], 0xFF, 0xFF];
+        b.extend([0xEE; 4]);
+        b.extend(if has(5) { [0xEE; 4] } else { says });
+        if has(5) {
+            // Six words, then those with MT_PRXV_RCPI0 and its like: twelve.
+            b.extend([0xEE; 24]);
+            b.extend(says);
+            b.extend([0xEE; 44]);
+        }
+    } else if has(5) {
         b.extend([0xEE; 72]);
     }
     b.extend(vec![0; 2 * odd as usize]);
@@ -225,7 +244,8 @@ impl Model {
         let at = Self::plain(at);
         assert!(at == 0x7C06_0010 || self.awake(), "{at:x} is read while it sleeps");
         match at {
-            MCU_FW_READY => (self.power || self.runs) as u32 | (self.runs as u32) << 1,
+            // MT_TOP_MISC2_FW_PWR_ON: on PCI Express a reset leaves it.
+            MCU_FW_READY => (!self.usb || self.power || self.runs) as u32 | (self.runs as u32) << 1,
             _ => *self.regs.get(&at).unwrap_or(&0),
         }
     }
@@ -313,7 +333,6 @@ impl Model {
                 (0xED, 1, ext, 1) => Cmd::Ext(ext),
                 (c, 3, 0, 0) => Cmd::Plain(c),
                 (c, 1, 0, 0) => Cmd::Set(c),
-                (c, 0, 0, 0) => Cmd::Query(c),
                 other => panic!("{other:?}"),
             };
             (cmd, &b[64..])
@@ -336,7 +355,8 @@ impl Model {
         assert_eq!(self.runs, !matches!(cmd, Cmd::Plain(_)), "{cmd:?}");
         match cmd {
             Cmd::Plain(c) => self.loader(c, seq, text),
-            Cmd::Query(0x8A) => {
+            // MCU_CE_CMD(GET_NIC_CAPAB): no MCU_CE_QUERY.
+            Cmd::Set(0x8A) => {
                 let tlv = |kind: u32, b: &[u8]| [&kind.to_le_bytes()[..], &(b.len() as u32).to_le_bytes(), b].concat();
                 // ht, vht, 5 GHz, width, nss, ..., both bands.
                 let phy = tlv(8, &[1, 1, 1, 2, 2, 0, 1, 1, 1, 1, 3, 1, 0, 0]);
@@ -353,7 +373,6 @@ impl Model {
                 self.says.push_back(event(0, 0, seq, 0, &[c + 1, 0, 0, 0, 0, 0, 0, 0]));
                 self.says.push_back(event(0, 0, seq, 0, &[c, 0, 0, 0, 0, 0, 0, 0]));
             }
-            Cmd::Query(c) => panic!("{c:x}"),
         }
     }
 
@@ -457,16 +476,6 @@ impl Model {
     }
 
     fn uni(&mut self, c: u8, b: &[u8]) {
-        let tlvs = |mut b: &[u8]| {
-            let mut list = vec![];
-            while !b.is_empty() {
-                let n = u16_at(b, 2) as usize;
-                assert!(n >= 4 && n % 4 == 0);
-                list.push((u16_at(b, 0), b[..n].to_vec()));
-                b = &b[n..];
-            }
-            list
-        };
         match c {
             // DEV_INFO_ACTIVE
             1 => {
@@ -522,6 +531,8 @@ impl Model {
                     let ht = get(9).is_some();
                     let kind = if self.channel > 14 { 8 } else { 3 };
                     assert_eq!(get(0x15).unwrap()[6], kind | (ht as u8) << 4);
+                    // bss_conf.basic_rates: 1 to 11 Mbit/s as its beacon says; at 5 GHz it marks none.
+                    assert_eq!(u16_at(get(0x15).unwrap(), 4), if self.channel > 14 { 1 } else { 0xF });
                     assert_eq!((of(0).unwrap()[10], of(13).is_some(), of(2).is_some()), (0, true, ht));
                     self.entry = Some(Entry { mac: basic[12..18].try_into().unwrap(), state, aid: u16_at(basic, 10), legacy: u16_at(get(1).unwrap(), 4), ht });
                 }
@@ -1009,7 +1020,8 @@ fn a_chip_that_fails_is_found_out() {
         for n in 0..whole.borrow().commands.len() {
             for trick in [Trick::Dies(n), Trick::Silent(n), Trick::Refuses(n)] {
                 let m = Model::new(model, usb);
-                let answers = !matches!(whole.borrow().commands[n].0, Cmd::Set(_) | LIGHT);
+                let c = whole.borrow().commands[n].0;
+                let answers = c == ABILITIES || !matches!(c, Cmd::Set(_) | LIGHT);
                 m.borrow_mut().trick = trick;
                 let mut pc = Pc::new(m);
                 pc.step(6000);
@@ -1151,7 +1163,7 @@ fn an_answer_that_lies() {
 
 #[test]
 fn who_has_one_on_usb() {
-    for (v, p) in [(0x0E8D, 0x7961), (0x3574, 0x6211), (0x0846, 0x9060)] {
+    for (v, p) in [(0x0E8D, 0x7961), (0x3574, 0x6211), (0x0846, 0x9060), (0x0846, 0x9065), (0x35BC, 0x0107)] {
         assert_eq!(usb::usb(v, p), Some(super::Model::Mt7921));
     }
     assert_eq!(usb::usb(0x0E8D, 0x7612), None);
@@ -1169,4 +1181,21 @@ fn who_has_one_on_usb() {
     for n in 0..desc.len() - bt.len() {
         assert!(usb::ends(&desc[..n]).is_none());
     }
+}
+
+/// `mt76_connac_mcu_sta_tlv` and its WTBL, for an access point with 802.11n.
+#[test]
+fn an_access_point_with_802_11n() {
+    let p = Peer { bssid: AP, aid: 1, rates: Rates { len: 1, r: [0x82; 12] }, ht: true, short_slot: true, short_preamble: true, interval: 100 };
+    let mut b = [0; 256];
+    let mut w = Body { b: &mut b, n: 0, full: false };
+    station(&mut w, &p, 6, Bond::Taken);
+    let n = w.n;
+    let list = tlvs(&b[8..n]);
+    assert_eq!(list.iter().map(|t| (t.0, t.1.len())).collect::<Vec<_>>(), [(0, 20), (9, 8), (0x15, 12), (1, 16), (7, 12), (13, 72)]);
+    assert_eq!(u16_at(&b, 2), 6);
+    // IEEE80211_HT_CAP_SM_PS disabled; not IEEE80211_HT_CAP_SGI_20, which
+    // nobody asked it for.
+    assert_eq!(u16_at(&list[1].1, 4), 3 << 2);
+    assert_eq!(tlvs(&list[5].1[12..]).iter().map(|t| (t.0, t.1.len())).collect::<Vec<_>>(), [(0, 20), (1, 12), (6, 8), (2, 12), (13, 8)]);
 }

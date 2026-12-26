@@ -124,7 +124,7 @@ def make(Adapter, GUEST, name, folder):
                     if len(b) != 76 or b[:5] != bytes([b[0], b[0], 0, 2, 2 if ext == 8 else 3]) or b[10] != (b[0] > 14): self.log("WRONG channel")
                     self.on = b[0]
                 self.event(0xED, seq, bytes(8), ext=ext)
-            elif (cid, how) == (0x8A, 0):
+            elif (cid, how) == (0x8A, 1):
                 t = lambda k, v: le32(k, len(v)) + v
                 self.event(0x8A, seq, le16(2, 0) + t(7, GUEST) + t(8, bytes([1, 1, 1, 2, 2, 0, 1, 1, 1, 1, 3, 1])))
             elif cid == 0x1B: self.scan = None

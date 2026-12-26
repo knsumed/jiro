@@ -7,9 +7,9 @@ use super::super::ath9k::{endpoints, End};
 use super::{load, Bus, Model, Op};
 
 /// Vendor and product of the adapters made with it: MediaTek's own number,
-/// Comfast's CF-952AX, Netgear's A8000.
+/// Comfast's CF-952AX, Netgear's A8000 and A7500, TP-Link's TXE50UH.
 pub fn usb(vendor: u16, product: u16) -> Option<Model> {
-    matches!((vendor, product), (0x0E8D, 0x7961) | (0x3574, 0x6211) | (0x0846, 0x9060)).then_some(Model::Mt7921)
+    matches!((vendor, product), (0x0E8D, 0x7961) | (0x3574, 0x6211) | (0x0846, 0x9060 | 0x9065) | (0x35BC, 0x0107)).then_some(Model::Mt7921)
 }
 
 /// Its pipes in configuration `desc`: events and frames in; then out those
