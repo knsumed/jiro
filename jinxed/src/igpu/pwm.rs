@@ -71,7 +71,7 @@ impl<R: Regs> Pwm<R> {
             // The south bridges with Broadwell to Kaby Lake.
             _ if family == Family::Broxton => None,
             0x8C00 | 0x8C80 | 0x9C00 | 0x9C80 if r.r32(PCH_CTL1) & OVERRIDE == 0 => Some(Kind::Cpu),
-            0x8C00 | 0x8C80 | 0x9C00 | 0x9C80 | 0xA100 | 0xA280 | 0x9D00 => Some(Kind::Lynx),
+            0x8C00 | 0x8C80 | 0x9C00 | 0x9C80 | 0xA100 | 0xA280 | 0xA380 | 0x9D00 => Some(Kind::Lynx),
             _ => None,
         };
         // Both of the newer ones may be there; only one goes.
@@ -85,15 +85,22 @@ impl<R: Regs> Pwm<R> {
 
     fn of(r: R, kind: Kind) -> Option<Pwm<R>> {
         let p = Pwm { r, kind, kept: [0; 3] };
-        let on = match kind {
+        (p.runs() && p.length() <= p.period()).then(|| Pwm { kept: p.registers(), ..p })
+    }
+
+    /// The firmware, or `woken`, started the pulses.
+    fn runs(&self) -> bool {
+        let r = self.r;
+        let on = match self.kind {
             Kind::Lynx => r.r32(PCH_CTL1),
             Kind::Cpu => r.r32(PCH_CTL1) & r.r32(CPU_CTL2),
             Kind::Cannon(n) => r.r32(CTL + n),
+            // Not while another holds the group's lock.
+            Kind::Amd if r.r32(AMD_LOCK) & 1 != 0 => 0,
             Kind::Amd => r.r32(AMD_CNTL),
         };
         // All ones: nothing answers there.
-        let there = on & ENABLE != 0 && on != !0 && p.period() >= 16 && p.length() <= p.period();
-        there.then(|| Pwm { kept: p.registers(), ..p })
+        on & ENABLE != 0 && on != !0 && self.period() >= 16
     }
 
     /// The registers that say all of it, the one that turns it on last.
@@ -145,25 +152,25 @@ impl<R: Regs> Pwm<R> {
     }
 
     /// Lights the panel with `percent` of its pulses, `DARKEST` at least.
+    /// Only the length of pulses that run is written, nothing else: this is
+    /// done on every PC.
     pub fn set(&self, percent: u8) {
+        if !self.runs() {
+            return;
+        }
         let len = (self.period() as u64 * percent.clamp(DARKEST, 100) as u64 / 100) as u32;
         let put = |at, v| self.r.w32(at, self.r.r32(at) & !0xFFFF | v);
         match self.kind {
             Kind::Lynx => put(PCH_CTL2, len),
             Kind::Cpu => put(CPU_CTL, len),
             Kind::Cannon(n) => self.r.w32(LENGTH + n, len),
-            Kind::Amd => {
-                let lock = self.r.r32(AMD_LOCK) | 1 << 31;
-                self.r.w32(AMD_LOCK, lock | 1);
-                put(AMD_CNTL, len);
-                self.r.w32(AMD_LOCK, lock & !1);
-                self.r.until(10_000, || self.r.r32(AMD_LOCK) & 1 << 8 == 0);
-            }
+            // One write of one register: the group's lock is not needed.
+            Kind::Amd => put(AMD_CNTL, len),
         }
     }
 
     /// After a sleep: as the firmware had it at the start, if it did not
-    /// turn it on again.
+    /// turn it on again. Only for a panel arcane itself lights again.
     pub fn woken(&self) {
         let at = self.places();
         if self.r.r32(at[2]) & ENABLE != 0 && self.period() != 0 {

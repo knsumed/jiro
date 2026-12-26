@@ -8,8 +8,8 @@
 //!
 //! virtio-gpu and Bochs's adapter can have another size while arcane runs:
 //! `Next::new` takes what it needs, or changes nothing, and `Next::show`
-//! switches to it. So can Intel's display engine, once `intel` took over
-//! what the firmware had set up.
+//! switches to it. So can Intel's display engine, while `intel` has taken
+//! over what the firmware had set up.
 
 use core::ptr::addr_of_mut;
 
@@ -187,6 +187,11 @@ pub fn plain() -> Option<(u64, (u32, u32), u32)> {
     same.then_some((f.phys, (f.w, f.h), f.stride * 4))
 }
 
+/// The size of the firmware's screen.
+pub fn plain_size() -> Option<(u32, u32)> {
+    given().map(|f| (f.w, f.h))
+}
+
 /// The first `len` bytes from the framebuffer's start on are at `FB_VIRT`.
 pub fn window(frames: &mut FrameAllocator, len: u64) -> bool {
     given().is_some_and(|f| len <= SPAN && map(frames, f.phys, len))
@@ -197,6 +202,14 @@ pub fn taken() {
     // SAFETY: as in `Next::show`.
     if let Some(f) = unsafe { (*addr_of_mut!(FB)).as_mut() } {
         f.way = Way::Intel;
+    }
+}
+
+/// The firmware's screen shows again what is written to it, at its size.
+pub fn released() {
+    // SAFETY: as in `Next::show`.
+    if let (Some(f), Some(g)) = (unsafe { (*addr_of_mut!(FB)).as_mut() }, given()) {
+        (f.way, f.front, f.stride) = (Way::Firmware, FB_VIRT as *mut u32, g.stride as usize);
     }
 }
 

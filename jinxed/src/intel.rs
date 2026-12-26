@@ -3,6 +3,11 @@
 //! so that they can have other sizes, a pointer of their own, pictures that
 //! do not tear, a second screen, and light again after a sleep.
 //!
+//! No real PC has run this. Nothing of the display engine is written, and no
+//! memory of the screen mapped in another way, until the user turns it on in
+//! the settings and says that the picture is good (`jinxed::igpu::trial`).
+//! Until then `report` only says what it would do.
+//!
 //! The picture is in the firmware's own buffer and in one more, taken from
 //! the PC's memory; the display engine sees both through its table of pages
 //! (the GGTT), and so does the CPU, in the window the firmware's buffer is
@@ -15,7 +20,9 @@ use jinxed::gfx::{Canvas, Rect};
 use jinxed::igpu::ddc::EDID;
 use jinxed::igpu::flip::Buffers;
 use jinxed::igpu::head::POINTER;
-use jinxed::igpu::screens::Screens;
+use jinxed::igpu::head::Shadow;
+use jinxed::igpu::screens::{Screens, HEADS};
+use jinxed::igpu::trial::{self, Trial};
 use jinxed::igpu::vbt::{self, u32_at, Output, OUTPUTS};
 use jinxed::igpu::{family, Chip, Family};
 use jinxed::memory::frames::FrameAllocator;
@@ -24,7 +31,8 @@ use jinxed::virtio_gpu::{self, Monitor};
 
 use crate::pci::Device;
 use crate::regs::{until, Regs};
-use crate::{fb, gpu, mmio, pci, power, process, sched, serial};
+use crate::{block, disk, fb, gpu, mmio, pci, power, process, sched, serial};
+use lang::key;
 
 /// The registers of the display engine in BAR 0.
 const FIRST: u64 = 0x4_0000;
@@ -72,9 +80,36 @@ struct Display {
     woke: bool,
     /// How it went with the second screen.
     said: &'static str,
+    /// What the firmware's screens were set to, by pipe.
+    firmware: [Option<(u8, Shadow)>; HEADS],
+    /// Since when it is in use.
+    since: u64,
 }
 
 static mut DISPLAY: Option<Display> = None;
+
+/// Whether it may be used, and how that went.
+struct Use {
+    trial: Trial,
+    safe: bool,
+    /// Why it was not, or is no more.
+    why: &'static str,
+    /// To tell the user once the desktop is there.
+    notice: Option<&'static str>,
+    /// The frames of the last use: not given back, as the table of pages
+    /// may still name them. Where, and how many bytes.
+    frames: Option<(u64, u64)>,
+    /// Its registers and its table of pages, once mapped.
+    regs: Option<Regs>,
+    table: Option<Regs>,
+}
+
+static mut USE: Use = Use { trial: Trial::Off, safe: true, why: "", notice: None, frames: None, regs: None, table: None };
+
+fn state() -> &'static mut Use {
+    // SAFETY: as in `display`.
+    unsafe { &mut *addr_of_mut!(USE) }
+}
 
 fn display() -> Option<&'static mut Display> {
     // SAFETY: jinxed runs one thing at a time.
@@ -84,7 +119,11 @@ fn display() -> Option<&'static mut Display> {
 /// Its registers, at their offsets from the start of the BAR.
 pub fn regs(d: &Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Regs> {
     // What is lower draws, which arcane leaves to the CPU.
-    Regs::map(d, 0, FIRST, END - FIRST, frames, ram).map(|r| Regs(r.0 - FIRST))
+    let kept = &mut state().regs;
+    if kept.is_none() {
+        *kept = Regs::map(d, 0, FIRST, END - FIRST, frames, ram).map(|r| Regs(r.0 - FIRST));
+    }
+    *kept
 }
 
 /// The outputs, from the table of the PC's maker: in the memory the
@@ -122,29 +161,146 @@ fn outputs(d: &Device, frames: &mut FrameAllocator, ram: &[MemRegion], family: F
     }
 }
 
-/// Late at boot, not in safe mode: takes the screens the firmware lit. An
-/// error leaves them as they are. Whether it did.
-pub fn start(log: &mut dyn Write) -> bool {
-    let Some(d) = pci::devices().find(|d| d.class().0 == 3 && d.vendor_device().0 == 0x8086) else { return false };
-    match take(&d) {
-        Ok(d) => {
-            let _ = writeln!(log, "screen: {:?}, {} lit, {}x{} at most", d.name, d.s.lit().count(), d.s.heads[0].map_or(0, |h| h.native().0), d.s.heads[0].map_or(0, |h| h.native().1));
-            // SAFETY: as in `display`.
-            unsafe { *addr_of_mut!(DISPLAY) = Some(d) };
-            fb::taken();
+/// Intel's graphics, if they are of a kind whose screens can be taken.
+fn device() -> Option<(Device, Family)> {
+    let d = pci::devices().find(|d| d.class().0 == 3 && d.vendor_device().0 == 0x8086)?;
+    let name = family(d.vendor_device().1).filter(|f| !matches!(f, Family::Broadwell | Family::Broxton))?;
+    Some((d, name))
+}
+
+/// The choice goes to the disk, all the way: what comes next may stop the
+/// PC.
+fn mark(t: Trial) -> bool {
+    state().trial = t;
+    let kept = disk::files().write(trial::PATH, t.text().as_bytes()).is_ok() && disk::files().sync().is_ok();
+    block::disks().for_each(|d| _ = d.flush());
+    kept
+}
+
+/// Late at boot: takes the screens the firmware lit, if the user has seen
+/// that this works. Whether it did.
+pub fn start(log: &mut dyn Write, safe: bool) -> bool {
+    let u = state();
+    u.safe = safe;
+    if device().is_none() {
+        return false;
+    }
+    let mut text = [0; 16];
+    let n = disk::files().read(trial::PATH, 0, &mut text).unwrap_or(0);
+    u.trial = Trial::read(&text[..n.min(text.len())]);
+    if safe {
+        return false;
+    }
+    let Some(next) = u.trial.next() else {
+        let _ = writeln!(log, "screen: the firmware's; arcane's own driver is off (settings > display)");
+        return false;
+    };
+    if next == Trial::Off {
+        fail("the last start with it did not end well");
+        let _ = writeln!(log, "screen: arcane's own driver is off again: {}", u.why);
+        return false;
+    }
+    if !mark(next) {
+        // Without the mark it would be used again after a start that hangs.
+        fail("the disk does not keep that it is tried");
+        return false;
+    }
+    match take() {
+        Ok(()) => {
+            let d = display().map(|d| (d.name, d.s.lit().count()));
+            let _ = writeln!(log, "screen: {d:?}, by arcane's own driver");
             true
         }
         Err(why) => {
+            fail(why);
             let _ = writeln!(log, "screen: left as the firmware set it: {why}");
             false
         }
     }
 }
 
-fn take(d: &Device) -> Result<Display, &'static str> {
+/// It is off again, by itself.
+fn fail(why: &'static str) {
+    mark(Trial::Off);
+    let u = state();
+    u.why = why;
+    u.notice = Some(key!("the display driver is off again: the last start with it did not end well"));
+}
+
+/// For the settings: whether it is on. None: this PC has no use for it.
+pub fn choice() -> Option<bool> {
+    device().map(|_| has_screen() || state().trial == Trial::On)
+}
+
+pub fn has_screen() -> bool {
+    display().is_some()
+}
+
+/// Tries it, until `keep` or `give_back`. An error is for the user.
+pub fn turn_on() -> Result<(), &'static str> {
+    if state().safe {
+        return Err(key!("not in safe mode"));
+    }
+    if !mark(Trial::Trying) {
+        mark(Trial::Off);
+        return Err(key!("not saved: the disk said no"));
+    }
+    state().why = "";
+    take().map_err(|why| {
+        mark(Trial::Off);
+        state().why = why;
+        let _ = writeln!(serial::Serial, "screen: left as the firmware set it: {why}");
+        key!("the driver does not take this screen: the hardware report says why")
+    })
+}
+
+/// The user saw the picture: also at the next starts.
+pub fn keep() -> bool {
+    has_screen() && mark(Trial::On)
+}
+
+/// Not at the next starts.
+pub fn turn_off() -> bool {
+    mark(Trial::Off)
+}
+
+/// The firmware's screen again, which must have its size already.
+pub fn give_back() {
+    let Some(d) = display() else { return };
+    d.s.give_back(&d.firmware);
+    // SAFETY: as in `display`; what `d` was is not used any more.
+    unsafe { *addr_of_mut!(DISPLAY) = None };
+    fb::released();
+    serial::write_str("screen: the firmware's again\n");
+}
+
+/// Whether a start with it went well; `open`: no password is asked, `used`:
+/// when the keys or the mouse last were. What to tell the user.
+pub fn settle(open: bool, used: u64) -> Option<&'static str> {
+    let u = state();
+    if u.trial == Trial::Trying && display().is_some_and(|d| trial::good(d.since, open, used)) {
+        mark(Trial::On);
+        serial::write_str("screen: this start went well\n");
+    }
+    if open { u.notice.take() } else { None }
+}
+
+/// What was read of the screens, with nothing written.
+struct Found {
+    name: Family,
+    s: Screens<Regs>,
+    table: Regs,
+    at: u64,
+    len: u64,
+    /// The first entry of the table, and the room for a second buffer.
+    entry: u64,
+    room: u64,
+}
+
+fn look() -> Result<Found, &'static str> {
+    let (d, name) = device().ok_or("not a chip that is known")?;
     let (frames, ram) = (process::frames(), power::ram());
     let id = d.vendor_device().1;
-    let name = family(id).ok_or("not a chip that is known")?;
     let bridge = Device::at((0, 0x1F, 0)).vendor_device().1;
     // Rocket Lake also goes with the bridges of before, whose pins are
     // others.
@@ -152,38 +308,54 @@ fn take(d: &Device) -> Result<Display, &'static str> {
         return Err("a bridge that is not known with it");
     }
     let (phys, size, pitch) = fb::plain().ok_or("no framebuffer of its own")?;
-    let r = regs(d, frames, ram).ok_or("its registers are not to be reached")?;
-    let chip = Chip::new(r, id).ok_or("arcane only sets the brightness of this one")?;
+    let r = regs(&d, frames, ram).ok_or("its registers are not to be reached")?;
+    let chip = Chip::new(r, id).ok_or("its crystal is not known")?;
     let (window, wide) = d.memory_bar_sized(2).ok_or("no window to its memory")?;
     let at = phys.checked_sub(window).filter(|at| at % PAGE == 0 && *at < wide).ok_or("the framebuffer is not in its window")?;
-    let old = matches!(bridge & 0xFF80, 0xA100 | 0x9D00 | 0xA280);
-    let s = Screens::read(chip, size, pitch, at as u32, outputs(d, frames, ram, name, old))?;
+    let old = matches!(bridge & 0xFF80, 0xA100 | 0x9D00 | 0xA280 | 0xA380);
+    let s = Screens::read(chip, size, pitch, at as u32, outputs(&d, frames, ram, name, old))?;
 
     let len = pitch as u64 * size.1 as u64;
     let after = len.next_multiple_of(ALIGN);
     // As much of a second one as the windows, and the memory, have room for.
     let most = wide.min(1 << 32).saturating_sub(at).min(fb::SPAN);
-    let room = len.next_multiple_of(PAGE).min(most.saturating_sub(after + ALIGN)) / PAGE * PAGE;
-    let room = if room >= 1024 * 768 * 4 && room / PAGE < frames.free_count() / 4 { room } else { 0 };
     if after + ALIGN > most {
         return Err("no room for a pointer in its window");
     }
-    let pages = (after + ALIGN + room) / PAGE;
-    let table = Regs::map(d, 0, TABLE + at / PAGE * 8, pages * 8, frames, ram).ok_or("its table of pages is not to be reached")?;
+    let room = len.next_multiple_of(PAGE).min(most - after - ALIGN) / PAGE * PAGE;
+    let kept = &mut state().table;
+    if kept.is_none() {
+        *kept = Regs::map(&d, 0, TABLE + at / PAGE * 8, (after + ALIGN + room) / PAGE * 8, frames, ram);
+    }
+    let table = kept.ok_or("its table of pages is not to be reached")?;
     let entry = |i: u64| table.r32(8 * i) as u64 | (table.r32(8 * i + 4) as u64) << 32;
     let first = entry(0);
     if first & PRESENT == 0 || (0..len.div_ceil(PAGE)).any(|i| entry(i) != first + i * PAGE) {
         return Err("the framebuffer is in pieces");
     }
-    let own = frames.alloc_contiguous((POINTER_BYTES + room) / PAGE).ok_or("not enough memory")?;
-    // What fails from here on keeps the frames: the engine may read them.
-    // SAFETY: frames just taken; what the caches hold of them is written
+    let room = if room >= 1024 * 768 * 4 { room } else { 0 };
+    Ok(Found { name, s, table, at, len, entry: first, room })
+}
+
+fn take() -> Result<(), &'static str> {
+    let Found { name, mut s, table, at, len, entry, room } = look()?;
+    let (frames, chip) = (process::frames(), s.chip);
+    let (size, pitch) = s.size();
+    s.learn()?;
+    let u = state();
+    let room = if room / PAGE < frames.free_count() / 4 || u.frames.is_some() { room } else { 0 };
+    if u.frames.is_none_or(|(_, bytes)| bytes != POINTER_BYTES + room) {
+        let own = frames.alloc_contiguous((POINTER_BYTES + room) / PAGE).ok_or("not enough memory")?;
+        u.frames = Some((own, POINTER_BYTES + room));
+    }
+    let own = u.frames.map_or(0, |f| f.0);
+    // SAFETY: frames of its own; what the caches hold of them is written
     // out, for the window goes past them.
     unsafe {
         core::ptr::write_bytes(own as *mut u8, 0, (POINTER_BYTES + room) as usize);
         core::arch::asm!("wbinvd", options(nostack));
     }
-    if !fb::window(frames, after + ALIGN + room) {
+    if !fb::window(frames, len.next_multiple_of(ALIGN) + ALIGN + room) {
         return Err("no room for its window");
     }
     let mut d = Display {
@@ -191,7 +363,7 @@ fn take(d: &Device) -> Result<Display, &'static str> {
         table,
         at: at as u32,
         len,
-        entry: first,
+        entry,
         frames: own,
         room,
         pitch,
@@ -205,6 +377,8 @@ fn take(d: &Device) -> Result<Display, &'static str> {
         tries: 0,
         woke: false,
         said: "",
+        firmware: s.planes(),
+        since: sched::now_ms(),
         s,
     };
     d.enter();
@@ -212,11 +386,9 @@ fn take(d: &Device) -> Result<Display, &'static str> {
 
     // The firmware's picture, by arcane's rules. It must be there a moment
     // later, else it goes back.
-    let was = d.s.heads.map(|h| h.map(|h| (h.pipe, chip.plane(h.pipe))));
     d.s.show(size, pitch, d.at, d.pointer_at());
-    let runs = until(200_000, || d.s.flipped()) && d.s.lit().all(|h| chip.next_picture(h.pipe));
-    if !runs {
-        was.iter().flatten().for_each(|(pipe, regs)| chip.replace(*pipe, regs));
+    if !(until(200_000, || d.s.flipped()) && d.s.lit().all(|h| chip.next_picture(h.pipe))) {
+        d.s.give_back(&d.firmware);
         return Err("its pipe did not take a picture");
     }
     chip.watch_plugs();
@@ -227,7 +399,10 @@ fn take(d: &Device) -> Result<Display, &'static str> {
     // Those that are lit are known.
     d.known = d.s.lit().fold(0, |all, h| all | 1 << h.port);
     d.plugged = d.known;
-    Ok(d)
+    // SAFETY: as in `display`.
+    unsafe { *addr_of_mut!(DISPLAY) = Some(d) };
+    fb::taken();
+    Ok(())
 }
 
 impl Display {
@@ -493,18 +668,36 @@ pub fn native() -> (u32, u32) {
 }
 
 pub fn report(o: &mut dyn Write) -> core::fmt::Result {
-    let Some(d) = display() else { return Ok(()) };
+    if device().is_none() {
+        return Ok(());
+    }
+    let u = state();
+    writeln!(o, "arcane's own display driver: {}{}{}", u.trial.text().trim_end(), if u.why.is_empty() { "" } else { ": " }, u.why)?;
+    let Some(d) = display() else {
+        return match look() {
+            Ok(f) => {
+                writeln!(o, "  it would take these screens: Intel {:?}, {} kHz, {}", f.name, f.s.chip.cdclk(), if f.room > 0 { "two buffers" } else { "one buffer" })?;
+                screens(o, &f.s, 0)
+            }
+            Err(why) => writeln!(o, "  it would leave them: {why}"),
+        };
+    };
     writeln!(o, "Intel {:?}, {} kHz, {}", d.name, d.s.chip.cdclk(), if d.room > 0 { "two buffers" } else { "one buffer" })?;
-    for h in d.s.lit() {
+    screens(o, &d.s, d.plugged)?;
+    if !d.said.is_empty() {
+        writeln!(o, "  {}", d.said)?;
+    }
+    Ok(())
+}
+
+fn screens(o: &mut dyn Write, s: &Screens<Regs>, plugged: u16) -> core::fmt::Result {
+    for h in s.lit() {
         let (m, port) = (h.mode(), (b'A' + h.port) as char);
         writeln!(o, "  lit: pipe {}, port {port}, {}x{} at {} Hz, {:?} at {} kHz{}", h.pipe, m.size().0, m.size().1, m.hz(), h.link, h.rate, if h.whole { "" } else { "; cannot be lit again" })?;
     }
-    for p in d.s.outputs.iter().flatten() {
-        let there = d.plugged & 1 << p.port != 0;
+    for p in s.outputs.iter().flatten() {
+        let there = plugged & 1 << p.port != 0;
         writeln!(o, "  output {}:{}{}{}{}", (b'A' + p.port) as char, if p.panel { " panel" } else { "" }, if p.dp { " DP" } else { "" }, if p.hdmi { " HDMI" } else { "" }, if there { ", something is plugged in" } else { "" })?;
-    }
-    if !d.said.is_empty() {
-        writeln!(o, "  {}", d.said)?;
     }
     Ok(())
 }

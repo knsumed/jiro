@@ -61,7 +61,9 @@ fn the_panels_pulses_of_each_kind() {
     const ON: u32 = 1 << 31;
     // Broadwell, by the CPU's length; Sunrise Point; Cannon Point; Ice
     // Lake's second; AMD with 12 bits of 16.
-    let all: [(u16, Option<Family>, &[(u64, u32)], u64, u32); 5] = [
+    let all: [(u16, Option<Family>, &[(u64, u32)], u64, u32); 6] = [
+        // Comet Lake's bridge that is a Kaby Lake's (i915: PCH_SPT).
+        (0xA3C8, Some(Family::Skylake), &[(0xC8250, ON), (0xC8254, 1000 << 16 | 600)], 0xC8254, 1000 << 16 | 500),
         (0x9CC3, Some(Family::Broadwell), &[(0xC8250, ON), (0x48250, ON), (0xC8254, 1000 << 16), (0x48254, 600)], 0x48254, 500),
         (0x9D4E, Some(Family::Skylake), &[(0xC8250, ON), (0xC8254, 1000 << 16 | 600)], 0xC8254, 1000 << 16 | 500),
         (0x9D84, Some(Family::Skylake), &[(0xC8250, ON), (0xC8254, 96000), (0xC8258, 57600)], 0xC8258, 48000),
@@ -78,8 +80,13 @@ fn the_panels_pulses_of_each_kind() {
         assert!(p.percent() >= 4, "never dark");
         p.set(255);
         assert_eq!(p.percent(), 100);
+        // Nothing but that length was written.
+        assert!(c.0.borrow().log.iter().all(|(to, v)| *to == at && (v ^ half) & if at == 0xC8258 || at == 0xC8358 { 0 } else { !0xFFFF } == 0), "{bridge:x}");
         // Lost in a sleep: as the firmware had it.
         c.0.borrow_mut().regs.clear();
+        let n = c.0.borrow().log.len();
+        p.set(50);
+        assert_eq!(c.0.borrow().log.len(), n, "no pulses: nothing to change");
         p.woken();
         assert_eq!(p.percent(), 60, "{bridge:x}");
         // On already: nothing is written.
@@ -91,4 +98,25 @@ fn the_panels_pulses_of_each_kind() {
     assert!(Pwm::intel(card(&[(0xC8254, 1000 << 16 | 600)]), Family::Skylake, 0x9D4E).is_none());
     let gone = [0xC8250, 0xC8254, 0xC8258, 0xC8350, 0xC8354, 0xC8358].map(|at| (at, !0));
     assert!(Pwm::intel(card(&gone), Family::TigerLake, 0xA082).is_none());
+}
+
+#[test]
+fn a_start_the_driver_spoils_is_the_last_with_it() {
+    use super::trial::{good, Trial, GOOD_MS};
+    // Never by itself.
+    for text in [&b""[..], b"off\n", b"yes", b"ON", b"on on", &[0xFF; 9]] {
+        assert_eq!((Trial::read(text), Trial::read(text).next()), (Trial::Off, None));
+    }
+    for t in [Trial::Off, Trial::On, Trial::Trying] {
+        assert_eq!(Trial::read(t.text().as_bytes()), t);
+    }
+    // Kept, then a start that ends before it was seen to be good, then one
+    // without the driver, and it stays off.
+    let first = Trial::On.next();
+    assert_eq!(first, Some(Trial::Trying));
+    assert_eq!(first.and_then(Trial::next), Some(Trial::Off));
+    assert_eq!(Trial::Off.next(), None);
+    // Good: open, for a while, and used after that.
+    assert!(good(1000, true, 1000 + GOOD_MS));
+    assert!(!good(1000, false, 1000 + GOOD_MS) && !good(1000, true, 999 + GOOD_MS) && !good(u64::MAX, true, 5));
 }

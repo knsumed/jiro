@@ -796,6 +796,14 @@ fn display(p: &mut Page, s: &Settings, v: &View) {
         let _ = write!(pc, "{b}%");
         p.said(t.right() + 14, t.y - 2, pc.as_str(), TEXT_BRIGHT);
     }
+    if let Some(on) = f.own_driver {
+        p.group(DRIVER_Y, DRIVER_Y + 96);
+        p.row(DRIVER_Y, "own driver", p.mac);
+        p.toggle(driver_toggle(), on, true);
+        p.text(CX, DRIVER_Y + 44, "experimental: it was never tried on a real PC", GREY);
+        p.text(CX, DRIVER_Y + 60, "more sizes, a second screen, a picture after a sleep", GREY);
+        p.text(CX, DRIVER_Y + 76, "with no answer that you see it, the old picture comes back", GREY);
+    }
     match v.note {
         Some(why) => p.warn(why),
         None if f.modes.is_empty() => p.foot("another resolution needs a display driver", ""),

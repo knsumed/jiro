@@ -49,6 +49,9 @@ const SHOWN: [u64; 38] = [
     0x7_0258, 0x7_025C, 0x7_0268, 0x7_027C, 0x7_0188, 0x7_018C, 0x7_0190, 0x7_01A4, 0x7_0180, 0x7_019C,
 ];
 
+/// What `Chip::show` changes of a pipe.
+pub type Shadow = [u32; SHOWN.len()];
+
 fn trans_at(trans: u8) -> u64 {
     if trans == PANEL_TRANS {
         0x6_F000
@@ -212,11 +215,11 @@ impl<R: Regs> Chip<R> {
     }
 
     /// What `show` changes, to put it back with `replace`.
-    pub fn plane(&self, pipe: u8) -> [u32; SHOWN.len()] {
+    pub fn plane(&self, pipe: u8) -> Shadow {
         SHOWN.map(|at| self.r(self.shown_at(pipe, at)))
     }
 
-    pub fn replace(&self, pipe: u8, was: &[u32; SHOWN.len()]) {
+    pub fn replace(&self, pipe: u8, was: &Shadow) {
         SHOWN.iter().zip(was).for_each(|(at, v)| self.w(self.shown_at(pipe, *at), *v));
     }
 
@@ -495,8 +498,7 @@ impl<R: Regs> Chip<R> {
 
     /// Reads what only the screen's end of the link knows; needed before it
     /// can be switched off. `aux`: the maker's channel for the port.
-    pub fn learn(&self, head: &mut Head, aux: u8, panel: bool) {
-        head.panel |= panel;
+    pub fn learn(&self, head: &mut Head, aux: u8) {
         match &mut head.link {
             Link::Dp(dp) => {
                 dp.aux = aux;

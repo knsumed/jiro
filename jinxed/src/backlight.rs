@@ -157,7 +157,10 @@ pub fn dimmed() {
 pub fn woken() {
     let b = state();
     if let Some(p) = &b.pwm {
-        p.woken();
+        // Else the panel is the firmware's to light, as is all of this.
+        if crate::intel::has_screen() {
+            p.woken();
+        }
         if !by_acpi() {
             p.set(b.level);
         }

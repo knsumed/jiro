@@ -2,7 +2,7 @@
 //! the picture they show, another one can be added, which shows the same.
 
 use super::ddc::{self, Aux, Way};
-use super::head::{Blocks, Head, Shown};
+use super::head::{Blocks, Head, Shadow, Shown};
 use super::mode::Mode;
 use super::pll;
 use super::port::{Dp, Link};
@@ -28,7 +28,8 @@ const SMALLER: u32 = 2;
 
 impl<R: Regs> Screens<R> {
     /// The screens lit now, which must all show `size` pixels from graphics
-    /// address `at` on. Changes nothing; an error says what is not known.
+    /// address `at` on. Only reads; an error says what is not known.
+    /// `learn` comes before anything else is done with them.
     pub fn read(chip: Chip<R>, size: (u32, u32), pitch: u32, at: u32, outputs: [Option<Output>; OUTPUTS]) -> Result<Screens<R>, &'static str> {
         let found = chip.heads()?;
         if found[0].is_none() || found[HEADS].is_some() {
@@ -39,20 +40,11 @@ impl<R: Regs> Screens<R> {
         for (i, mut head) in found.into_iter().flatten().enumerate() {
             chip.shows(head.pipe, size, pitch, at)?;
             let table = outputs.iter().flatten().find(|o| o.port == head.port);
-            let aux = table.map_or(head.port, |o| o.aux);
-            chip.learn(&mut head, aux, table.is_some_and(|o| o.panel));
+            head.panel |= table.is_some_and(|o| o.panel);
             // Whether it is a panel is not known, and that says how it is
             // switched off.
             head.whole &= table.is_some();
-            if head.clock() == 0 {
-                // Not known: taken for the most HDMI has.
-                head.rate = 340_000;
-                head.whole = false;
-            }
             blocks[i] = chip.blocks(head.pipe);
-            if !chip.enough(blocks[i], size.0, &head.mode()) {
-                return Err("too little of the buffer");
-            }
             heads[i] = Some(head);
         }
         // A laptop's panel is the first: it stays.
@@ -62,6 +54,25 @@ impl<R: Regs> Screens<R> {
         }
         let shown = Shown { size, pitch, at, pointer: 0, blocks: (0, 0) };
         Ok(Screens { chip, heads, blocks, shown, outputs, kept: None, dark: false })
+    }
+
+    /// Asks the screens for what only they know, over their AUX channels.
+    /// An error: there is no way to show them anything well.
+    pub fn learn(&mut self) -> Result<(), &'static str> {
+        for (head, blocks) in self.heads.iter_mut().zip(self.blocks) {
+            let Some(head) = head else { continue };
+            let aux = self.outputs.iter().flatten().find(|o| o.port == head.port).map_or(head.port, |o| o.aux);
+            self.chip.learn(head, aux);
+            if head.clock() == 0 {
+                // Not known: taken for the most HDMI has.
+                head.rate = 340_000;
+                head.whole = false;
+            }
+            if !self.chip.enough(blocks, self.shown.size.0, &head.mode()) {
+                return Err("too little of the buffer");
+            }
+        }
+        Ok(())
     }
 
     pub fn lit(&self) -> impl Iterator<Item = &Head> {
@@ -115,6 +126,37 @@ impl<R: Regs> Screens<R> {
         for (h, b) in self.heads.iter().zip(self.blocks) {
             if let Some(h) = h {
                 self.chip.show(h, &Shown { blocks: b, ..self.shown });
+            }
+        }
+    }
+
+    /// The picture's size, and the bytes of a line.
+    pub fn size(&self) -> ((u32, u32), u32) {
+        (self.shown.size, self.shown.pitch)
+    }
+
+    /// What each pipe shows now, for `give_back`.
+    pub fn planes(&self) -> [Option<(u8, Shadow)>; HEADS] {
+        self.heads.map(|h| h.map(|h| (h.pipe, self.chip.plane(h.pipe))))
+    }
+
+    /// The screens the firmware lit as they were, by `was`; no other is lit.
+    pub fn give_back(&mut self, was: &[Option<(u8, Shadow)>; HEADS]) {
+        if self.dark {
+            self.light();
+        }
+        for i in 0..HEADS {
+            let Some(h) = self.heads[i] else { continue };
+            match was.iter().flatten().find(|w| w.0 == h.pipe) {
+                Some((pipe, regs)) => {
+                    // Off for a picture: its parts change one by one.
+                    self.chip.hide(&h);
+                    self.chip.replace(*pipe, regs);
+                }
+                None => {
+                    self.chip.off(&h);
+                    self.heads[i] = None;
+                }
             }
         }
     }

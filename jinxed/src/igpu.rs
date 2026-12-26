@@ -35,6 +35,7 @@ mod pll;
 pub mod port;
 pub mod pwm;
 pub mod screens;
+pub mod trial;
 pub mod vbt;
 mod wake;
 #[cfg(test)]

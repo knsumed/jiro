@@ -61,6 +61,7 @@ struct Engine {
     pins: BTreeMap<u8, &'static [u8]>,
     ddc: (usize, usize),
     faults: Vec<String>,
+    writes: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +188,7 @@ impl Engine {
     fn write(&mut self, at: u64, v: u32) {
         self.tick(1);
         self.check_pipe(at);
+        self.writes += 1;
         let old = self.get(at);
         let rises = v & ON != 0 && old & ON == 0;
         self.regs.insert(at, v);
@@ -341,6 +343,7 @@ fn started(id: u16) -> Card {
         pins: BTreeMap::new(),
         ddc: (0, 0),
         faults: vec![],
+        writes: 0,
     };
     let mut panel = Sink::new(DELL, 0x0A, 2);
     panel.dpcd[0x100..0x105].copy_from_slice(&[0x0A, 0x82, 0, 9, 9]);
@@ -402,7 +405,11 @@ fn out(port: u8, dp: bool) -> Output {
 fn screens(c: Card, id: u16) -> Screens<Card> {
     let mut all = [None; OUTPUTS];
     all[0] = Some(out(0, true));
-    Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, all).unwrap()
+    let mut s = Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, all).unwrap();
+    // Until then the engine was only read.
+    assert_eq!(core::mem::take(&mut c.0.borrow_mut().writes), 0, "{id:x}");
+    s.learn().unwrap();
+    s
 }
 
 /// The port of the second PHY.
@@ -465,11 +472,9 @@ fn leaves_what_it_does_not_understand() {
     ] {
         let c = started(id);
         c.0.borrow_mut().regs.insert(at, v);
-        let before = c.0.borrow().regs.clone();
         let got = Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, [None; OUTPUTS]);
         assert_eq!(got.err(), Some(why));
-        let after = c.0.borrow().regs.clone();
-        assert!(before.iter().all(|(at, v)| (0x6_4010..0x6_4028).contains(at) || after[at] == *v), "{why}");
+        assert_eq!(c.0.borrow().writes, 0, "{why}");
     }
 }
 
@@ -535,7 +540,7 @@ fn a_television_by_hdmi() {
         let back = s.chip.heads().unwrap()[if id == 0x5916 || id == 0x8A52 || id == 0x4E55 { 0 } else { 1 }].unwrap();
         assert_eq!((back.port, back.native()), (second(id), (1920, 1080)), "{id:x}");
         let mut back = back;
-        s.chip.learn(&mut back, 0, false);
+        s.chip.learn(&mut back, 0);
         assert!(back.whole && back.clock().abs_diff(148_500) < 100, "{id:x}: {}", back.clock());
     }
 }
@@ -672,7 +677,8 @@ fn a_monitor_that_was_away() {
     let c = started(id);
     let mut all = [None; OUTPUTS];
     all[0] = Some(Output { panel: false, ..out(0, true) });
-    let s = Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, all).unwrap();
+    let mut s = Screens::read(Chip::new(c, id).unwrap(), SIZE, PITCH, 0, all).unwrap();
+    s.learn().unwrap();
     c.0.borrow_mut().sinks.get_mut(&0).unwrap().dpcd[0x100..].fill(0);
     assert!(s.back());
     let heard = c.0.borrow().sinks[&0].dpcd[0x202];
@@ -710,6 +716,9 @@ fn any_answer_of_the_hardware() {
         all[0] = Some(out(0, true));
         let Some(chip) = Chip::new(c, id) else { continue };
         let Ok(mut s) = Screens::read(chip, SIZE, PITCH, 0, all) else { continue };
+        if s.learn().is_err() {
+            continue;
+        }
         s.can((3840, 2160));
         s.show((1280, 800), 5120, 0, 0);
         let _ = s.plug(&out(second(id), true));

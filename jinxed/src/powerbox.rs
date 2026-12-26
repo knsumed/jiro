@@ -38,14 +38,23 @@ pub enum Answer {
     Back,
 }
 
+/// What the screen goes back to if nobody says that it can be seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Before {
+    Size(i32, i32),
+    /// The firmware's screen, without a driver of its own.
+    Firmware,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// The power button: when to stop waiting.
     Button { end: u64 },
     /// The battery's percent.
     Low(u8),
-    /// A new resolution: when to stop waiting, and the size before.
-    Screen { end: u64, before: (i32, i32) },
+    /// A new resolution or a new driver: when to stop waiting, and what was
+    /// there before.
+    Screen { end: u64, before: Before },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,13 +86,13 @@ impl PowerBox {
         PowerBox { kind: Kind::Low(percent), chosen: 0, down: None, held: true, left: 0 }
     }
 
-    /// The screen had the size `before` until now.
-    pub fn screen(now: u64, before: (i32, i32)) -> PowerBox {
+    /// The screen was as `before` until now.
+    pub fn screen(now: u64, before: Before) -> PowerBox {
         PowerBox { kind: Kind::Screen { end: now + KEEP_MS, before }, chosen: 1, down: None, held: true, left: KEEP_MS / 1000 }
     }
 
-    /// The size the screen goes back to, if this asks about a new one.
-    pub fn before(&self) -> Option<(i32, i32)> {
+    /// What the screen goes back to, if this asks about it.
+    pub fn before(&self) -> Option<Before> {
         match self.kind {
             Kind::Screen { before, .. } => Some(before),
             _ => None,
@@ -171,9 +180,9 @@ impl PowerBox {
                 let _ = say!(line, "{}% left: plug it in, or save your work", percent);
                 t!("the battery is nearly empty")
             }
-            Kind::Screen { .. } => {
+            Kind::Screen { before, .. } => {
                 let _ = say!(line, "with no answer, it goes back in {} s", self.left);
-                t!("keep this resolution?")
+                if before == Before::Firmware { t!("keep arcane's display driver?") } else { t!("keep this resolution?") }
             }
         };
         c.text(r.x + PAD, r.y + 22, title, WHITE, &font);

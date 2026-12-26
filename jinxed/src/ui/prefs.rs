@@ -530,6 +530,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let facts = Facts {
         screen: (jinxed::desktop::w(), jinxed::desktop::h()),
         display: crate::fb::driver(),
+        own_driver: crate::intel::choice(),
         modes: modes.as_slice(),
         monitor: monitor.name(),
         hz: monitor.hz,
@@ -631,6 +632,11 @@ fn apply(ui: &mut Ui, e: Effect) {
         Effect::Mute(on) => mute(ui, on),
         Effect::Screen(w, h) => {
             if let Err(why) = super::size::try_out(ui, w, h) {
+                ui.prefs.note = Some(why);
+            }
+        }
+        Effect::Driver(on) => {
+            if let Err(why) = super::size::drive(ui, on) {
                 ui.prefs.note = Some(why);
             }
         }

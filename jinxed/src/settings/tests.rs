@@ -29,6 +29,7 @@ fn facts() -> Facts<'static> {
     Facts {
         screen: (1280, 800),
         display: "GOP framebuffer",
+        own_driver: Some(false),
         modes: &[],
         monitor: "",
         hz: 0,
@@ -196,6 +197,13 @@ fn the_display_page() {
     assert_eq!(s.mode(&w.facts), (1280, 800), "until jinxed did it");
     click(&mut s, &w, arrow(true));
     assert_eq!(s.mode(&w.facts), (800, 600), "round again");
+    // Arcane's own driver: on, off, and not there.
+    let (x, y) = centre(driver_toggle());
+    assert_eq!(s.click(&w.view(), x, y), Effect::Driver(true));
+    let with = |own_driver| Facts { own_driver, ..*w.view().facts };
+    let (on, none) = (with(Some(true)), with(None));
+    assert_eq!(s.click(&View { facts: &on, ..w.view() }, x, y), Effect::Driver(false));
+    assert_eq!(s.click(&View { facts: &none, ..w.view() }, x, y), Effect::None);
     // A laptop's panel.
     let (x, y) = centre(brightness_track());
     assert_eq!(s.click(&w.view(), x, y), Effect::None);

@@ -141,6 +141,8 @@ pub struct Facts<'a> {
     pub screen: (i32, i32),
     /// The screen's driver: "GOP framebuffer", "Bochs display"…
     pub display: &'static str,
+    /// Arcane has a driver of its own for this screen, which is on or off.
+    pub own_driver: Option<bool>,
     /// The sizes the screen can be given, smallest first; none if only the
     /// firmware could choose.
     pub modes: &'a [(u16, u16)],
@@ -213,6 +215,8 @@ pub enum Effect {
     Mute(bool),
     /// The screen at this size.
     Screen(i32, i32),
+    /// Arcane's own driver for the screen, on or off.
+    Driver(bool),
     TestSound,
     Region(Region),
     /// The clock from the network, on or off.
@@ -259,6 +263,7 @@ pub enum Hit {
     Reset,
     Mode(i32),
     Screen,
+    Driver,
     Brightness,
     Volume,
     Mute,
@@ -422,6 +427,7 @@ impl Settings {
                 self.mode = None;
                 if (w as i32, h as i32) == v.facts.screen { Effect::None } else { Effect::Screen(w as i32, h as i32) }
             }
+            Hit::Driver => v.facts.own_driver.map_or(Effect::None, |on| Effect::Driver(!on)),
             Hit::Volume => {
                 let t = volume_track();
                 let k = (x - t.x).clamp(0, t.w);
@@ -645,6 +651,13 @@ pub fn mode_button() -> Rect {
     Rect::new(CX + 212, ROWS_Y + 129, 110, 28)
 }
 
+/// In a group of its own, under the brightness.
+pub const DRIVER_Y: i32 = ROWS_Y + 124 + 186;
+
+pub fn driver_toggle() -> Rect {
+    Rect::new(CX, DRIVER_Y + 10, 36, 18)
+}
+
 /// Under the resolution, the refresh rate and the scale.
 pub fn brightness_track() -> Rect {
     Rect::new(CX, ROWS_Y + 124 + 132 + 16, 260, 12)
@@ -814,6 +827,7 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
                 .or_else(|| first(n, &|i| pin_button(i, 2), &Hit::Unpin))
                 .or_else(|| foot_button(RESET_W).contains(x, y).then_some(Hit::Reset))
         }
+        Section::Display if v.facts.own_driver.is_some() && driver_toggle().contains(x, y) => Some(Hit::Driver),
         Section::Display if v.brightness.is_some() && brightness_track().inset(-6).contains(x, y) => Some(Hit::Brightness),
         Section::Display if !v.facts.modes.is_empty() => {
             arrows(mode_selector(), x, y).map(Hit::Mode).or_else(|| mode_button().contains(x, y).then_some(Hit::Screen))
