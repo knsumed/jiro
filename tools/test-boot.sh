@@ -207,6 +207,7 @@ serial_has() {
 }
 
 # serial_lacks NAME PATTERN
+count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
 serial_lacks() {
   if grep -qae "$2" "build/$1.serial"; then echo "FAIL [$1] serial has '$2'"; ok=0
   else echo "PASS [$1] serial lacks '$2'"; fi
@@ -4032,7 +4033,6 @@ kill "$usb_pid"
 serial_has usb-mute "usb: UHCI, 2 ports, 1 keyboards"
 serial_has usb-mute "jsh> echo it types"
 # count NAME OP GOT WANT WHAT: a number compared as `[` does
-count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
 count usb-mute -eq "$(grep -c "21 09" build/usbdev/deaf.log)" 1 "times the deaf keyboard was told of its lights"
 count usb-mute -eq "$(grep -c "UHCI port 1: 1 keyboards" build/usb-mute.serial)" 3 "tries of the mute one before it waits"
 if grep -m1 -A1 "data 0xed" build/ps2.trace | grep -q "data 0x00"; then echo "PASS [usb-mute] the PS/2 lights are set at the start"
