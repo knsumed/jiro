@@ -197,7 +197,8 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
             What::Device | What::Terminal => Kind::Char,
             _ => Kind::File,
         };
-        if (!procfs::is_gpu_in(path, name) || gpu(view)) && !add(name, kind, i as u64) {
+        let camera = path != "/dev" || *name != "video0" || crate::camera::there() && view.is_none_or(|v| v.camera);
+        if camera && (!procfs::is_gpu_in(path, name) || gpu(view)) && !add(name, kind, i as u64) {
             return Ok(());
         }
     }
@@ -324,6 +325,7 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
         Fd::Random => write!(w, "/dev/urandom"),
         Fd::Full => write!(w, "/dev/full"),
         Fd::Drm { .. } => write!(w, "/dev/dri/renderD128"),
+        Fd::Camera { .. } => write!(w, "/dev/video0"),
         Fd::Pcm { id, .. } => write!(w, "/dev/snd/pcmC0D0{}", if snd::what(id) == Snd::Record { "c" } else { "p" }),
         Fd::Ctl { .. } => write!(w, "/dev/snd/controlC0"),
         Fd::Input { id, .. } => write!(w, "/dev/input/event{id}"),

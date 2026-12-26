@@ -54,10 +54,11 @@ pub enum Section {
     Services,
     About,
     Network,
+    Privacy,
 }
 
 /// (section, name, what it is about).
-pub const SECTIONS: [(Section, &str, &str); 14] = [
+pub const SECTIONS: [(Section, &str, &str); 15] = [
     (Section::Appearance, "appearance", "how arcane looks"),
     (Section::Taskbar, "taskbar", "where it sits and what it shows"),
     (Section::Display, "display", "the screen"),
@@ -72,6 +73,7 @@ pub const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Services, "services", "what hajime runs"),
     (Section::About, "about", "this arcane"),
     (Section::Network, "network", "who can reach this arcane"),
+    (Section::Privacy, "privacy", "who can see through the camera"),
 ];
 
 pub const MAX_PICTURES: usize = 6;
@@ -182,6 +184,8 @@ pub struct View<'a> {
     pub wall: bool,
     pub open: &'a [Open],
     pub n_open: usize,
+    /// The programs that may use the camera, the first of them.
+    pub seers: &'a [Name],
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub air: wifi::Air<'a>,
@@ -220,6 +224,8 @@ pub enum Effect {
     Wall(bool),
     /// It lets nobody in by `View::open[i]` any more.
     Forbid(usize),
+    /// `View::seers[i]` may not use the camera any more.
+    Blind(usize),
     /// Wi-Fi, on or off.
     Air(bool),
     Join(Network),
@@ -270,6 +276,7 @@ pub enum Hit {
     Suspend,
     Firewall,
     Forbid(usize),
+    Blind(usize),
     Air,
     /// Row `i` of the networks.
     Near(usize),
@@ -463,6 +470,7 @@ impl Settings {
             Hit::Suspend => Effect::Suspend,
             Hit::Firewall => Effect::Wall(!v.wall),
             Hit::Forbid(i) => Effect::Forbid(i),
+            Hit::Blind(i) => Effect::Blind(i),
             Hit::Bluetooth(o) => Effect::Bluetooth(o),
             Hit::Air => Effect::Air(!v.air.on),
             Hit::Near(i) => {
@@ -842,6 +850,7 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
         Section::Network if wall_toggle().contains(x, y) => Some(Hit::Firewall),
         Section::Network => first(v.open.len().min(MAX_OPEN), &open_button, &Hit::Forbid),
+        Section::Privacy => first(v.seers.len().min(MAX_SERVICES), &service_button, &Hit::Blind),
         _ => None,
     }
 }

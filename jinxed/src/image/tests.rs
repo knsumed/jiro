@@ -470,6 +470,22 @@ fn a_tiny_jpeg_decodes() {
 }
 
 #[test]
+fn a_webcams_jpeg_has_no_huffman_tables() {
+    // PIL's are the usual ones: without them it is the same picture.
+    let whole = include_bytes!("fixtures/j422.jpg");
+    let (mut bare, mut at) = (whole[..2].to_vec(), 2);
+    while whole[at + 1] != 0xDA {
+        let end = at + 2 + u16::from_be_bytes([whole[at + 2], whole[at + 3]]) as usize;
+        if whole[at + 1] != 0xC4 {
+            bare.extend_from_slice(&whole[at..end]);
+        }
+        at = end;
+    }
+    bare.extend_from_slice(&whole[at..]);
+    assert!(bare.len() < whole.len() && decoded(&bare).unwrap().1 == decoded(whole).unwrap().1);
+}
+
+#[test]
 fn a_jpeg_scan_cut_short_is_damaged() {
     let b = jpeg(2048, 2048, [1, 2, 3], &[]);
     assert_eq!(decoded(&b).map(|_| ()), Err(Error::Damaged));

@@ -85,6 +85,7 @@ impl World {
             wall: true,
             open: &self.open,
             n_open: self.open.len(),
+            seers: &self.pictures,
             pictures: &self.pictures,
             services: &self.services,
             air: AIR,
@@ -367,6 +368,17 @@ fn the_accent_is_on_the_chosen_section() {
 }
 
 #[test]
+fn a_program_is_kept_from_the_camera() {
+    let (mut s, w) = (Settings::new(), World::new());
+    s.open(Section::Privacy);
+    assert!(!w.pictures.is_empty());
+    for i in 0..w.pictures.len() {
+        assert_eq!(click(&mut s, &w, service_button(i)), Effect::Blind(i));
+    }
+    assert_eq!(click(&mut s, &w, service_button(w.pictures.len())), Effect::None);
+}
+
+#[test]
 fn the_firewall_is_turned_off_and_ports_are_closed() {
     let (mut s, w) = (Settings::new(), World::new());
     s.open(Section::Network);
@@ -438,6 +450,9 @@ fn every_page_fits_in_every_language() {
     assert!(open_row(MAX_OPEN - 1).bottom() < FOOT_Y);
     w.open.clear();
     page(&w, &s, &|_| {});
+    s.open(Section::Privacy);
+    page(&w, &s, &|v| v.seers = &[Name::EMPTY; 0]);
+    page(&w, &s, &|v| v.seers = const { &[Name::EMPTY; MAX_SERVICES] });
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});

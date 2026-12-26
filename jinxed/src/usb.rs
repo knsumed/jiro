@@ -16,6 +16,7 @@ pub mod report;
 pub mod ring;
 pub mod uas;
 pub mod uhci;
+pub mod video;
 
 #[cfg(test)]
 mod tests;

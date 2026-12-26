@@ -3180,6 +3180,76 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
   rm -f build/headset.sock build/headset.img build/$n-?.wav
 else echo "SKIP [headset] needs aplay (the part alsa)"; fi
 
+# camera: tests/usb/webcam.py plugs webcams in that QEMU has not, over
+# isochronous (with a microphone in it) and bulk transfers, in the classic
+# look and in glass: the user is asked, the picture is there and moves, the
+# bar says so, a photo is saved; a Linux program as <linux/videodev2.h> has
+# it, raw and JPEG; taken out while it is on; the settings take the leave back.
+# camera-lock: off while the screen is locked, and on after. camera-text: no
+# bar, no camera. camera-hostile: one bad camera after the other, then a good.
+if python3 -c "import PIL" 2>/dev/null; then
+  rm -rf build/camera-root && cp -r build/root build/camera-root
+  gcc -static -O2 -Wall -o build/camera-root/arcane/home/video tests/linux/glibc/video.c
+  usb="-m 1G -device qemu-xhci,id=xhci -chardev socket,id=c,path=build/camera.sock,server=on,wait=off -device usb-redir,bus=xhci.0,chardev=c,id=cam"
+  camera_boot() { # NAME KIND STEPS...
+    local n=$1 kind=$2; shift 2
+    rm -f build/camera.sock build/camera.img
+    jfs/target/release/mkjfs build/camera.img build/camera-root >/dev/null
+    PYTHONUNBUFFERED=1 python3 tests/usb/webcam.py "$kind" build/camera.sock > "build/$n.log" & webcam=$!
+    BOOT_TIMEOUT=${BOOT_TIMEOUT:-280} BOOT_VGA=${BOOT_VGA:-std} BOOT_WAIT=3 BOOT_DISK=build/camera.img BOOT_EXTRA="$usb" boot build/arcane.img "$n" pause3 "$@"
+    kill $webcam 2>/dev/null; wait $webcam 2>/dev/null
+    if grep "BAD\|Traceback" "build/$n.log"; then echo "FAIL [$n] the camera was asked nonsense"; ok=0; fi
+    serial_lacks "$n" "jinxed panic"
+  }
+  for kind in iso bulk; do
+    n=camera-$kind
+    if [ $kind = iso ]; then allow=1120,733 bar="1000 768 104 28"; else allow=1120,118 bar="940 2 110 24"; rm -f build/camera-root/arcane/system/appearance.txt; fi
+    # shellcheck disable=SC2046
+    camera_boot $n $kind $(mouse $(keys "run camera") until:camera.jx:asks pause2 shot:$n-ask $allow click until:camera:on pause4 shot:$n-live1 pause1 shot:$n-live2 spc pause4 shot:$n-photo \
+      esc pause4 shot:$n-off $(keys "ls pictures" "run video") until:video:asks pause3 click until:video:ok pause2 \
+      $(keys "go settings") pause3 264,600 click pause2 shot:$n-privacy alt-tab pause1 $(keys "cat /arcane/system/camera.txt" "run camera") pause3 mon:device_del:cam pause4 shot:$n-out esc pause1 $(keys "where"))
+    for l in "camera.jx asks to see" "camera.jx may see" "camera: on, 640x480 MJPG" "video: MJPG Motion-JPEG 640x480 1/30 1/15" "home/video may see" "camera: on, 320x240" \
+      "video: 10 of 10 raw pictures are right" "video: ok" ".png" "allow 1 /arcane/home/video"; do serial_has $n "$l"; done
+    if [ "$(grep -c "camera: on" build/$n.serial)" = "$(grep -c "camera: off" build/$n.serial)" ]; then echo "PASS [$n] off each time"; else echo "FAIL [$n] not off each time"; ok=0; fi
+    if grep -q "format 1 frame 1 time 333333" build/$n.log && ! grep -q "commit format [^12]" build/$n.log; then echo "PASS [$n] both formats were agreed on"; else echo "FAIL [$n] what was agreed on"; ok=0; fi
+    # Two of the bars that stay in their place.
+    pixel_near $n-live1 680 400 ff00ff
+    pixel_near $n-live1 800 400 ff0000
+    same_box $n-live1 $n-live2 340 200 600 100 not
+    # shellcheck disable=SC2086
+    colours_in $n-live1 $bar ff4d4d
+    # shellcheck disable=SC2086
+    if ! same_box $n-live1 $n-out $bar not | grep -q PASS; then echo "FAIL [$n] the sign stays"; ok=0; else echo "PASS [$n] the sign goes"; fi
+    if [ "$(tail -c 300 "build/$n.serial" | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on"; else echo "FAIL [$n] jsh does not go on"; ok=0; fi
+  done
+  # Allowed already, with an account to lock for. The last lines of the log
+  # are of the locked time.
+  printf 'firewall 1\nwall on\nallow 1 /arcane/system/programs/camera.jx\n' > build/camera-root/arcane/system/camera.txt
+  printf 'style classic\n' > build/camera-root/arcane/system/appearance.txt
+  python3 -c '
+import hashlib
+salt = bytes(16)
+print(f"arcane account 1\nname pao\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/camera-root/arcane/system/account.txt
+  n=camera-lock
+  # shellcheck disable=SC2046
+  camera_boot $n bulk $(keys "pw") pause4 $(keys "run camera") until:camera:on pause3 shot:$n-1 meta_l-l until:login:locked pause4 shot:$n-2 $(keys "pw") pause5 shot:$n-3 esc pause1
+  if [ "$(grep -ao "camera: on\|camera: off\|login: locked" build/$n.serial | tr -d '\n')" = "camera: onlogin: lockedcamera: offcamera: oncamera: off" ]; then echo "PASS [$n] off while locked, then on"
+  else echo "FAIL [$n] not off while locked, or not on after"; ok=0; fi
+  rm build/camera-root/arcane/system/account.txt
+  n=camera-text
+  # shellcheck disable=SC2046
+  BOOT_VGA=cirrus camera_boot $n iso $(keys "run video refused") pause3
+  serial_has $n "video: refused"
+  serial_lacks $n "camera: on"
+  n=camera-hostile
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_UNTIL=150 camera_boot $n hostile $(keys "run camera") pause5 shot:$n-1 pause100 shot:$n-2 esc pause2 $(keys "where")
+  if [ "$(grep -c "^now " build/$n.log)" = 14 ]; then echo "PASS [$n] all fourteen were there"; else echo "FAIL [$n] not all were there"; ok=0; fi
+  pixel_near $n-2 680 400 ff00ff
+  if [ "$(tail -c 300 "build/$n.serial" | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on"; else echo "FAIL [$n] jsh does not go on"; ok=0; fi
+  rm -rf build/camera-root build/camera.img build/camera.sock
+fi
+
 # procfs: /proc, /sys and /dev: our test (tests/linux/proc.c), then programs
 # that read them, unmodified, from Alpine (tools/make-procps.sh): ps, top,
 # free, uptime, lsof... of procps-ng, and busybox's own.

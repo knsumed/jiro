@@ -18,6 +18,8 @@ const VIEW: &str = "/arcane/system/programs/view.jx";
 const WINDOW: &str = "window ";
 /// What answers a question of the firewall's, its number after it.
 const WALL: &str = "firewall ";
+/// The same for who may see through the camera.
+const CAMERA: &str = "camera ";
 /// How often the USB sticks, and the room on the disk, are looked at.
 const LOOK_MS: u64 = 1000;
 const ROOM_MS: u64 = 10_000;
@@ -113,9 +115,9 @@ pub(super) fn waits(win: u32, title: &str) {
     changed();
 }
 
-fn wall(id: u32) -> Buf<24> {
+fn numbered(what: &str, id: u32) -> Buf<24> {
     let mut open = Buf::new();
-    let _ = write!(open, "{WALL}{id}");
+    let _ = write!(open, "{what}{id}");
     open
 }
 
@@ -130,13 +132,25 @@ pub fn firewall_asks(id: u32, path: &str, port: u16) {
     // The port first: a long path is cut at its end.
     let mut text = Buf::<{ jinxed::fs::MAX_PATH + 64 }>::new();
     let _ = say!(text, "port {}, for {}", port, path);
-    notes().own(t!("let others on the network in?"), text.as_str(), t!("allow"), wall(id).as_str(), rtc::now().time(), sched::now_ms());
+    notes().own(t!("let others on the network in?"), text.as_str(), t!("allow"), numbered(WALL, id).as_str(), rtc::now().time(), sched::now_ms());
     changed();
 }
 
 /// Can question `id` still be answered?
 pub fn firewall_waits(id: u32) -> bool {
-    notes().of_own(wall(id).as_str()).is_some()
+    notes().of_own(numbered(WALL, id).as_str()).is_some()
+}
+
+/// The program at `path` wants to see through the camera: question `id`.
+pub fn camera_asks(id: u32, path: &str) {
+    let _ = writeln!(crate::serial::Echo, "camera: {} asks to see", path);
+    notes().own(t!("let it see through the camera?"), path, t!("allow"), numbered(CAMERA, id).as_str(), rtc::now().time(), sched::now_ms());
+    changed();
+}
+
+/// Can it still be answered?
+pub fn camera_waits(id: u32) -> bool {
+    notes().of_own(numbered(CAMERA, id).as_str()).is_some()
 }
 
 /// Window `win` came in front, or is gone: nothing tells of it any more.
@@ -262,8 +276,8 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     match hit {
         Hit::Close(id) => notes().dismiss(id),
         Hit::Press(id, which) => {
-            // A toast that slides under the pointer opens no port.
-            let asks = notes().all().iter().any(|n| n.id == id && n.opens().starts_with(WALL));
+            // A toast that slides under the pointer lets no one in.
+            let asks = notes().all().iter().any(|n| n.id == id && (n.opens().starts_with(WALL) || n.opens().starts_with(CAMERA)));
             if asks && notes().just_came(id, sched::now_ms()) {
                 return true;
             }
@@ -298,6 +312,12 @@ fn open(ui: &mut Ui, path: &Line<96>) {
     if let Some(id) = path.as_str().strip_prefix(WALL) {
         if let Err(why) = crate::firewall::allowed(id.parse().unwrap_or(0)) {
             own(key!("firewall"), why, "");
+        }
+        return;
+    }
+    if let Some(id) = path.as_str().strip_prefix(CAMERA) {
+        if let Err(why) = crate::camera::answered(id.parse().unwrap_or(0)) {
+            own(key!("camera"), why, "");
         }
         return;
     }

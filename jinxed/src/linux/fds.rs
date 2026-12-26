@@ -54,6 +54,8 @@ pub enum Fd {
     Ctl { open: u32, seen: Option<u8>, nonblock: bool },
     /// The host's GPU (`/dev/dri/renderD128`).
     Drm { id: u8, gen: u16, nonblock: bool },
+    /// The camera (`/dev/video0`), opened as the `open`th file of its kind.
+    Camera { open: u32, nonblock: bool },
     /// The process with this id (`pidfd_open`), for as long as one likes:
     /// ids are never used again.
     Pid { id: u32, nonblock: bool },
@@ -87,8 +89,8 @@ impl Fd {
             // `F_SETFL` turns jyu's into one with a mark of its own.
             (Tty, Pty { id: 0, .. }) | (Pty { id: 0, .. }, Tty) => true,
             (Pid { id, .. }, Pid { id: i, .. }) => id == i,
-            // One gamepad, or the sound card, opened twice is two files.
-            (Input { open, .. }, Input { open: o, .. }) | (Ctl { open, .. }, Ctl { open: o, .. }) => open == o,
+            // One gamepad, the camera or the sound card, opened twice is two files.
+            (Input { open, .. }, Input { open: o, .. }) | (Ctl { open, .. }, Ctl { open: o, .. }) | (Camera { open, .. }, Camera { open: o, .. }) => open == o,
             // One is told from another by nothing here.
             (Signals { .. }, Signals { .. }) => true,
             _ => self == other,
@@ -113,7 +115,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. } | Fd::Drm { .. }
+            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. } | Fd::Drm { .. } | Fd::Camera { .. }
         )
     }
 }

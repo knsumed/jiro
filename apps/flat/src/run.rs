@@ -245,6 +245,9 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
     if has(sockets, "pulseaudio") || has(context("devices"), "all") {
         line(&["sound"]);
     }
+    if has(context("devices"), "all") {
+        line(&["camera"]);
+    }
     if has(context("devices"), "all") || has(context("devices"), "input") {
         // Gamepads.
         line(&["see", "/dev/input", "/arcane/linux/dev/input"]);

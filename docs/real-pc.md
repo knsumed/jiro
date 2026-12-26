@@ -50,6 +50,7 @@ Written from the specifications, with nothing to try them on:
 - **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
 - Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
 - NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
+- **Webcams** (USB Video Class, also those inside most laptops): tried with a camera written for QEMU only. Guesses are cameras that are slow to agree on a format, those that need a quirk Linux knows them by, and USB 3 cameras, of which only the settings up to 4096 bytes in each interval are used.
 
 ## What cannot work today
 
@@ -59,6 +60,7 @@ Written from the specifications, with nothing to try them on:
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
+- Cameras of recent laptops that are not on USB (MIPI, behind Intel's IPU).
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it).
 - One CPU is used, however many there are.
 - What the CPU can do against hostile programs and arcane does not ask of it (Meltdown, Spectre): [security.md](security.md).

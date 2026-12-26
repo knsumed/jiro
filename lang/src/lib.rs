@@ -22,13 +22,14 @@ mod apps;
 mod more;
 pub mod bluetooth;
 pub mod desk;
+mod devices;
 pub mod shell;
 pub mod web;
 
 /// A text in English, French, Spanish and German.
 pub type Row = [&'static str; 4];
 
-const TABLES: [&[Row]; 6] = [bluetooth::ROWS, desk::ROWS, shell::ROWS, apps::ROWS, web::ROWS, more::ROWS];
+const TABLES: [&[Row]; 7] = [bluetooth::ROWS, desk::ROWS, shell::ROWS, apps::ROWS, web::ROWS, more::ROWS, devices::ROWS];
 
 /// Languages: the name in region.txt, its own name for itself, what Linux
 /// programs call it, and whether arcane speaks it yet. In the order of `Row`.

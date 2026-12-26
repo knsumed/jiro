@@ -152,6 +152,12 @@ impl Audio {
         if out { self.out.as_mut().map(|o| &mut o.way) } else { self.input.as_mut().map(|i| &mut i.way) }
     }
 
+    /// Is the endpoint of context `dci` one of its own?
+    pub(super) fn has(&self, dci: u32) -> bool {
+        let ear = self.out.as_ref().and_then(|o| o.ear.as_ref());
+        self.out.as_ref().is_some_and(|o| o.way.dci == dci) || self.input.as_ref().is_some_and(|i| i.way.dci == dci) || ear.is_some_and(|e| e.dci == dci)
+    }
+
     /// Event `t` of its slot.
     pub fn handle(&mut self, db: u64, t: Trb, now: u64) {
         let ok = t.code() == 1 || t.code() == 13;
@@ -224,9 +230,10 @@ impl Xhci {
 
     /// Sound card `f` in `slot`, configured, which has endpoints up to `keys`
     /// already: its clock and its volume asked. Its own endpoints are ready,
-    /// and silent until `play` and `record`.
+    /// and silent until `play` and `record`. Gives the highest context there is
+    /// now; `ep0` is for the caller to put in its place, the first.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn audio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: Found, keys: u32, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+    pub(super) fn audio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: Found, keys: u32, input: u64, ep0: &mut Ring, buf: u64) -> Option<u32> {
         let place = self.audio_place()?;
         self.net_from = self.total;
         let high = at.speed >= hub::HIGH;
@@ -234,7 +241,7 @@ impl Xhci {
         let mut way = |x: &mut Xhci, s: Option<Stream>, out: bool| {
             let mut s = s?;
             if let Some(c) = s.clock {
-                s.rate = x.clock(&mut ep0, slot, buf, f.control, c)?;
+                s.rate = x.clock(ep0, slot, buf, f.control, c)?;
             }
             // For a microphone, what a fast one sends, and a little more.
             let room = s.room(s.rate, high, if out { 1 } else { 4 })?;
@@ -280,10 +287,10 @@ impl Xhci {
             return None;
         }
         self.isochronous(at, slot, keys, input, &all)?;
-        let level = f.output.filter(|_| out.is_some()).and_then(|s| self.level(&mut ep0, slot, buf, f, s.unit?));
+        let level = f.output.filter(|_| out.is_some()).and_then(|s| self.level(ep0, slot, buf, f, s.unit?));
         // What a microphone gives is not made louder than it is.
-        if let Some(l) = f.input.filter(|_| mic.is_some()).and_then(|s| self.level(&mut ep0, slot, buf, f, s.unit?)) {
-            self.set_level(&mut ep0, slot, buf, f.control, l, 100);
+        if let Some(l) = f.input.filter(|_| mic.is_some()).and_then(|s| self.level(ep0, slot, buf, f, s.unit?)) {
+            self.set_level(ep0, slot, buf, f.control, l, 100);
         }
         let out = out.map(|way| Out {
             pace: Pace::new(way.s.rate, way.s.endpoint.every, high),
@@ -302,8 +309,8 @@ impl Xhci {
         let input = mic.map(|way| In { way, got: [0; iso::ROOM], read: 0 });
         // First: before those plugged in earlier.
         self.audio[..=place].rotate_right(1);
-        self.audio[0] = Some(Audio { slot, ep0: Some(ep0), buf, control: f.control, out, input, level });
-        Some(())
+        self.audio[0] = Some(Audio { slot, ep0: None, buf, control: f.control, out, input, level });
+        Some(all.iter().flatten().fold(keys, |v, e| v.max(e.0)))
     }
 
     /// Tells the controller of the isochronous endpoints of the device at
@@ -335,7 +342,7 @@ impl Xhci {
     }
 
     /// Sends `data` with a request.
-    fn tell(&mut self, ep0: &mut Ring, slot: u32, buf: u64, packet: (u8, u8, u16, u16), data: &[u8]) -> bool {
+    pub(super) fn tell(&mut self, ep0: &mut Ring, slot: u32, buf: u64, packet: (u8, u8, u16, u16), data: &[u8]) -> bool {
         // SAFETY: the slot's buffer, a page.
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), buf as *mut u8, data.len()) };
         let (kind, request, value, index) = packet;
@@ -344,7 +351,7 @@ impl Xhci {
 
     /// The first `n` bytes the device answers to a request, zeros after
     /// what it gave.
-    fn told(&mut self, ep0: &mut Ring, slot: u32, buf: u64, packet: (u8, u8, u16, u16), n: u16) -> Option<&'static [u8]> {
+    pub(super) fn told(&mut self, ep0: &mut Ring, slot: u32, buf: u64, packet: (u8, u8, u16, u16), n: u16) -> Option<&'static [u8]> {
         clear(buf, n as usize);
         let (kind, request, value, index) = packet;
         // SAFETY: as in `tell`; read before the next request.
@@ -409,7 +416,7 @@ impl Xhci {
     }
 
     /// Asks sound card `i` something, its packets still going.
-    fn talk<R>(&mut self, i: usize, f: impl FnOnce(&mut Xhci, &mut Ring, u32, u64) -> R) -> Option<R> {
+    pub(super) fn talk<R>(&mut self, i: usize, f: impl FnOnce(&mut Xhci, &mut Ring, u32, u64) -> R) -> Option<R> {
         let a = self.audio[i].as_mut()?;
         let (slot, buf) = (a.slot, a.buf);
         let mut ep0 = a.ep0.take()?;

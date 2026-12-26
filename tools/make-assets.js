@@ -27,6 +27,7 @@ const P20 = {
   music: '<path d="M7.5 15V4.500l9-2v10.500"/><circle cx="5.200" cy="15" r="2.300"/><circle cx="14.200" cy="13" r="2.300"/>',
   monitor: '<rect x="2" y="3" width="16" height="14"/><path d="M4.500 11H7l2-5 2.500 8 1.700-3h2.300"/>',
   calc: '<rect x="3.500" y="2" width="13" height="16"/><path d="M6.500 5.500h7M6.500 10h1.500M12 10h1.500M6.500 14h1.500M12 14h1.500"/>',
+  camera: '<path d="M2.500 6h4l1.500-2.500h4L13.500 6h4v10.500h-15z"/><circle cx="10" cy="11" r="3"/>',
   paint: '<path d="M3 17c2.5 0 4-1 4-3.2L15.5 5.3l-1.8-1.8L5.2 12C3 12 3 14.5 3 17z"/><path d="M12.5 4.7l2.8 2.8"/>',
 };
 

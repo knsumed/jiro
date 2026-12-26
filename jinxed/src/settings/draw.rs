@@ -379,6 +379,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Services => services(&mut p, v),
         Section::About => about(&mut p, v),
         Section::Network => network(&mut p, v),
+        Section::Privacy => privacy(&mut p, v),
     }
     if mac {
         return;
@@ -520,6 +521,13 @@ fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
             p.c.disc(ox + x + 7, oy + y + 7, 6, bg);
             p.fill(r(7, 3, 1, 1), col);
             p.fill(r(7, 6, 1, 5), col);
+        }
+        // A camera.
+        Section::Privacy => {
+            p.frame(r(0, 3, 10, 9), col);
+            for k in 0..4 {
+                p.fill(r(10 + k, 7 - k, 1, 2 * k + 1), col);
+            }
         }
         // A machine over two.
         Section::Network => {
@@ -1225,6 +1233,24 @@ fn network(p: &mut Page, v: &View) {
         let _ = say!(more, "and {} more", v.n_open - n);
     }
     p.foot("to open a port: firewall allow <port>, in jsh", more.as_str());
+}
+
+fn privacy(p: &mut Page, v: &View) {
+    let n = v.seers.len().min(MAX_SERVICES);
+    let t = Rect::new(PX, ROWS_Y, PR - PX, 26 + n.max(1) as i32 * 30);
+    p.table(t, &[(12, "may use the camera")]);
+    for (i, s) in v.seers.iter().take(n).enumerate() {
+        let r = service_row(i);
+        if p.mac && i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
+        }
+        p.raw(r.x + 12, r.y + 7, s.as_str(), TEXT_BRIGHT);
+        p.button(service_button(i), "forbid", false);
+    }
+    if n == 0 {
+        p.text(t.x + 12, t.y + 32, "nothing: a program that wants to makes arcane ask you", GREY);
+    }
+    p.foot("the camera is off while the screen is locked", "");
 }
 
 fn about(p: &mut Page, v: &View) {

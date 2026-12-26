@@ -880,16 +880,16 @@ fn listed_programs_are_in_the_menu_and_on_the_taskbar() {
     assert_eq!((alone.w, d.menu().0.w), (MENU_W + LIST_W, MENU_W + 2 * LIST_W), "a column more");
     // arcane's own, then the programs; the second column too.
     let (x, y) = centre(d.layout().arcane);
-    for (row, item) in [(0, Item::Store), (3, Item::Calc), (13, listed(13).unwrap())] {
+    for (row, item) in [(0, Item::Store), (3, Item::Calc), (14, listed(14).unwrap())] {
         click(&mut d, x, y, 0);
         let (x, y) = centre(d.menu().listed_row(row));
         assert_eq!(click(&mut d, x, y, 0), Action::Open(item));
         assert!(!d.menu_open);
     }
     // Pinned from its right-click menu, and written down by its name.
-    let last = listed(13).unwrap();
+    let last = listed(14).unwrap();
     click(&mut d, x, y, 0);
-    let (x, y) = centre(d.menu().listed_row(13));
+    let (x, y) = centre(d.menu().listed_row(14));
     right_click(&mut d, x, y);
     let (x, y) = centre(d.popup.unwrap().row(1));
     assert_eq!(click(&mut d, x, y, 0), Action::TaskbarChanged);
