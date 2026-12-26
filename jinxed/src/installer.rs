@@ -36,7 +36,7 @@ const DOT_STEP: i32 = 8;
 const ARROW_W: i32 = 30;
 
 pub const NO_DISK: &str = key!("no disk arcane can install on");
-pub const TOO_SMALL: &str = key!("the disk is too small (64 MiB or more)");
+pub const TOO_SMALL: &str = key!("the disk is too small (128 MiB or more)");
 pub const BAD_NAME: &str = key!("name: a-z 0-9 _ -, 16 at most, starting with a letter");
 pub const BAD_PASSWORD: &str = key!("password: 1 to 64 characters");
 pub const DIFFERENT: &str = key!("passwords differ");

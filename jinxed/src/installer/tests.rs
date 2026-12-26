@@ -323,7 +323,7 @@ fn the_bar_follows_the_job() {
 fn sizes_read_well() {
     let mut out = [0u8; 16];
     let n = size_text(MIN, &mut out);
-    assert_eq!(&out[..n], b"64 MiB");
+    assert_eq!(&out[..n], b"128 MiB");
     let n = size_text(64 * 1024 * 1024 * 2, &mut out);
     assert_eq!(&out[..n], b"64 GiB");
     let n = size_text(6 << 31, &mut out);

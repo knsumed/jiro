@@ -51,7 +51,7 @@ impl Disk for Shared {
 }
 
 fn leak_table() -> &'static mut Table {
-    Table::leaked(1024)
+    Table::leaked(2048)
 }
 
 fn data(n: usize, seed: u8) -> Vec<u8> {
@@ -458,13 +458,13 @@ fn a_jinxed_too_big_for_the_older_efi_partition_is_refused() {
 
 #[test]
 fn files_the_disk_cannot_hold_are_refused_before_it_is_erased() {
-    let mut src = Volume::format(MemDisk::new(100_000), leak_table()).unwrap();
+    let mut src = Volume::format(MemDisk::new(230_000), leak_table()).unwrap();
     for f in ["/arcane/home", "/arcane/system", "/arcane/system/boot"] {
         src.make_folder(f).unwrap();
     }
     src.write(EFI_PATH, &data(3000, 1)).unwrap();
     src.write(JINXED_PATH, &data(20000, 2)).unwrap();
-    src.reserve("/arcane/home/big", 40 << 20).unwrap();
+    src.reserve("/arcane/home/big", 104 << 20).unwrap();
     let disk = Shared::disk(mbr::MIN_SECTORS);
     let job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src);
     assert_eq!(job.err(), Some(Refused::TooSmall));

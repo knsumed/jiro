@@ -827,12 +827,12 @@ shot_size res-small 800 600
 shot_size res-again2 1024 768
 pixel res-again 600 732 54486a
 pixel res-again2 600 732 54486a
-# The glass look has more that is as large as the screen; 96 MiB are enough
+# The glass look has more that is as large as the screen; 112 MiB are enough
 # for arcane, not for four times that.
 rm -rf build/res-root && cp -r build/root build/res-root && rm build/res-root/arcane/system/appearance.txt
 jfs/target/release/mkjfs build/resolution-disk.img build/res-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=virtio BOOT_EXTRA="-m 96" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
+BOOT_VGA=virtio BOOT_EXTRA="-m 112" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
   $(mouse 785,755 click pause1 250,218 click pause1 568,317 click click click click click 820,317 click 640,400) pause2 shot:res-no \
   $(mouse 740,317 click click 820,317 click) until:1440x900:now pause3 shot:res-glass
 serial_has resolution-low "screen: not 2560x1440: not enough memory for that size"
@@ -2116,16 +2116,16 @@ screen_has partition-noaccount "arcane login: the account file is damaged - no o
 if grep -q "^jsh> ls" build/partition-noaccount.serial; then echo "FAIL [partition-noaccount] jsh ran"; ok=0
 else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 
-# install: arcane.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
+# install: arcane.iso (UEFI, as a CD) installs itself on a blank 128 MiB IDE
 # disk: French, disk, account (pao, arcane-test), install, done. Then that disk
 # boots alone: the login, the files on the disk, and a change that stays.
-rm -f build/target.img && truncate -s 64M build/target.img
+rm -f build/target.img && truncate -s 128M build/target.img
 password="a r c a n e minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
   boot build/arcane.img install right tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
   shot:install-account ret pause3 shot:install-going pause30 shot:install-done
-serial_has install "installer: ata0, 64 MiB, QEMU HARDDISK"
+serial_has install "installer: ata0, 128 MiB, QEMU HARDDISK"
 serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
@@ -2156,7 +2156,7 @@ serial_has installed2 "kept"
 # looked at too (build/ig-*.ppm).
 rm -rf build/ig-root && cp -r build/root build/ig-root && rm build/ig-root/arcane/system/appearance.txt
 password="a r c a n e minus t e s t"
-rm -f build/ig-disk.img build/target-glass.img && truncate -s 64M build/target-glass.img
+rm -f build/ig-disk.img build/target-glass.img && truncate -s 128M build/target-glass.img
 jfs/target/release/mkjfs build/ig-disk.img build/ig-root >/dev/null
 python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img
 # shellcheck disable=SC2046,SC2086
@@ -2206,7 +2206,7 @@ if grep -q "jinxed panic" build/update-before.serial build/install-update.serial
 # disk (AHCI) and onto an NVMe disk, as most PCs have; then each starts
 # from its disk, and a file written there is still there at the next start.
 for kind in sata nvme; do
-  rm -f build/target-$kind.img && truncate -s 64M build/target-$kind.img
+  rm -f build/target-$kind.img && truncate -s 128M build/target-$kind.img
 done
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(sata_disk build/target-sata.img)" \
@@ -2216,8 +2216,8 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(sata_disk build/target-sata.i
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/target-nvme.img)" \
   boot build/arcane.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 p a o tab $password tab $password \
   ret pause3 pause30
-serial_has install-sata "installer: sata0, 64 MiB, QEMU HARDDISK"
-serial_has install-nvme "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
+serial_has install-sata "installer: sata0, 128 MiB, QEMU HARDDISK"
+serial_has install-nvme "installer: nvme0, 128 MiB, QEMU NVMe Ctrl"
 for kind in sata nvme; do
   serial_has install-$kind "installer: done"
   # shellcheck disable=SC2046
@@ -2273,13 +2273,13 @@ else echo "PASS [usb-damaged] the USB disk was not taken"; fi
 # install-usb: arcane started from its USB stick puts itself on a USB disk.
 # The stick is not offered (it holds arcane's ISO); the USB disk is. Then
 # arcane starts from the USB disk, and a file written there stays.
-rm -f build/target-usb.img && truncate -s 64M build/target-usb.img
+rm -f build/target-usb.img && truncate -s 128M build/target-usb.img
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive if=none,id=ud,format=raw,file=build/target-usb.img -device usb-storage,drive=ud" \
   boot build/arcane.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 p a o tab $password tab $password \
   ret pause3 pause40
 serial_has install-usb "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 2 disks"
-serial_has install-usb "installer: usb1, 64 MiB, QEMU QEMU HARDDISK"
+serial_has install-usb "installer: usb1, 128 MiB, QEMU QEMU HARDDISK"
 if grep -q "installer: usb0" build/install-usb.serial; then echo "FAIL [install-usb] the stick is offered"; ok=0
 else echo "PASS [install-usb] the stick is not offered"; fi
 serial_has install-usb "installer: done"
@@ -2297,7 +2297,7 @@ if grep -q "jinxed panic\|^panic:" build/install-usb.serial build/installed-usb.
 fi
 # installed-mixed: arcane on the SATA disk, and a blank NVMe disk too, which
 # is looked at first: arcane starts from the disk that holds it.
-rm -f build/blank-nvme.img && truncate -s 64M build/blank-nvme.img
+rm -f build/blank-nvme.img && truncate -s 128M build/blank-nvme.img
 BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/arcane.img installed-mixed
 serial_has installed-mixed "(partition 2), on sata0"
 
@@ -2305,14 +2305,14 @@ serial_has installed-mixed "(partition 2), on sata0"
 # the NVMe one first, and Down chooses the SATA one. arcane goes there, the
 # NVMe disk is left as it was, and arcane starts from the SATA disk.
 rm -f build/target-sata.img build/blank-nvme.img
-truncate -s 64M build/target-sata.img build/blank-nvme.img
+truncate -s 128M build/target-sata.img build/blank-nvme.img
 printf 'not arcane' | dd of=build/blank-nvme.img conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img) $(sata_disk build/target-sata.img)" \
   boot build/arcane.img install-choice tab right tab right right ret pause1 down shot:install-choice-disk ret pause1 \
   p a o tab $password tab $password ret pause3 pause30
-serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
-serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
+serial_has install-choice "installer: nvme0, 128 MiB, QEMU NVMe Ctrl"
+serial_has install-choice "installer: sata0, 128 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
 pixel install-choice-disk 462 330 a99ac4
 pixel install-choice-disk 462 300 000000
@@ -3612,7 +3612,7 @@ disk_kind() {
   local name=$1 on=$2 opts=$3 errors=${4:-2} boots=("" "-again" "-gone")
   cp build/arcane-disk.img "build/disk-$name.img"
   # The size of a card is a power of 2, for QEMU.
-  case $name in sd*) truncate -s 32M "build/disk-$name.img" ;; esac
+  case $name in sd*) truncate -s 64M "build/disk-$name.img" ;; esac
   # The metadata of an NVMe disk's blocks comes after them all in its image;
   # all ones is what is not checked.
   case $name in nvme-meta*) head -c $(($(stat -c %s build/arcane-disk.img) / 64 + (1 << 20))) /dev/zero | tr '\0' '\377' >> "build/disk-$name.img" ;; esac
@@ -3814,7 +3814,7 @@ serial_has smart-ata "health:       good"
 # itself, twice. (The test machine's firmware does not start from SD cards:
 # jinxed comes from arcane.img there, and finds the card's files.)
 install_on() {
-  local name=$1 on=$2 from=${4-extra} size=${5:-64} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  local name=$1 on=$2 from=${4-extra} size=${5:-128} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
   rm -f "build/target-$name.img" && truncate -s "${size}M" "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
@@ -3939,11 +3939,11 @@ rm -f build/flush.img build/flush.bad
 # install-many: more disks than the installer shows at a time: the sixth is on
 # the next page.
 many="-device virtio-scsi-pci"
-for i in 1 2 3 4 5 6; do many+=" -drive if=none,id=m$i,driver=null-co,size=64M,read-zeroes=on -device scsi-hd,drive=m$i,scsi-id=$i"; done
+for i in 1 2 3 4 5 6; do many+=" -drive if=none,id=m$i,driver=null-co,size=128M,read-zeroes=on -device scsi-hd,drive=m$i,scsi-id=$i"; done
 # shellcheck disable=SC2046
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$many" boot build/arcane.img install-many tab right tab right right ret pause1 \
   down down down down down pause1 shot:install-many
-for i in 0 5; do serial_has install-many "installer: scsi$i, 64 MiB"; done
+for i in 0 5; do serial_has install-many "installer: scsi$i, 128 MiB"; done
 
 # old_usb NAME DEVICES...: arcane on an older USB controller, whose bus is u.0,
 # with DEVICES, and a keyboard on its first port. It types, the mouse opens the menu, the keyboard is taken

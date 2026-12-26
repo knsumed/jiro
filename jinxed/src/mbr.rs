@@ -26,8 +26,8 @@ pub const JFS_START: u32 = ESP_START + ESP_SECTORS;
 /// The two for a disk of blocks of more than 512 bytes.
 pub const WIDE_ESP_SECTORS: u32 = 65536;
 const WIDE_JFS_START: u32 = ESP_START + WIDE_ESP_SECTORS;
-/// The smallest disk arcane is installed on: 64 MiB.
-pub const MIN_SECTORS: u32 = 131072;
+/// The smallest disk arcane is installed on: 128 MiB, for its files take 60.
+pub const MIN_SECTORS: u32 = 262144;
 pub const ESP_TYPE: u8 = 0xEF;
 pub const JFS_TYPE: u8 = 0x4A;
 

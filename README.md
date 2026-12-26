@@ -433,7 +433,7 @@ The files of `/arcane` are loaded into RAM: what you change is lost at power off
 
 ## Installing arcane
 
-Start arcane from its USB stick (see above): the installer opens. It needs a UEFI PC with 96 MiB of memory or more, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI), IDE or USB. With several, the disk step lists them: choose with the arrows or a click. It **erases the whole disk** chosen. The × closes the installer and leaves arcane running from the stick.
+Start arcane from its USB stick (see above): the installer opens. It needs a UEFI PC with 96 MiB of memory or more, Secure Boot off, and a disk of 128 MiB or more: NVMe, SATA (AHCI), IDE or USB. With several, the disk step lists them: choose with the arrows or a click. It **erases the whole disk** chosen. The × closes the installer and leaves arcane running from the stick.
 
 1. **disk:** the disk arcane goes on.
 2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.

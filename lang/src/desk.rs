@@ -367,7 +367,7 @@ pub const ROWS: &[Row] = &[
     [" (space)", " (espace)", " (espacio)", " (Leertaste)"],
     ["everything on this disk will be erased", "tout ce qui est sur ce disque sera effacé", "se borrará todo lo que hay en este disco", "alles auf diesem Laufwerk wird gelöscht"],
     ["no disk arcane can install on", "aucun disque où installer arcane", "ningún disco donde instalar arcane", "kein Laufwerk, auf das arcane passt"],
-    ["the disk is too small (64 MiB or more)", "le disque est trop petit (64 Mio au moins)", "el disco es demasiado pequeño (64 MiB o más)", "das Laufwerk ist zu klein (mindestens 64 MiB)"],
+    ["the disk is too small (128 MiB or more)", "le disque est trop petit (128 Mio au moins)", "el disco es demasiado pequeño (128 MiB o más)", "das Laufwerk ist zu klein (mindestens 128 MiB)"],
     ["try the keys", "essai", "prueba", "Probe"],
     ["arrows or clicks change a row; tab goes to the next", "les flèches ou un clic changent une ligne ; tab passe à la suivante", "las flechas o un clic cambian una fila; tab pasa a la siguiente", "Pfeile oder Klicks ändern eine Zeile; Tab geht zur nächsten"],
     ["arcane speaks English for now: ", "arcane parle anglais pour l’instant : ", "arcane habla inglés por ahora: ", "arcane spricht vorerst Englisch: "],
