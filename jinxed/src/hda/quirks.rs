@@ -121,11 +121,24 @@ pub fn pin(id: u32, board: Board, pin: u8, config: u32) -> u32 {
     rows.filter(|p| p.0 == pin).fold(config, |c, p| c & !p.1 | p.2)
 }
 
-/// GPIO pins, a bit each, that turn on the amplifier. Codec 0: any.
+/// The number of Intel's that the sound of Macs since 2011 has, as other PCs
+/// may: their codec says whose it is.
+const INTELS: Board = 0x72708086;
+/// The codecs of the MacBook Air 6,1 and 6,2, as they say it.
+const AIRS: [u32; 2] = [0x106B7100, 0x106B7200];
+const CS4208: u32 = 0x10134208;
+
+/// GPIO pins, a bit each, that turn on the amplifier. FreeBSD raises GPIO 0 in
+/// every Acer, whatever its codec; here only with those of the time that was
+/// written, as a later one may have something else there.
 #[rustfmt::skip]
 const GPIO: &[(u32, &[Board], u32)] = &[
-    // Acer.
-    (0, &[0xFFFF1025], 1),
+    (0x10EC0260, &[0xFFFF1025], 1),
+    (0x10EC0268, &[0xFFFF1025], 1),
+    (0x10EC0880, &[0xFFFF1025], 1),
+    (0x10EC0882, &[0xFFFF1025], 1),
+    (0x10EC0883, &[0xFFFF1025], 1),
+    (0x10EC0888, &[0xFFFF1025], 1),
     // Asus G2K; M5200, A7M; Medion MD95257; Asus A7T, W2J.
     (0x10EC0660, &[0x13391043], 1),
     (0x10EC0880, &[0x19931043, 0x13231043], 1),
@@ -134,9 +147,9 @@ const GPIO: &[(u32, &[Board], u32)] = &[
     // An Acer; MacBooks 3 and 4, Mac mini 3.
     (0x10EC0883, &[0x00981025], 3),
     (0x10EC0885, &[0x00A1106B, 0xCB7910DE, 0x00A0106B, 0x00A3106B], 1),
-    // MacBook Air 3 and 4, Pro 5, 7 and 9; Air 6.
-    (0x10134206, &[0xCB8910DE, 0x72708086, 0xCB7910DE, 0x0D9410DE], 0b1010),
-    (0x10134208, &[0x72708086], 3),
+    // MacBook Air 3 and 4, Pro 5, 7 and 9; Air 6 (OpenBSD raises GPIO 1 too).
+    (0x10134206, &[0xCB8910DE, INTELS, 0xCB7910DE, 0x0D9410DE], 0b1010),
+    (CS4208, &[INTELS], 1),
     // HP's, Dell's and those of both.
     (0x111D7603, &[0xFFFF103C], 1),
     (0x111D7608, &[0xFFFF103C], 1),
@@ -214,7 +227,17 @@ fn atmos(c: &mut impl Codec) -> Option<()> {
 /// answering.
 pub fn prepare(c: &mut impl Codec, group: u8) -> Option<()> {
     let (id, board) = (parameter(c, 0, 0)?, c.board());
-    let gpio = GPIO.iter().filter(|g| (g.0 == 0 || g.0 == id) && is(board, g.1)).fold(0, |bits, g| bits | g.2);
+    let mut gpio = GPIO.iter().filter(|g| g.0 == id && is(board, g.1)).fold(0, |bits, g| bits | g.2);
+    if gpio != 0 && board == INTELS {
+        let whose = c.ask(group, 0xF2000)?;
+        if !(if id == CS4208 { AIRS.contains(&whose) } else { whose >> 16 == 0x106B }) {
+            gpio = 0;
+        }
+    }
+    if gpio != 0 {
+        // Only those it has.
+        gpio &= (1u32 << (parameter(c, group, 0x11)? & 0xFF).min(8)) - 1;
+    }
     if gpio != 0 {
         // Its pins are outputs, then up.
         for (get, set) in [(0xF1600, 0x71600), (0xF1700, 0x71700), (0xF1500, 0x71500)] {
@@ -246,7 +269,8 @@ mod tests {
     use super::*;
 
     /// Realtek's registers, and all that was said.
-    struct Chip(u32, Board, [u16; 256], usize, Vec<(u8, u32)>);
+    /// Then whose it says it is, and how many GPIOs it has.
+    struct Chip(u32, Board, [u16; 256], usize, Vec<(u8, u32)>, u32, u32);
 
     impl Codec for Chip {
         fn ask(&mut self, node: u8, verb: u32) -> Option<u32> {
@@ -259,6 +283,8 @@ mod tests {
                 COEF_SET => { self.2[self.3] = verb as u16; 0 }
                 COEF_GET => self.2[self.3] as u32,
                 _ if (node, verb) == (0, 0xF0000) => self.0,
+                _ if (node, verb) == (1, 0xF2000) => self.5,
+                _ if (node, verb) == (1, 0xF0011) => self.6,
                 _ => 0,
             })
         }
@@ -278,21 +304,34 @@ mod tests {
         }
     }
 
+    /// hdac.h's APPLE_MACBOOKAIR61 and 62; and 0x72708086 without a Mac.
+    #[test]
+    fn no_amplifier_of_a_mac_elsewhere() {
+        let raised = |id, whose, gpios| {
+            let mut c = Chip(id, 0x72708086, [0; 256], 0, vec![], whose, gpios);
+            prepare(&mut c, 1).unwrap();
+            c.4.iter().find(|a| a.1 >> 8 == 0x715).map(|a| a.1 as u8)
+        };
+        assert_eq!([0x106B7100, 0x106B7200, 0x106B5700, 0x80867270].map(|w| raised(0x10134208, w, 6)), [Some(1), Some(1), None, None]);
+        assert_eq!([(0x106B4C00, 4), (0x106B4C00, 2), (0x106B4C00, 0), (0x10134206, 4)].map(|(w, n)| raised(0x10134206, w, n)), [Some(0b1010), Some(0b10), None, None]);
+    }
+
     #[test]
     fn what_is_said_first() {
         let said = |id, board| {
-            let mut c = Chip(id, board, [0x1234; 256], 0, vec![]);
+            let mut c = Chip(id, board, [0x1234; 256], 0, vec![], 0, 4);
             prepare(&mut c, 1).unwrap();
             c
         };
-        // Any Acer has its amplifier on GPIO 0; a Dell with that codec not.
-        assert!(said(0x10EC0282, 0x079B1025).4.ends_with(&[(1, 0xF1500), (1, 0x71501)]));
-        assert_eq!(said(0x10EC0282, 0x079B1028).4.len(), 1);
+        // An Acer of 2006 has its amplifier on GPIO 0; a later one, or a
+        // Dell with that codec, not.
+        assert!(said(0x10EC0883, 0x01101025).4.ends_with(&[(1, 0xF1500), (1, 0x71501)]));
+        assert_eq!((said(0x10EC0282, 0x079B1025).4.len(), said(0x10EC0883, 0x01101028).4.len()), (1, 1));
         assert_eq!(said(0x10EC0285, 0x229217AA).2[0x36], 0x57D7);
         assert_eq!(said(0x10EC0269, 0x831A1043).2[7], 0x12B4);
         assert!(said(0x10EC0298, 0x320019E5).4.len() > 200);
         // One that stops answering in the middle.
-        let mut c = Chip(0x10EC0298, 0x320019E5, [0; 256], 0, vec![(0, 0); 550]);
+        let mut c = Chip(0x10EC0298, 0x320019E5, [0; 256], 0, vec![(0, 0); 550], 0, 0);
         assert_eq!(prepare(&mut c, 1), None);
     }
 }

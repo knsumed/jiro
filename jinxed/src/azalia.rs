@@ -258,7 +258,10 @@ impl Azalia {
                 None => *base.insert(frames.alloc_contiguous(16)?),
             };
             // Its traffic is of the first class, the one that always works.
-            dev.write(0x44, dev.read(0x44) & !7);
+            // Others than Intel's have something else there.
+            if dev.vendor_device().0 == 0x8086 {
+                dev.write(0x44, dev.read(0x44) & !7);
+            }
             let Some(regs) = mmio::map(frames, phys, 0x1000) else { continue };
             // SAFETY: the frames just taken; no card uses them yet.
             unsafe { core::ptr::write_bytes(at as *mut u8, 0, 16 * 4096) };
@@ -287,7 +290,10 @@ impl Azalia {
             }
             // It must not read our memory any more.
             link.w32(CONTROL, 0);
-            until(10_000, || link.r32(CONTROL) & 1 == 0);
+            if !until(10_000, || link.r32(CONTROL) & 1 == 0) {
+                dev.write(4, dev.read(4) & 0xFFFF & !0b100);
+                base = None;
+            }
         }
         None
     }
