@@ -52,6 +52,19 @@ pub fn init(frames: &mut FrameAllocator, ram: &'static [MemRegion], rsdp: u64) -
     (platform, p.pm1a != 0 && p.off.is_some())
 }
 
+/// The devices reach the memory (`platform::remap_off`). Before any of them
+/// is used, once the clock runs.
+pub fn devices_free(log: &mut dyn Write, p: &Platform) {
+    for &at in p.remap.iter().filter(|at| **at != 0) {
+        let Some(regs) = mmio::map(process::frames(), at, 4096) else { continue };
+        let _ = match platform::remap_off(&crate::regs::Regs(regs)) {
+            Some(false) => Ok(()),
+            Some(true) => writeln!(log, "dma: the firmware kept the devices from the memory: no more"),
+            None => writeln!(log, "dma: the firmware keeps the devices from the memory: disks and USB may not work"),
+        };
+    }
+}
+
 fn delay_ms(ms: u32) {
     clock::delay_us(ms * 1000);
 }
