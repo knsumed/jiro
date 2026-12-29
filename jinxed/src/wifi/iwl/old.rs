@@ -52,13 +52,13 @@ pub(super) const LOOKED: u16 = 0x6D;
 pub(super) const SIGNAL: u16 = 0xC0;
 pub(super) const EVENT_TOLD: u16 = 0x2A;
 const QUEUE_ON: u16 = 0x1D;
-const EVENT: u16 = 0x29;
+pub(super) const EVENT: u16 = 0x29;
 const SHARE: u16 = 0x2C;
 const SPEEDS: u16 = 0x4E;
 const FETCH: u16 = id(1, 0x4F);
 const OLD_SCAN: u16 = 0x51;
 const COOL: u16 = 0x7E;
-const MEMORY: u16 = 0x88;
+pub(super) const MEMORY: u16 = 0x88;
 const ALL_QUEUES: u16 = id(5, 0);
 
 /// What the programs can do, as far as this driver's messages differ by it:
@@ -571,12 +571,13 @@ impl<H: Host> Card<H> {
         if action == ADD {
             b.words(&[0, action, 0, 0, 500, 0, 1, time]).put(&[1, 0]).half(&[0x803]);
         } else {
-            b.words(&[0, action, self.event.replace(0)]).zeros(24);
+            b.words(&[0, action, self.event.get()]).zeros(24);
         }
         self.ask(EVENT, b.get()).await?;
-        // It refuses a second one while the first still waits.
-        if action == ADD && self.word(0) == Some(0) {
-            self.event.set(self.word(8).unwrap_or(0));
+        // `message` kept its number; it refuses a second one while the first
+        // still waits.
+        if action != ADD {
+            self.event.set(0);
         }
         self.check()
     }

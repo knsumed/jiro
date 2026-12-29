@@ -101,6 +101,12 @@ impl<H: Host> Card<H> {
         if !self.come(C_SCAN, 5000).await? {
             self.fail("a scan does not end");
         }
+        self.count(|t| t.listened = t.listened.wrapping_add(1));
+        let t = self.tally.get();
+        // Once, after the first round.
+        if t.listened == self.channels.get().0.count_ones() {
+            self.h.say(format_args!("listened on {} channels: {} frames, the best at {} dBm, {} damaged", t.listened, t.heard, t.best, t.damaged));
+        }
         self.check()
     }
 
@@ -175,7 +181,10 @@ impl<H: Host> Card<H> {
         }
         self.guard(ADD, &p).await?;
         // It says when it is there; the frames wait for that as well.
-        self.wait(500, || self.guarded.get()).await?;
+        if !self.wait(500, || self.guarded.get()).await? {
+            self.h.say(format_args!("it does not say that it stays on channel {}", channel));
+        }
+        self.count(|t| (t.heard, t.damaged, t.sent, t.lost, t.status) = (0, 0, 0, 0, 0));
         self.joined.set(Some(j));
         self.check()
     }
@@ -237,6 +246,8 @@ impl<H: Host> Card<H> {
     async fn forget(&self) -> Did {
         let Some(j) = self.joined.get() else { return Ok(()) };
         self.wait(100, || self.head.get() == self.tail.get()).await?;
+        let t = self.tally.get();
+        self.h.say(format_args!("left channel {}, it was let in: {}, sent {}, {} not taken (status {:x}), heard {}, {} damaged", j.channel, j.peer.aid != 0, t.sent, t.lost, t.status, t.heard, t.damaged));
         // From here on no frame is taken.
         self.joined.set(None);
         self.have.set(None);
@@ -363,8 +374,9 @@ impl<H: Host> Card<H> {
         }
         // Good, and all of it.
         if status & 3 != 3 {
-            return;
+            return self.count(|t| t.damaged = t.damaged.wrapping_add(1));
         }
+        self.count(|t| (t.heard, t.best) = (t.heard.wrapping_add(1), t.best.max(signal)));
         let Some(mut f) = b.get_mut(size..size + len as usize) else { return };
         let Some(h) = Head::parse(f) else { return };
         if flags & 0x20 != 0 {
@@ -410,6 +422,13 @@ impl<H: Host> Card<H> {
             if self.old() != 0 && self.joined.get().is_some_and(|j| j.settled) {
                 self.went(b);
             }
+            let status = b.get(if self.old() != 0 { 36 } else { 40 }).copied().unwrap_or(0);
+            self.count(|t| {
+                t.sent = t.sent.wrapping_add(done as u32);
+                if !matches!(status, 1 | 2) {
+                    (t.lost, t.status) = (t.lost.wrapping_add(1), status);
+                }
+            });
             self.tail.set(tail.wrapping_add(done));
             self.since.set(self.now.get());
         }

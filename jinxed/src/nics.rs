@@ -88,6 +88,12 @@ impl jinxed::device::Regs for Regs {
     fn delay(&self, us: u32) {
         delay_us(us);
     }
+
+    /// In time, not in looks: where the firmware plays the device, one look
+    /// may take 100 µs.
+    fn until(&self, us: u32, done: impl FnMut() -> bool) -> bool {
+        until_us(us as u64, done)
+    }
 }
 
 /// Maps the first `len` bytes of memory BAR `bar`, if it has as many and is

@@ -5,7 +5,7 @@ use super::*;
 fn intel_families() {
     assert_eq!(intel_family(0x100E), Some(Family::E1000), "QEMU's default");
     assert_eq!(intel_family(0x10D3), Some(Family::E1000e), "QEMU's e1000e, the 82574L");
-    assert_eq!(intel_family(0x15B8), Some(Family::E1000e), "an I219-V");
+    assert_eq!(intel_family(0x15D8), Some(Family::PchSpt), "the I219-V of a ThinkPad T480s");
     assert_eq!(intel_family(0x10C9), Some(Family::Igb), "QEMU's igb, the 82576");
     assert_eq!(intel_family(0x1539), Some(Family::Igb), "an I211");
     assert_eq!(intel_family(0x15F3), Some(Family::Igc), "an I225-V");

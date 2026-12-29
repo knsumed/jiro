@@ -24,9 +24,10 @@ const TAP_MS: u64 = 200;
 const TAP_FAR: i32 = 200;
 
 /// The answers to the queries for what it can do: finger widths and two
-/// fingers at once; and a pointing stick behind it.
+/// fingers at once; and a pointing stick behind it. (The second byte is not
+/// always `MAGIC` here: newer ones say more of their model in it.)
 pub fn can(caps: [u8; 3]) -> (bool, bool) {
-    let extended = caps[0] & 0x80 != 0 && caps[1] == MAGIC;
+    let extended = caps[0] & 0x80 != 0;
     (extended && caps[2] & 2 != 0, extended && caps[2] & 0x80 != 0)
 }
 
@@ -92,6 +93,10 @@ impl Touchpad {
             self.stick_buttons = p.buttons();
             p.set_buttons(self.stick_buttons | self.pad_buttons);
             return Some(p);
+        }
+        if w == 2 {
+            // Of an extended kind, not asked for: no place of a finger.
+            return None;
         }
         let x = b[4] as i32 | (b[1] as i32 & 0x0F) << 8 | (b[3] as i32 & 0x10) << 8;
         let y = b[5] as i32 | (b[1] as i32 & 0xF0) << 4 | (b[3] as i32 & 0x20) << 7;
@@ -211,6 +216,7 @@ mod tests {
         let mut t = Touchpad::new();
         assert_eq!(feed(&mut t, &[0x84, 0x09, 0, 0xC4, 3, 4], 0), Some(Packet { left: true, dx: 3, dy: -4, ..Packet::default() }));
         assert_eq!(feed(&mut t, &packet(0, 0, 0, 0, 2), 5).unwrap().buttons(), 3, "both");
+        assert_eq!(feed(&mut t, &packet(100, 100, 60, 2, 0), 6), None, "of another kind");
         t.feed(0x80, 0);
         t.feed(0, 0);
         // Two bytes short: found again at the next first byte.
@@ -224,7 +230,7 @@ mod tests {
         assert_eq!(can([0x80, 0x47, 0x82]), (true, true));
         assert_eq!(can([0x80, 0x47, 0x00]), (false, false));
         assert_eq!(can([0x00, 0x47, 0x82]), (false, false), "none of it without the first bit");
-        assert_eq!(can([0x80, 0x00, 0xFF]), (false, false));
+        assert_eq!(can([0xF0, 0x16, 0xA3]), (true, true), "a ThinkPad T480's");
     }
 
     #[test]

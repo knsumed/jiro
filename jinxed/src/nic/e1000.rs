@@ -1,11 +1,12 @@
 //! Intel gigabit network cards: the 8254x ("e1000", QEMU's default and
 //! older PCs), the 82574 and I217-I219 ("e1000e", most PCs with an Intel
-//! port since 2013), the 82576, I210 and I211 ("igb") and the I225 and I226
+//! port since 2013; the latter with more in `pch.rs`), the 82576, I210 and I211 ("igb") and the I225 and I226
 //! ("igc"). The first two take the legacy descriptors, the others the
 //! advanced ones: a receive ring of 256 and a transmit ring of 64,
 //! with 2 KiB buffers, in frames; no interrupts: `netdev` asks for frames on
 //! every timer tick, so the receive ring holds all that comes in between.
-//! The igc cards were tried on the model in the tests only: QEMU has none.
+//! The igc cards and the I217-I219 were tried on the model in the tests
+//! only: QEMU has none.
 //! How they start is as OpenBSD's igc(4) has it (Intel's code, BSD licence).
 
 use core::ptr::{read_volatile, write_volatile};
@@ -14,6 +15,8 @@ use core::sync::atomic::{fence, Ordering};
 use super::Family;
 use crate::device::Regs;
 use crate::memory::PAGE;
+
+mod pch;
 
 const CTRL: u64 = 0x0000;
 const STATUS: u64 = 0x0008;
@@ -116,6 +119,8 @@ pub struct E1000<R> {
     tx_bufs: u64,
     tx_next: usize,
     mac: [u8; 6],
+    /// The link was up, and is set up for its speed.
+    up: bool,
 }
 
 impl<R: Regs> E1000<R> {
@@ -139,12 +144,13 @@ impl<R: Regs> E1000<R> {
         let tx = memory(1)?;
         let tx_bufs = memory((TX_N * BUF) as u64 / PAGE)?;
         let (rq, tq) = family.queues();
-        let mut card = E1000 { family, regs, rq, tq, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6] };
+        let mut card = E1000 { family, regs, rq, tq, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6], up: false };
 
         card.wr(IMC, u32::MAX);
         let igc = family == Family::Igc;
-        let reset = if igc { CTRL_DEV_RST } else { CTRL_RST };
-        if igc {
+        let (pch, spt) = (family.pch(), matches!(family, Family::PchSpt | Family::PchNew));
+        let mut reset = if igc { CTRL_DEV_RST } else { CTRL_RST };
+        if igc || pch {
             card.wr(CTRL, card.rd(CTRL) | CTRL_QUIET);
             regs.until(80_000, || card.rd(STATUS) & STATUS_BUSY == 0);
             // What the firmware had going ends first.
@@ -152,9 +158,13 @@ impl<R: Regs> E1000<R> {
             card.wr(TCTL, 1 << 3);
             regs.delay(10_000);
         }
+        if pch {
+            reset = card.pch_before_reset(spt)?;
+        }
         card.wr(CTRL, card.rd(CTRL) | reset);
-        regs.delay(2000);
-        if !regs.until(100_000, || card.rd(CTRL) & reset == 0) {
+        // One in a chipset hangs the PC if it is read too soon.
+        regs.delay(if pch { 20_000 } else { 2000 });
+        if !regs.until(100_000, || card.rd(CTRL) & reset & !pch::CTRL_PHY_RST == 0) {
             return None;
         }
         if igc {
@@ -171,6 +181,7 @@ impl<R: Regs> E1000<R> {
                 card.wr(PHPM, card.rd(PHPM) & !LINK_OFF);
                 card.with_phy(Self::igc_phy);
             }
+            _ if pch => card.pch_after_reset(reset, spt, family == Family::PchSpt),
             _ => {}
         }
         card.mac = card.read_mac()?;
@@ -325,6 +336,10 @@ impl<R: Regs> E1000<R> {
 
     /// Hands each frame received since the last call to `f`, at most `RX_N`.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
+        if self.family.pch() {
+            let up = self.link();
+            self.up = up && (self.up || self.pch_link_up(self.family != Family::Pch));
+        }
         for _ in 0..RX_N {
             let p = Self::desc(self.rx, self.rx_next);
             let buf = self.rx_bufs + (self.rx_next * BUF) as u64;

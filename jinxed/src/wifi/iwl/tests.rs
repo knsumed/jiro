@@ -71,6 +71,10 @@ struct Model {
     stuck: bool,
     /// A copied part is told in the common register alone.
     quiet: bool,
+    /// It does not mark what it says of its own accord (0x80), as OpenBSD saw.
+    bare: bool,
+    /// It refuses to read a part of its memory that is not there.
+    refuses: bool,
     /// How long it takes to wake, and how long it was given (us).
     sleepy: u32,
     given: u32,
@@ -248,6 +252,8 @@ impl Model {
             queue: None,
             stuck: false,
             quiet: false,
+            bare: false,
+            refuses: false,
             sleepy: 0,
             given: 0,
             scan: None,
@@ -556,7 +562,7 @@ impl Model {
 
     /// Something of its own accord.
     fn tell(&mut self, code: u16, b: &[u8]) {
-        self.deliver(code, 0, 0x80, b);
+        self.deliver(code, 0, if self.bare { 0 } else { 0x80 }, b);
     }
 
     fn flush(&mut self) {
@@ -845,7 +851,7 @@ impl Model {
             }
             _ => {}
         }
-        let mut bad = 0;
+        let mut bad = if code == MEMORY && self.refuses && answer.len() == 8 { 0x40 } else { 0 };
         if matches!(self.trick, Trick::Noise(_)) && self.starts == 1 {
             if self.random() % 20 == 0 {
                 bad = 0x40;
@@ -1523,6 +1529,54 @@ fn a_card_that_takes_its_time() {
         m.0.borrow_mut().quiet = true;
         m.0.borrow_mut().sleepy = 140_000;
         Pc::ready(m);
+    }
+}
+
+/// `iwm_rx_pkt` goes by the message's number, not by the mark: "a few don't
+/// get set".
+#[test]
+fn messages_without_their_mark() {
+    for which in [AC7260, AC8265, AC9260, AX200] {
+        let m = model(which);
+        m.0.borrow_mut().bare = true;
+        goes_through(World::with(RSN_WPA2, 6, Some(Box::new(Pc::ready(m)))).joined(RSN_WPA2), m);
+    }
+}
+
+/// `iwm_nvm_init` goes on without a part that is not there.
+#[test]
+fn a_part_of_its_memory_that_is_not_there() {
+    let m = model(AC8265);
+    m.0.borrow_mut().refuses = true;
+    let pc = Pc::ready(m);
+    assert_eq!((pc.card.who(), m.0.borrow().starts), (Some((OWN, 1)), 1));
+}
+
+/// The stay on the channel begins with the answer, both in one buffer: no
+/// time is lost.
+#[test]
+fn it_says_at_once_that_it_stays() {
+    let mut pc = Pc::ready(model(AC8265));
+    let rates = frame::Rates { len: 1, ..frame::Rates::default() };
+    pc.tune(6, Some(Peer { bssid: AP, aid: 0, rates, ht: false, short_slot: true, short_preamble: true, interval: 100 }));
+    pc.step(200);
+    assert!(pc.card.ready());
+}
+
+/// What a report needs when no network is found or joined: counts, and no
+/// name or address.
+#[test]
+fn it_says_what_it_heard_and_sent() {
+    for which in [AC8265, AX200] {
+        let m = model(which);
+        let mut w = World::with(RSN_WPA2, 6, Some(Box::new(Pc::ready(m)))).joined(RSN_WPA2);
+        w.st.disconnect(&mut w.air);
+        w.st.watch(w.now);
+        w.run(12_000);
+        let m = m.0.borrow();
+        let line = |s: &str| m.lines.iter().find(|l| l.starts_with(s)).unwrap_or_else(|| panic!("{:?}", m.lines));
+        assert!(line("left channel 6, it was let in: ").contains("true, sent ") && line("left").contains(", 0 not taken (status 0), heard "));
+        assert!(line("listened on 21 channels: ").contains(" frames, the best at -50 dBm, 0 damaged"), "{:?}", m.lines);
     }
 }
 

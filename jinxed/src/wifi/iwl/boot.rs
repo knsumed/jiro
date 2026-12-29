@@ -249,6 +249,7 @@ impl<H: Host> Card<H> {
         self.left.set(false);
         self.guarded.set(false);
         self.event.set(0);
+        self.tally.set(Tally::NONE);
     }
 
     /// The card from nothing until it is not wanted any more, or fails.

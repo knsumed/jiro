@@ -256,4 +256,60 @@ mod platforms {
         // No table at all.
         assert_eq!(read(&mut Mem(vec![0; SIZE]), 0xF_5AD0), Platform::OLD);
     }
+
+    #[test]
+    fn the_devices_reach_the_memory() {
+        use crate::device::Regs;
+        use super::super::platform::remap_off;
+        use core::cell::Cell;
+        // Two units as a ThinkPad T480s has them, and a reserved region.
+        let mut t = vec![38, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        t.extend([0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0xD9, 0xFE, 0, 0, 0, 0, 1, 8, 0, 0, 0, 0, 2, 0]);
+        t.extend([1, 0, 8, 0, 0, 0, 0, 0]);
+        t.extend([0, 0, 16, 0, 1, 0, 0, 0, 0, 0x10, 0xD9, 0xFE, 0, 0, 0, 0]);
+        let whole = t.len();
+        t.extend([0, 0, 0, 0]);
+        for cut in [t.len(), whole] {
+            let p = read(&mut with(&[sealed(b"DMAR", &t[..cut])]), 0xF_5AD0);
+            assert_eq!(p.remap[..3], [0xFED9_0000, 0xFED9_1000, 0]);
+        }
+        assert_eq!(read(&mut with(&[sealed(b"DMAR", &t[..30])]), 0xF_5AD0).remap[0], 0);
+
+        /// Status, "protected", and whether it does as told.
+        #[derive(Clone, Copy)]
+        struct Unit<'a>(&'a Cell<(u32, u32)>, bool);
+        impl Regs for Unit<'_> {
+            fn r8(&self, _: u64) -> u8 {
+                unreachable!()
+            }
+            fn w8(&self, _: u64, _: u8) {
+                unreachable!()
+            }
+            fn r16(&self, _: u64) -> u16 {
+                unreachable!()
+            }
+            fn w16(&self, _: u64, _: u16) {
+                unreachable!()
+            }
+            fn r32(&self, at: u64) -> u32 {
+                if at == 0x1C { self.0.get().0 } else { self.0.get().1 }
+            }
+            fn w32(&self, at: u64, v: u32) {
+                let (s, p) = self.0.get();
+                match at {
+                    _ if !self.1 => {}
+                    // Interrupts are still translated, no table is set again.
+                    0x18 => (assert_eq!(v, 1 << 25), self.0.set((s & !(1 << 31), p))).1,
+                    0x64 => self.0.set((s, (v >> 31) * 0x8000_0001)),
+                    _ => panic!("{at:x}"),
+                }
+            }
+            fn delay(&self, _: u32) {}
+        }
+        let off = |was, does| remap_off(&Unit(&Cell::new(was), does));
+        let on = 1 << 31 | 1 << 30 | 1 << 25;
+        assert_eq!([off((0, 0), true), off((!0, !0), true)], [Some(false); 2]);
+        assert_eq!([off((on, 0), true), off((0, 0x8000_0001), true)], [Some(true); 2]);
+        assert_eq!(off((on, 0), false), None);
+    }
 }

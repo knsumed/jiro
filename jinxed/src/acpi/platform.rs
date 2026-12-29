@@ -1,6 +1,10 @@
 //! What the ACPI tables say of the machine under its devices: its interrupt
 //! controllers (MADT), its timers (HPET, the ACPI PM timer), and which old
-//! PC parts it may lack (FADT). Written from the ACPI specification 6.5.
+//! PC parts it may lack (FADT). Written from the ACPI specification 6.5. And
+//! what translates the addresses of its devices (DMAR), from Intel's
+//! "Virtualization Technology for Directed I/O" specification.
+
+use crate::device::Regs;
 
 use super::{bytes, each, port, table, u32_at, u64_at, Phys};
 
@@ -20,6 +24,8 @@ pub struct Route {
 }
 
 pub const MAX_IO_APICS: usize = 8;
+/// A laptop has two or three, a server one for each root of PCI.
+pub const MAX_REMAP: usize = 16;
 /// CPUs (with their threads) that jinxed can use: a bit each in a `u64`.
 pub const MAX_CPUS: usize = 64;
 
@@ -64,6 +70,9 @@ pub struct Platform {
     /// The PM timer's port (0: none), and if it counts in 32 bits, not 24.
     pub pm_timer: u16,
     pub pm_timer_32: bool,
+    /// The registers of each unit that translates the devices' addresses
+    /// (Intel's VT-d; 0: none).
+    pub remap: [u64; MAX_REMAP],
 }
 
 impl Platform {
@@ -87,6 +96,7 @@ impl Platform {
         hpet: 0,
         pm_timer: 0,
         pm_timer_32: false,
+        remap: [0; MAX_REMAP],
     };
 
     fn madt(&mut self, t: &[u8]) {
@@ -135,6 +145,44 @@ impl Platform {
         self.pm_timer_32 = flags & 1 << 8 != 0;
         self.reduced = flags & 1 << 20 != 0;
     }
+
+    fn dmar(&mut self, t: &[u8]) {
+        let (mut at, mut n) = (48, 0);
+        while let Some(&[kind, high, len, long]) = t.get(at..at + 4).and_then(|b| <&[u8; 4]>::try_from(b).ok()) {
+            let len = u16::from_le_bytes([len, long]) as usize;
+            if len < 4 || at + len > t.len() {
+                break;
+            }
+            if (kind, high) == (0, 0) && len >= 16 && n < MAX_REMAP {
+                self.remap[n] = u64_at(t, at + 8) & !0xFFF;
+                n += 1;
+            }
+            at += len;
+        }
+    }
+}
+
+/// A firmware may keep the devices from the memory until an OS comes that
+/// says which of it is theirs: no disk, USB controller or card then works
+/// for one that does not. Ends that at the unit with registers `r`. Whether
+/// it was so, and None if it still is.
+pub fn remap_off(r: &impl Regs) -> Option<bool> {
+    const COMMAND: u64 = 0x18;
+    const STATUS: u64 = 0x1C;
+    const PROTECT: u64 = 0x64;
+    const ON: u32 = 1 << 31;
+    let (status, protect) = (r.r32(STATUS), r.r32(PROTECT));
+    if status == u32::MAX {
+        return Some(false);
+    }
+    if status & ON != 0 {
+        // What was said once must not be said again.
+        r.w32(COMMAND, status & 0x96FF_FFFF & !ON);
+    }
+    if protect & 1 != 0 {
+        r.w32(PROTECT, protect & !ON);
+    }
+    r.until(100_000, || r.r32(STATUS) & ON == 0 && r.r32(PROTECT) & 1 == 0).then_some(status & ON != 0 || protect & 1 != 0)
 }
 
 /// What the tables from the RSDP at `rsdp` say; what they do not is as in
@@ -144,6 +192,7 @@ pub fn read(mem: &mut impl Phys, rsdp: u64) -> Platform {
     each(mem, rsdp, |mem, at, name| {
         let _ = match name {
             b"APIC" => table(mem, at, |t| p.madt(t)),
+            b"DMAR" => table(mem, at, |t| p.dmar(t)),
             b"FACP" => table(mem, at, |t| p.fadt(t)),
             // Its address is a generic one, in memory.
             b"HPET" => table(mem, at, |t| p.hpet = if bytes::<1>(t, 40)[0] == 0 { u64_at(t, 44) } else { 0 }),
