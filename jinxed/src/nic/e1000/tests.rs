@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::vec;
 use std::vec::Vec;
 
+use super::pch::*;
 use super::*;
 
 struct Model {
@@ -24,6 +25,15 @@ struct Model {
     head_tx: u32,
     head_rx: u32,
     sent: Vec<Vec<u8>>,
+    /// A card in a chipset: microseconds until it may be read after a reset,
+    /// its PHY's registers by page and number, the ME (that it has the PHY,
+    /// that it runs), whether the PHY sleeps, and the speed it found.
+    quiet: u32,
+    pages: HashMap<(u16, u32), u16>,
+    me_has: bool,
+    me: bool,
+    asleep: bool,
+    speed: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -35,7 +45,7 @@ fn card(family: Family) -> Card {
     // As a firmware that started from the network left it.
     let r = HashMap::from([(CTRL, CTRL_FORCED), (STATUS, STATUS_BUSY), (RCTL, RCTL_ON), (PHPM, LINK_OFF)]);
     let phy = HashMap::from([(0, BMCR_AUTONEG | BMCR_OFF)]);
-    let m = Model { family, r, phy, offers: 0, reads: 0, resets: 0, links: 0, greedy: false, stuck: false, head_tx: 0, head_rx: 0, sent: vec![] };
+    let m = Model { family, r, phy, offers: 0, reads: 0, resets: 0, links: 0, greedy: false, stuck: false, head_tx: 0, head_rx: 0, sent: vec![], quiet: 0, pages: HashMap::new(), me_has: false, me: true, asleep: true, speed: 0b10 << 6 | 1 };
     Card(Box::leak(Box::new(RefCell::new(m))))
 }
 
@@ -54,12 +64,18 @@ impl Model {
     }
 
     fn reset(&mut self) {
-        if self.igc() {
+        if self.igc() || self.family.pch() {
             assert_eq!(self.get(RCTL), 0, "nothing is received");
             assert_eq!(self.get(TCTL) & 1 << 1, 0, "nor sent");
             assert!(self.get(CTRL) & CTRL_QUIET != 0);
         }
+        let (kept, ours) = (self.get(FEXTNVM11), self.get(EXTCNF) & OURS != 0);
         self.r.clear();
+        if self.family.pch() {
+            assert!(ours || self.me_has, "the PHY is held through the reset");
+            assert!(kept & 1 << 13 != 0 || self.family == Family::Pch);
+            self.quiet = 20_000;
+        }
         let [a, b, c, d, e, f] = MAC;
         self.r.insert(RAL, u32::from_le_bytes([a, b, c, d]));
         self.r.insert(RAH, u32::from_le_bytes([e, f, 0, 0]) | 1 << 31);
@@ -71,6 +87,9 @@ impl Model {
 
     fn mdic(&mut self, v: u32) {
         let (reg, phy) = (v >> 16 & 0x1F, v >> 21 & 0x1F);
+        if self.family.pch() {
+            return self.pch_mdic(v, phy, reg);
+        }
         assert_eq!(phy, if self.igc() { 0 } else { 1 });
         if self.igc() {
             assert!(self.get(SW_FW_SYNC) & 0b10 != 0, "the PHY is not ours");
@@ -91,6 +110,23 @@ impl Model {
             self.links += (reg == 0 && v as u16 & BMCR_RESTART != 0) as u32;
             v as u16
         };
+        self.r.insert(MDIC, 1 << 28 | v & 0x03FF_0000 | out as u32);
+    }
+
+    fn pch_mdic(&mut self, v: u32, phy: u32, reg: u32) {
+        assert!(self.get(EXTCNF) & OURS != 0, "the PHY is not ours");
+        let page = self.pages.get(&(0, 31)).copied().unwrap_or(0) >> 5;
+        let at = match reg {
+            31 => (assert_eq!(phy, 1), (0, 31)).1,
+            // The first 16 are the same on every page.
+            0..16 => (0, reg),
+            _ => (page, reg),
+        };
+        assert_eq!(phy, if at.0 >= 768 || reg == 31 { 1 } else { 2 });
+        if v & 1 << 26 != 0 {
+            self.pages.insert(at, v as u16);
+        }
+        let out = self.pages.get(&at).copied().unwrap_or(0);
         self.r.insert(MDIC, 1 << 28 | v & 0x03FF_0000 | out as u32);
     }
 
@@ -167,6 +203,17 @@ impl Regs for Card {
     fn r32(&self, at: u64) -> u32 {
         let mut m = self.0.borrow_mut();
         m.reads += 1;
+        assert_eq!(m.quiet, 0, "read so soon after its reset, the card hangs the PC");
+        if m.family.pch() {
+            match at {
+                FWSM => return MAY_RESET | (m.me as u32) << 15 | ((m.asleep && m.me) as u32) << 10,
+                STATUS => {
+                    let up = !m.asleep && m.resets > 0;
+                    return m.get(STATUS) | INIT_DONE | if up { STATUS_LINK | m.speed } else { 0 };
+                }
+                _ => {}
+            }
+        }
         match at {
             // The reset takes a while, and then the EEPROM is read.
             CTRL if m.resets > 0 && (m.reads < 5 || m.stuck) => m.get(CTRL) | if m.igc() { CTRL_DEV_RST } else { CTRL_RST },
@@ -180,13 +227,18 @@ impl Regs for Card {
         let mut m = self.0.borrow_mut();
         let (rq, tq) = m.family.queues();
         match at {
+            H2ME if m.family.pch() => m.asleep &= v & (SLEEP | ENFORCE) != ENFORCE,
+            STATUS if m.family.pch() => return,
+            EXTCNF if m.me_has => return,
+            CTRL if v & 1 << 16 != 0 && !m.me => m.asleep = false,
             CTRL if v & (CTRL_RST | CTRL_DEV_RST) != 0 => {
+                assert_eq!(v & CTRL_PHY_RST != 0, m.family.pch());
                 assert_eq!(v & CTRL_DEV_RST != 0, m.igc());
                 return m.reset();
             }
             CTRL if v & CTRL_QUIET != 0 => _ = m.r.insert(STATUS, 0),
             MDIC => return m.mdic(v),
-            SWSM => assert_eq!(v & 1, 0),
+            SWSM if m.igc() => assert_eq!(v & 1, 0),
             SW_FW_SYNC => assert!(m.get(SWSM) & 0b10 != 0 || v & 0b10 == 0, "held to be written"),
             _ if at == tq + TAIL => m.transmit(v),
             _ if at == rq + TAIL => assert!(m.on(rq), "a tail moved on a queue that is off is lost"),
@@ -197,7 +249,10 @@ impl Regs for Card {
             m.r.insert(at, v | 1 << 17);
         }
     }
-    fn delay(&self, _: u32) {}
+    fn delay(&self, us: u32) {
+        let mut m = self.0.borrow_mut();
+        m.quiet = m.quiet.saturating_sub(us);
+    }
 }
 
 fn frames(pages: u64) -> Option<u64> {
@@ -205,7 +260,7 @@ fn frames(pages: u64) -> Option<u64> {
     Some((v.as_ptr() as u64).next_multiple_of(4096))
 }
 
-const ALL: [Family; 4] = [Family::E1000, Family::E1000e, Family::Igb, Family::Igc];
+const ALL: [Family; 7] = [Family::E1000, Family::E1000e, Family::Pch, Family::PchSpt, Family::PchNew, Family::Igb, Family::Igc];
 
 #[test]
 fn frames_both_ways_and_round_the_rings() {
@@ -249,7 +304,7 @@ fn a_phy_the_firmware_keeps_is_left_to_it() {
     c.0.borrow_mut().greedy = true;
     let d = Card(c.0);
     E1000::start(Family::Igc, d, frames).unwrap();
-    let e = E1000 { family: Family::Igc, regs: d, rq: 0, tq: 0, rx: 0, rx_bufs: 0, rx_next: 0, tx: 0, tx_bufs: 0, tx_next: 0, mac: MAC };
+    let e = E1000 { family: Family::Igc, regs: d, rq: 0, tq: 0, rx: 0, rx_bufs: 0, rx_next: 0, tx: 0, tx_bufs: 0, tx_next: 0, mac: MAC, up: false };
     assert!(c.0.borrow().get(SW_FW_SYNC) & 1 << 17 != 0);
     e.with_phy(|_| panic!("the PHY is the firmware's"));
 }
@@ -301,4 +356,45 @@ fn a_card_that_is_gone_does_not_hang_jinxed() {
     let c = card(Family::Igc);
     c.0.borrow_mut().stuck = true;
     assert!(E1000::start(Family::Igc, c, frames).is_none(), "its reset never ends");
+}
+
+#[test]
+fn the_port_of_a_thinkpad_wakes_and_suits_its_speed() {
+    let family = super::super::intel_family(0x15D8).unwrap();
+    for me in [true, false] {
+        let c = card(family);
+        {
+            let mut m = c.0.borrow_mut();
+            m.me = me;
+            // Deep asleep, turned off, as Windows leaves it.
+            m.pages.extend([((779, 16), 0x1D74), ((769, 23), 1), ((0, 0), BMCR_OFF)]);
+        }
+        let mut d = E1000::start(family, c, frames).unwrap();
+        assert!(d.link(), "ME {me}");
+        d.receive(|_| {});
+        let m = c.0.borrow();
+        assert_eq!((m.resets, m.get(EXTCNF) & OURS), (1, 0));
+        assert_eq!(m.pages[&(0, 0)], BMCR_AUTONEG | BMCR_RESTART);
+        assert_eq!((m.pages[&(0, 16)], m.pages[&(0, 17)], m.pages[&(772, 28)]), (0xB20C, 1, 0xFA));
+        assert_eq!((m.pages[&(776, 20)], m.pages[&(770, 17)] & 1 << 9, m.get(TIPG) & 0x3FF), (0x60, 1 << 9, 8));
+        assert_eq!(m.get(TARC) >> 28, 0b10);
+        if !me {
+            assert_eq!((m.pages[&(779, 16)], m.pages[&(769, 23)]), (1, 0));
+        }
+        drop(m);
+        // Another cable: 100 megabit.
+        c.0.borrow_mut().asleep = true;
+        d.receive(|_| {});
+        (c.0.borrow_mut().asleep, c.0.borrow_mut().speed) = (false, 0b01 << 6 | 1);
+        d.receive(|_| {});
+        let m = c.0.borrow();
+        assert_eq!((m.pages[&(776, 20)], m.pages[&(772, 28)], m.get(TIPG) & 0x3FF), (0xC023, 0x3E8, 0xC));
+    }
+    // An ME that keeps the PHY: the card works, its PHY is left alone.
+    let c = card(family);
+    c.0.borrow_mut().me_has = true;
+    c.0.borrow_mut().r.insert(EXTCNF, 0);
+    let mut d = E1000::start(family, c, frames).unwrap();
+    d.receive(|_| {});
+    assert!(!d.up && c.0.borrow().pages.is_empty());
 }

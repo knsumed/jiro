@@ -57,8 +57,13 @@ pub fn choose_with_air(links: &[Option<Link>], now: Option<usize>) -> Option<usi
 pub enum Family {
     /// 8254x: QEMU's default card and older PCs.
     E1000,
-    /// 82574, 82583 and the I217, I218 and I219 of PCs from 2013 on.
+    /// 82574 and 82583.
     E1000e,
+    /// The I217 and I218 in the chipsets of PCs from 2013 on.
+    Pch,
+    /// The first I219 (chipsets of 2015 to 2017), and those after it.
+    PchSpt,
+    PchNew,
     /// 82575, 82576, 82580, I350, I210 and I211 (many desktop boards).
     Igb,
     /// I225 and I226, 2.5 gigabit (boards from 2020 on).
@@ -66,12 +71,14 @@ pub enum Family {
 }
 
 const E1000_IDS: [u16; 5] = [0x100E, 0x100F, 0x1004, 0x1008, 0x100C];
-const E1000E_IDS: [u16; 47] = [
-    0x10D3, 0x10F6, 0x150C, // 82574L, 82574LA, 82583V
+const E1000E_IDS: [u16; 3] = [0x10D3, 0x10F6, 0x150C]; // 82574L, 82574LA, 82583V
+const PCH_IDS: [u16; 8] = [
     0x153A, 0x153B, // I217
     0x155A, 0x1559, 0x15A0, 0x15A1, 0x15A2, 0x15A3, // I218
-    0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15BB, 0x15BC, 0x15BD, 0x15BE, 0x15D6, 0x15D7, 0x15D8, 0x15E3, // I219
-    0x0D4E, 0x0D4F, 0x0D4C, 0x0D4D, 0x0D53, 0x0D55, 0x15DF, 0x15E0, 0x15E1, 0x15E2, 0x15F9, 0x15FA, 0x15FB,
+];
+const PCH_SPT_IDS: [u16; 9] = [0x156F, 0x1570, 0x15B7, 0x15B8, 0x15B9, 0x15D6, 0x15D7, 0x15D8, 0x15E3];
+const PCH_NEW_IDS: [u16; 27] = [
+    0x15BB, 0x15BC, 0x15BD, 0x15BE, 0x0D4E, 0x0D4F, 0x0D4C, 0x0D4D, 0x0D53, 0x0D55, 0x15DF, 0x15E0, 0x15E1, 0x15E2, 0x15F9, 0x15FA, 0x15FB,
     0x15FC, 0x1A1C, 0x1A1D, 0x1A1E, 0x1A1F, 0x0DC5, 0x0DC6, 0x0DC7, 0x0DC8, 0x550A,
 ];
 const IGB_IDS: [u16; 21] = [
@@ -93,6 +100,12 @@ pub fn intel_family(device: u16) -> Option<Family> {
         Some(Family::E1000)
     } else if E1000E_IDS.contains(&device) {
         Some(Family::E1000e)
+    } else if PCH_IDS.contains(&device) {
+        Some(Family::Pch)
+    } else if PCH_SPT_IDS.contains(&device) {
+        Some(Family::PchSpt)
+    } else if PCH_NEW_IDS.contains(&device) {
+        Some(Family::PchNew)
     } else if IGB_IDS.contains(&device) {
         Some(Family::Igb)
     } else if IGC_IDS.contains(&device) {
@@ -106,10 +119,16 @@ impl Family {
     pub fn name(self) -> &'static str {
         match self {
             Family::E1000 => "e1000",
-            Family::E1000e => "e1000e",
+            Family::E1000e | Family::Pch | Family::PchSpt | Family::PchNew => "e1000e",
             Family::Igb => "igb",
             Family::Igc => "igc",
         }
+    }
+
+    /// Whether the card is half in the chipset, half a PHY that the
+    /// Management Engine uses too.
+    pub fn pch(self) -> bool {
+        matches!(self, Family::Pch | Family::PchSpt | Family::PchNew)
     }
 
     /// Whether the card takes the advanced descriptors (82575 and later).
