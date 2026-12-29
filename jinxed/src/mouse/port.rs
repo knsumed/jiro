@@ -1,0 +1,410 @@
+//! The second port of the PS/2 controller (i8042), and finding out what is on
+//! it: a mouse, or a touchpad. The keyboard is still meanwhile, so that all
+//! that comes is the port's: a key pressed at the wrong moment must not be
+//! taken for how the controller is set, nor a finger on the pad for an answer.
+
+use super::{touchpad, touchpad::Touchpad, Decoder, Packet};
+use crate::device::Regs;
+
+pub const DATA: u64 = 0x60;
+pub const STATUS: u64 = 0x64;
+/// How long the controller, or what is on it, may take (µs).
+const ANSWER_US: u32 = 200_000;
+/// All ones: nothing answers at the ports.
+pub const NOTHING: u8 = 0xFF;
+
+/// What is on the port, and how its bytes read.
+pub enum Pointer {
+    None,
+    Mouse(Decoder),
+    Touchpad(Touchpad),
+}
+
+impl Pointer {
+    /// One byte of its packets, at `now` ms.
+    pub fn feed(&mut self, b: u8, now: u64) -> Option<Packet> {
+        match self {
+            Pointer::None => None,
+            Pointer::Mouse(d) => d.feed(b),
+            Pointer::Touchpad(t) => t.feed(b, now),
+        }
+    }
+
+    pub fn is_touchpad(&self) -> bool {
+        matches!(self, Pointer::Touchpad(_))
+    }
+
+    /// For the boot log.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Pointer::None => "none",
+            Pointer::Mouse(d) if d.has_wheel() => "PS/2 with a wheel",
+            Pointer::Mouse(_) => "PS/2",
+            Pointer::Touchpad(_) => "PS/2 touchpad",
+        }
+    }
+}
+
+pub struct Port<R>(pub R);
+
+impl<R: Regs> Port<R> {
+    fn status(&self) -> u8 {
+        self.0.r8(STATUS)
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.status() != NOTHING && self.0.until(ANSWER_US, || self.status() & 2 == 0)
+    }
+
+    pub fn read(&self) -> Option<u8> {
+        let full = self.status() != NOTHING && self.0.until(ANSWER_US, || self.status() & 1 != 0);
+        full.then(|| self.0.r8(DATA))
+    }
+
+    pub fn command(&self, c: u8) -> bool {
+        let can = self.can_write();
+        if can {
+            self.0.w8(STATUS, c);
+        }
+        can
+    }
+
+    fn write(&self, b: u8) -> bool {
+        let can = self.can_write();
+        if can {
+            self.0.w8(DATA, b);
+        }
+        can
+    }
+
+    /// Both ports still, and what they sent before taken, the keyboard's by
+    /// `key`: the next byte is the controller's.
+    fn still(&self, mut key: impl FnMut(u8)) -> bool {
+        let still = self.command(0xAD) && self.command(0xA7);
+        self.0.until(1000, || {
+            let s = self.status();
+            if s != NOTHING && s & 1 != 0 {
+                let b = self.0.r8(DATA);
+                if s & 0x20 == 0 {
+                    key(b);
+                }
+            }
+            false
+        });
+        still
+    }
+
+    /// How the controller is set.
+    pub fn config(&self, key: impl FnMut(u8)) -> Option<u8> {
+        let was = if self.still(key) && self.command(0x20) { self.read() } else { None };
+        self.command(0xA8);
+        self.command(0xAE);
+        // (Not the two bits that kept the ports still.)
+        was.map(|c| c & !0x30)
+    }
+
+    /// A byte for the mouse; whether it took it. What it sends by itself (the
+    /// firmware left it on, and it is touched) is no answer.
+    fn say(&self, b: u8) -> bool {
+        for _ in 0..3 {
+            if !self.command(0xD4) || !self.write(b) {
+                return false;
+            }
+            let mut answer = 0;
+            self.0.until(ANSWER_US, || {
+                if self.status() & 1 != 0 {
+                    answer = self.0.r8(DATA);
+                }
+                matches!(answer, 0xFA | 0xFE)
+            });
+            // FE: again, please.
+            if answer != 0xFE {
+                return answer == 0xFA;
+            }
+        }
+        false
+    }
+
+    fn rate(&self, r: u8) -> bool {
+        self.say(0xF3) && self.say(r)
+    }
+
+    /// IntelliMouse: the sample rates 200, 100, 80 in a row turn the wheel on,
+    /// and the mouse then says ID 3; 200, 200, 80 after that, the buttons at
+    /// the side, and ID 4. Others stay at ID 0 and 3-byte packets.
+    fn wheel_on(&self) -> u8 {
+        let mut id = 0;
+        for (middle, wanted) in [(100, 3), (200, 4)] {
+            if !(self.rate(200) && self.rate(middle) && self.rate(80)) || !self.say(0xF2) || self.read() != Some(wanted) {
+                break;
+            }
+            id = wanted;
+        }
+        // Back to the usual 100 a second.
+        self.rate(100);
+        id
+    }
+
+    /// A byte for a Synaptics touchpad, as mice are never told: four `E8`,
+    /// each with two bits of it, the highest first.
+    fn say_pad(&self, b: u8) -> bool {
+        [6, 4, 2, 0].into_iter().all(|at| self.say(0xE8) && self.say(b >> at & 3))
+    }
+
+    /// Its answer to query `q`.
+    fn ask(&self, q: u8) -> Option<[u8; 3]> {
+        if !self.say_pad(q) || !self.say(0xE9) {
+            return None;
+        }
+        Some([self.read()?, self.read()?, self.read()?])
+    }
+
+    /// Puts a Synaptics touchpad in its absolute mode, if that is what is
+    /// there and it tells two fingers from one.
+    fn touchpad_on(&self) -> bool {
+        if self.ask(0).is_none_or(|r| r[1] != touchpad::MAGIC) {
+            return false;
+        }
+        let (good, stick) = self.ask(2).map_or((false, false), touchpad::can);
+        if !good {
+            return false;
+        }
+        if stick {
+            // The pointing stick behind it is told to report too: the rate
+            // 0x28 passes what was said on.
+            let _ = self.say_pad(0xF4) && self.rate(0x28);
+        }
+        let on = self.say_pad(touchpad::MODE) && self.rate(0x14);
+        // Told to report before it is done, it refuses (as OpenBSD's pms(4)
+        // has it).
+        self.0.delay(10_000);
+        on
+    }
+
+    /// Turns the mouse on (defaults, what more it can do, then reporting).
+    /// Keys typed meanwhile go to `key`, or wait in the keyboard.
+    pub fn init(&self, key: impl FnMut(u8)) -> Pointer {
+        let config = if self.still(key) && self.command(0x20) { self.read() } else { None };
+        let found = config.and_then(|config| {
+            // IRQ 12 on, the second port's clock on, the keyboard's still off.
+            let set = self.command(0x60) && self.write((config | 0x12) & !0x20) && self.command(0xA8);
+            if !set || !self.say(0xF5) || !self.say(0xF6) {
+                return None;
+            }
+            let found = if self.touchpad_on() {
+                Pointer::Touchpad(Touchpad::new())
+            } else {
+                // What was asked of a touchpad changed a mouse's resolution.
+                self.say(0xF6);
+                Pointer::Mouse(Decoder::new(self.wheel_on()))
+            };
+            self.say(0xF4).then_some(found)
+        });
+        self.command(0xAE);
+        found.unwrap_or(Pointer::None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::vec::Vec;
+
+    /// The controller, and what is on its second port.
+    struct Pc {
+        config: u8,
+        /// What the next byte at DATA is for, and what comes out: whether
+        /// from the second port, and the byte.
+        next: u8,
+        out: VecDeque<(bool, u8)>,
+        /// Keys and the pad's own bytes that come at any time.
+        typing: bool,
+        touched: bool,
+        reports: bool,
+        /// The byte before, the rates, and the bits said with E8.
+        last: u8,
+        rates: Vec<u8>,
+        bits: u8,
+        caps: Option<[u8; 3]>,
+        stick: bool,
+        absolute: bool,
+        busy: u32,
+        refusals: u32,
+        time: u32,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Io<'a>(&'a RefCell<Pc>);
+
+    fn pc(caps: Option<[u8; 3]>) -> RefCell<Pc> {
+        RefCell::new(Pc {
+            config: 0x65,
+            next: 0,
+            out: VecDeque::new(),
+            typing: false,
+            touched: false,
+            reports: false,
+            last: 0,
+            rates: vec![],
+            bits: 0,
+            caps,
+            stick: false,
+            absolute: false,
+            busy: 0,
+            refusals: 0,
+            time: 0,
+        })
+    }
+
+    impl Pc {
+        fn mouse(&mut self, b: u8) {
+            let mut say = vec![0xFA];
+            let last = std::mem::replace(&mut self.last, 0);
+            if self.refusals > 0 {
+                self.refusals -= 1;
+                self.last = last;
+                self.out.push_back((true, 0xFE));
+                return;
+            }
+            match (last, b) {
+                (0xF3, r) => {
+                    match (r, self.caps) {
+                        (0x14, Some(_)) => (self.absolute, self.busy) = (self.bits == touchpad::MODE, 5000),
+                        (0x28, Some(_)) => self.stick = self.bits == 0xF4,
+                        _ => {}
+                    }
+                    self.rates.push(r);
+                }
+                (0xE8, n) => self.bits = self.bits << 2 | n,
+                (_, 0xF3 | 0xE8) => self.last = b,
+                (_, 0xE9) => say.extend(match (self.bits, self.caps) {
+                    (0, Some(_)) => [0x08, 0x47, 0x18],
+                    (2, Some(c)) => c,
+                    _ => [0, 0, 100],
+                }),
+                (_, 0xF2) => say.push(if self.caps.is_none() && self.rates.ends_with(&[200, 100, 80]) { 3 } else { 0 }),
+                (_, 0xF4) if self.busy > 0 => say = vec![0xFC],
+                (_, 0xF4) => self.reports = true,
+                (_, 0xF5 | 0xF6) => (self.reports, self.absolute) = (false, false),
+                _ => {}
+            }
+            self.out.extend(say.into_iter().map(|b| (true, b)));
+        }
+    }
+
+    impl Regs for Io<'_> {
+        fn r8(&self, at: u64) -> u8 {
+            let mut p = self.0.borrow_mut();
+            if at == STATUS {
+                p.time += 1;
+                // Behind what is there already.
+                if p.typing && p.config & 0x10 == 0 && p.time % 3 == 0 {
+                    p.out.push_back((false, 0x1E));
+                }
+                if p.touched && p.reports && p.config & 0x20 == 0 && p.out.len() < 4 {
+                    p.out.push_back((true, 0x08));
+                }
+                return p.out.front().map_or(0, |o| 1 | (o.0 as u8) << 5);
+            }
+            p.out.pop_front().unwrap().1
+        }
+        fn w8(&self, at: u64, v: u8) {
+            let mut p = self.0.borrow_mut();
+            if at == STATUS {
+                match v {
+                    0xAD => p.config |= 0x10,
+                    0xAE => p.config &= !0x10,
+                    0xA7 => p.config |= 0x20,
+                    0xA8 => p.config &= !0x20,
+                    0x20 => {
+                        let c = p.config;
+                        p.out.push_back((false, c));
+                    }
+                    _ => p.next = v,
+                }
+                return;
+            }
+            match std::mem::replace(&mut p.next, 0) {
+                0x60 => p.config = v,
+                0xD4 => p.mouse(v),
+                _ => panic!("for the keyboard"),
+            }
+        }
+        fn r16(&self, _: u64) -> u16 {
+            unreachable!()
+        }
+        fn w16(&self, _: u64, _: u16) {
+            unreachable!()
+        }
+        fn r32(&self, _: u64) -> u32 {
+            unreachable!()
+        }
+        fn w32(&self, _: u64, _: u32) {
+            unreachable!()
+        }
+        fn delay(&self, us: u32) {
+            let mut p = self.0.borrow_mut();
+            p.busy = p.busy.saturating_sub(us);
+        }
+    }
+
+    /// As a ThinkPad T480 says it.
+    const T480: [u8; 3] = [0xF0, 0x16, 0xA3];
+
+    #[test]
+    fn the_pad_and_the_stick_of_a_thinkpad() {
+        let p = pc(Some(T480));
+        assert!(Port(Io(&p)).init(|_| {}).is_touchpad());
+        let p = p.borrow();
+        assert!(p.stick && p.absolute && p.reports);
+        assert_eq!(p.config, 0x47);
+    }
+
+    #[test]
+    fn a_mouse_and_nothing() {
+        let p = pc(None);
+        assert_eq!(Port(Io(&p)).init(|_| {}).name(), "PS/2 with a wheel");
+        struct None_;
+        impl Clone for None_ {
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+        impl Copy for None_ {}
+        impl Regs for None_ {
+            fn r8(&self, _: u64) -> u8 {
+                NOTHING
+            }
+            fn w8(&self, _: u64, _: u8) {}
+            fn r16(&self, _: u64) -> u16 {
+                0
+            }
+            fn w16(&self, _: u64, _: u16) {}
+            fn r32(&self, _: u64) -> u32 {
+                0
+            }
+            fn w32(&self, _: u64, _: u32) {}
+            fn delay(&self, _: u32) {}
+        }
+        assert_eq!(Port(None_).init(|_| panic!("no key")).name(), "none");
+        assert_eq!(Port(None_).config(|_| panic!("no key")), None);
+    }
+
+    #[test]
+    fn keys_and_fingers_at_the_wrong_moment() {
+        let p = pc(Some(T480));
+        (p.borrow_mut().typing, p.borrow_mut().touched, p.borrow_mut().reports) = (true, true, true);
+        p.borrow_mut().refusals = 2;
+        p.borrow_mut().out.extend([(false, 0x1E), (true, 8), (false, 0x9E)]);
+        let mut keys = vec![];
+        assert!(Port(Io(&p)).init(|k| keys.push(k)).is_touchpad());
+        assert!(keys.starts_with(&[0x1E]) && keys.contains(&0x9E) && !keys.contains(&8), "{keys:x?}");
+        // Not a key taken for it, which would turn the keyboard off.
+        assert_eq!(p.borrow().config, 0x47);
+        p.borrow_mut().reports = false;
+        assert_eq!(Port(Io(&p)).config(|_| {}), Some(0x47));
+        assert_eq!(p.borrow().config & 0x30, 0);
+    }
+}

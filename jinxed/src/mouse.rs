@@ -10,6 +10,7 @@
 //! and the two buttons in bits 4 and 5.
 
 pub mod gestures;
+pub mod port;
 pub mod touchpad;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
