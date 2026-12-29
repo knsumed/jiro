@@ -138,6 +138,9 @@ if [ -z "${JINXED_FEATURES:-}" ]; then
   cp boot/efi/target/x86_64-unknown-uefi/release/arcane-boot-efi.efi build/esp/EFI/BOOT/BOOTX64.EFI
   cp build/jinxed.bin build/esp/ARCANE/JINXED.BIN
   cp build/arcane-disk.img build/esp/ARCANE/DISK.IMG
-  python3 tools/make-iso.py build/arcane.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/esp/ARCANE/DISK.IMG
-  echo "built build/arcane.iso (UEFI: CD, USB stick, Ventoy)"
+  nasm -f bin -DISO boot/stage2.asm -o build/stage2-iso.bin
+  nasm -f bin boot/iso.asm -o build/iso.bin
+  nasm -f bin boot/mbr.asm -o build/mbr.bin
+  python3 tools/make-iso.py build/arcane.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/esp/ARCANE/DISK.IMG build/iso.bin build/mbr.bin
+  echo "built build/arcane.iso (UEFI and BIOS: CD, USB stick, Ventoy)"
 fi

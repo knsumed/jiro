@@ -348,6 +348,11 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
             let name = a.as_ref().ok().map(|a| a.name());
             Some(ui::Gate::Login(jinxed::login::Login::new(name), a.ok()))
         }
+        // What the installer makes starts on UEFI only.
+        None if from_image && extra.flags & jinxed::bootinfo::UEFI == 0 => {
+            let _ = writeln!(log, "installer: none, this PC did not start with UEFI");
+            None
+        }
         // Started from the USB stick: the installer first.
         None if from_image => {
             let mut targets = [jinxed::installer::Target::new("", 0, ""); jinxed::installer::MAX_TARGETS];

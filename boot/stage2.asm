@@ -6,6 +6,10 @@
 ; The BIOS reads only below 1 MiB, so jinxed comes 32 KiB at a time into a
 ; buffer at 0x10000 and is copied up in "unreal mode": real mode with FS
 ; keeping the 4 GiB limit of a protected-mode segment.
+;
+; With ISO defined it is the one of arcane.iso (boot/iso.asm): jinxed and the
+; files, which go to memory too, are where the ISO says, on a CD or on a USB
+; stick, and the screen is one of the VBE's.
 bits 16
 org 0x8000
 
@@ -21,6 +25,13 @@ CHUNK equ 64                    ; sectors per read: 32 KiB
 %define JINXED_SECTORS 32768       ; 16 MiB, the most (the count is 16 bits)
 %endif
 JINXED_END equ JINXED + JINXED_SECTORS * 512 + 0x800000 ; its zeros: 8 MiB at most
+%ifdef ISO
+WHERE equ 0x7FF0                ; jinxed's CD sector and bytes, the files' too
+FILES equ JINXED_END
+EXTRA equ BOOT_INFO + 0x800     ; jinxed/src/bootinfo.rs
+SCRATCH equ 0x9400              ; what the BIOS answers
+MODES equ 0x9600
+%endif
 ; kumi: the countdown (1 to 9 s) and the entry it boots. A settings page
 ; will change them; constants for now.
 WAIT_SECONDS equ 5
@@ -50,6 +61,12 @@ stage2:
     mov dword [BOOT_INFO], 0x4A49524F
     mov dword [BOOT_INFO + 4], 0
     mov dword [BOOT_INFO + 0x800], 0 ; no UEFI block (see jinxed/src/bootinfo.rs)
+%ifdef ISO
+    mov di, EXTRA
+    mov cx, 32
+    xor ax, ax
+    rep stosw
+%endif
     mov dword [KUMI], 0x494D554B
     movzx eax, byte [sel]
     mov [KUMI + 4], eax
@@ -90,8 +107,16 @@ stage2:
     adc edx, 0                  ; edx:eax, its end
     jc .next_piece
     jnz .load_jinxed
+%ifdef ISO
+    mov ebx, [WHERE + 12]
+    add ebx, FILES + 4095
+    and ebx, ~4095              ; the end of the files
+    cmp eax, ebx
+    jae .load_jinxed
+%else
     cmp eax, JINXED_END
     jae .load_jinxed
+%endif
 .next_piece:
     add si, 24
     loop .piece
@@ -103,6 +128,18 @@ stage2:
     jmp halt
 
 .load_jinxed:
+%ifdef ISO
+    call files_piece
+    mov edi, JINXED
+    mov eax, [WHERE]
+    mov ecx, [WHERE + 4]
+    call load
+    mov edi, FILES
+    mov eax, [WHERE + 8]
+    mov ecx, [WHERE + 12]
+    call load
+    call screen
+%else
     ; jinxed, CHUNK sectors at a time, copied from the buffer to 64 MiB up.
     mov edi, JINXED
     mov word [left], JINXED_SECTORS
@@ -127,6 +164,7 @@ stage2:
     add dword [dap_jinxed + 8], CHUNK
     sub word [left], CHUNK
     ja .load
+%endif
 
     cli
 
@@ -189,6 +227,180 @@ long_mode:
     jmp rax
 
 bits 16
+%ifdef ISO
+; The piece of memory at si, of the map, has jinxed and the files: what is after
+; jinxed is told as the files' and as another piece.
+files_piece:
+    mov ebx, [si]
+    add ebx, [si + 8]
+    mov edx, [si + 12]
+    adc edx, 0                  ; edx:ebx, its end
+    mov eax, FILES
+    sub eax, [si]
+    mov [si + 8], eax
+    mov dword [si + 12], 0
+    mov ax, [BOOT_INFO + 4]
+    cmp ax, 62                  ; (64 at most)
+    jbe .room
+    mov ax, 62
+.room:
+    imul di, ax, 24
+    add di, BOOT_INFO + 8
+    add ax, 2
+    mov [BOOT_INFO + 4], ax
+    mov eax, [WHERE + 12]
+    add eax, 4095
+    and eax, ~4095
+    mov dword [di], FILES
+    mov dword [di + 4], 0
+    mov [di + 8], eax
+    mov dword [di + 12], 0
+    mov dword [di + 16], 0x4A   ; IMAGE (jinxed/src/memory/mod.rs)
+    mov dword [di + 20], 1
+    add eax, FILES
+    mov [di + 24], eax
+    mov dword [di + 28], 0
+    sub ebx, eax
+    sbb edx, 0
+    mov [di + 32], ebx
+    mov [di + 36], edx
+    mov dword [di + 40], 1
+    mov dword [di + 44], 1
+    mov dword [EXTRA], 0x3258494A
+    mov dword [EXTRA + 4], 2    ; files, no screen yet
+    mov dword [EXTRA + 32], FILES
+    mov eax, [WHERE + 12]
+    mov [EXTRA + 40], eax
+    ret
+
+; ecx bytes from CD sector eax to edi. A stick has 4 sectors for each of a CD.
+load:
+    push eax
+    push ecx
+    push edi
+    mov ah, 0x48
+    mov dl, [boot_drive]
+    mov si, SCRATCH
+    mov word [si], 0x1E
+    mov word [si + 0x18], 0
+    int 0x13
+    pop edi
+    pop ecx
+    pop eax
+    mov word [dap_jinxed + 2], CHUNK / 4
+    mov word [step], CHUNK / 4
+    cmp word [SCRATCH + 0x18], 512
+    jne .cd
+    shl eax, 2
+    mov word [dap_jinxed + 2], CHUNK
+    mov word [step], CHUNK
+.cd:
+    mov [dap_jinxed + 8], eax
+.next:
+    mov byte [tries], 3
+.again:
+    push ecx
+    push edi
+    mov si, dap_jinxed
+    mov ah, 0x42
+    mov dl, [boot_drive]
+    int 0x13
+    pop edi
+    pop ecx
+    jnc .read
+    dec byte [tries]
+    jnz .again
+    jmp disk_error
+.read:
+    push ecx
+    call unreal
+    mov esi, BUFFER_SEG * 16
+    mov ecx, CHUNK * 512 / 4
+.copy:
+    mov eax, [fs:esi]
+    mov [fs:edi], eax
+    add esi, 4
+    add edi, 4
+    dec ecx
+    jnz .copy
+    pop ecx
+    movzx eax, word [step]
+    add [dap_jinxed + 8], eax
+    sub ecx, CHUNK * 512
+    ja .next
+    ret
+
+; The first of [sizes] that the VBE has with 32 bits a pixel, in one piece of
+; memory. None: jinxed finds a screen itself, or stays in text.
+screen:
+    mov word [size], sizes
+.size:
+    mov di, SCRATCH
+    mov dword [di], 0x32454256  ; "VBE2"
+    mov ax, 0x4F00
+    int 0x10
+    cmp ax, 0x004F
+    jne .none
+    lfs bx, [SCRATCH + 14]      ; the list of modes
+.mode:
+    mov cx, [fs:bx]
+    cmp cx, 0xFFFF
+    je .smaller
+    add bx, 2
+    push bx
+    push fs
+    push cx
+    mov di, MODES
+    mov ax, 0x4F01
+    int 0x10
+    pop cx
+    pop fs
+    pop bx
+    cmp ax, 0x004F
+    jne .mode
+    mov si, [size]
+    mov al, [MODES]
+    and al, 0x91                ; there, graphics, one piece
+    cmp al, 0x91
+    jne .mode
+    cmp byte [MODES + 25], 32
+    jne .mode
+    mov eax, [si]
+    cmp eax, [MODES + 18]
+    jne .mode
+    mov al, [MODES + 32]        ; where red is
+    test al, al
+    jz .good
+    cmp al, 16
+    jne .mode
+.good:
+    mov bx, cx
+    or bx, 0x4000
+    mov ax, 0x4F02
+    int 0x10
+    cmp ax, 0x004F
+    jne .smaller
+    mov eax, [MODES + 40]
+    mov [EXTRA + 8], eax
+    movzx eax, word [MODES + 18]
+    mov [EXTRA + 16], eax
+    movzx eax, word [MODES + 20]
+    mov [EXTRA + 20], eax
+    movzx eax, word [MODES + 16]
+    shr eax, 2
+    mov [EXTRA + 24], eax
+    cmp byte [MODES + 32], 0
+    sete byte [EXTRA + 28]
+    or byte [EXTRA + 4], 1
+    ret
+.smaller:
+    add word [size], 4
+    cmp word [size], sizes_end
+    jb .size
+.none:
+    ret
+%endif
+
 ; FS gets a 4 GiB limit: into protected mode, load it, and back.
 unreal:
     cli
@@ -447,9 +659,20 @@ last_tick: dw 0
 cursor: dw 0
 
 msg: db "arcane-boot", 13, 10, 0
+%ifdef ISO
+s_no_ram: db "not enough memory: arcane needs 256 MiB", 13, 10, 0
+%else
 s_no_ram: db "not enough memory: arcane needs 96 MiB", 13, 10, 0
+%endif
 boot_drive: db 0
 left: dw 0
+%ifdef ISO
+step: dw 0
+size: dw 0
+tries: db 0
+sizes: dw 1280, 800, 1280, 720, 1366, 768, 1280, 1024, 1024, 768, 800, 600
+sizes_end:
+%endif
 
 align 4
 ; size, 0, sectors, offset, segment, lba (qword)
@@ -467,4 +690,8 @@ gdt_ptr:
     dw gdt_end - gdt - 1
     dd gdt
 
+%ifdef ISO
+times 5120 - ($ - $$) db 0
+%else
 times 2048 - ($ - $$) db 0
+%endif

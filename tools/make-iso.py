@@ -2,16 +2,17 @@
 """Builds build/arcane.iso, with nothing but Python.
 
 The ISO holds an EFI system image (FAT16, 32 MiB or more) with EFI/BOOT/BOOTX64.EFI,
-ARCANE/JINXED.BIN and ARCANE/DISK.IMG. Three ways lead to it:
+ARCANE/JINXED.BIN and ARCANE/DISK.IMG. Four ways lead to it:
   - El Torito: a CD, or Ventoy, gives the firmware the image as a volume;
   - ISO 9660: the same three files are in the CD's own tree (their extents
     point into the image, so nothing is stored twice), for firmware or
     Ventoy drivers that read ISO 9660;
   - the MBR: one partition of type 0xEF over the image, so the file written
-    to a USB stick boots too.
-UEFI only: there is no BIOS boot code on the ISO.
+    to a USB stick boots too;
+  - on a BIOS, from a CD or a stick, boot/iso.asm and boot/mbr.asm, which are
+    told where the files lie.
 
-    tools/make-iso.py OUT.iso BOOTX64.EFI JINXED.BIN DISK.IMG
+    tools/make-iso.py OUT.iso BOOTX64.EFI JINXED.BIN DISK.IMG ISO.BIN MBR.BIN
 """
 import struct
 import sys
@@ -177,7 +178,7 @@ def record(name, lba, size, folder):
     return bytes([len(r)]) + r[1:]
 
 
-def iso(out, efi, jinxed, disk):
+def iso(out, efi, jinxed, disk, bios, sector):
     fat = Fat([len(efi), len(jinxed), len(disk)])
     fat.add("EFI/BOOT/BOOTX64.EFI", efi)
     fat.add("ARCANE/JINXED.BIN", jinxed)
@@ -188,8 +189,11 @@ def iso(out, efi, jinxed, disk):
             sys.exit("make-iso: %s reads back wrong from the EFI image" % path)
 
     # Sectors: 16 PVD, 17 El Torito, 18 end, 19-20 path tables, 21 root,
-    # 22 EFI, 23 EFI/BOOT, 24 ARCANE, 25 boot catalog, 26.. the EFI image.
-    PVD, BR, TERM, PATH_L, PATH_M, ROOT, D_EFI, D_BOOT, D_ARCANE, CAT, IMG = range(16, 27)
+    # 22 EFI, 23 EFI/BOOT, 24 ARCANE, 25 boot catalog, 26-28 for a BIOS (also in
+    # boot/mbr.asm), 29.. the EFI image.
+    PVD, BR, TERM, PATH_L, PATH_M, ROOT, D_EFI, D_BOOT, D_ARCANE, CAT, BIOS = range(16, 27)
+    IMG = BIOS + 3
+    assert len(bios) == 3 * CD and len(sector) == 440
     img_sectors = len(image) // CD
     total = IMG + img_sectors
 
@@ -222,6 +226,7 @@ def iso(out, efi, jinxed, disk):
 
     # The MBR: one partition, type 0xEF, over the EFI image.
     mbr = bytearray(SECTOR)
+    mbr[0:440] = sector
     first = IMG * CD // SECTOR
     mbr[446:462] = struct.pack("<B3sB3sII", 0x80, b"\xFE\xFF\xFF", 0xEF, b"\xFE\xFF\xFF", first, len(image) // SECTOR)
     mbr[510:512] = b"\x55\xAA"
@@ -264,18 +269,25 @@ def iso(out, efi, jinxed, disk):
         assert len(blob) <= CD
         out_b[lba * CD:lba * CD + len(blob)] = blob
 
-    # El Torito catalog: a validation entry for EFI, and the image as the
-    # default entry (no emulation). Its count of sectors is 16 bits: 1 says
-    # "to the end of the CD" (UEFI specification, 13.3.2.1).
+    # What starts on a BIOS, with the places of the files 1 KiB less 16 in.
+    bios = bytearray(bios)
+    bios[0x3F0:0x400] = struct.pack("<IIII", *in_image(jinxed), *in_image(disk))
+    out_b[BIOS * CD:(BIOS + 3) * CD] = bios
+
+    # El Torito catalog: for a BIOS as its default entry, and in a section of
+    # its own the EFI image (no emulation, both). Its count of sectors is 16
+    # bits: 1 says "to the end of the CD" (UEFI specification, 13.3.2.1).
     val = bytearray(32)
-    val[0], val[1] = 1, 0xEF
+    val[0], val[1] = 1, 0
     val[4:28] = b"ARCANE".ljust(24, b"\x00")
     val[30:32] = b"\x55\xAA"
     s = sum(struct.unpack("<16H", bytes(val))) & 0xFFFF
     val[28:30] = struct.pack("<H", (-s) & 0xFFFF)
     assert sum(struct.unpack("<16H", bytes(val))) & 0xFFFF == 0
-    default = struct.pack("<BBHBBHI20x", 0x88, 0, 0, 0, 0, len(image) // SECTOR if len(image) // SECTOR < 65536 else 1, IMG)
-    out_b[CAT * CD:CAT * CD + 64] = bytes(val) + default
+    default = struct.pack("<BBHBBHI20x", 0x88, 0, 0, 0, 0, len(bios) // SECTOR, BIOS)
+    section = struct.pack("<BBH28x", 0x91, 0xEF, 1)
+    uefi = struct.pack("<BBHBBHI20x", 0x88, 0, 0, 0, 0, len(image) // SECTOR if len(image) // SECTOR < 65536 else 1, IMG)
+    out_b[CAT * CD:CAT * CD + 128] = bytes(val) + default + section + uefi
     out_b[IMG * CD:IMG * CD + len(image)] = image
 
     # Read the ISO 9660 tree back.
@@ -297,7 +309,7 @@ def iso(out, efi, jinxed, disk):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    if len(sys.argv) != 7:
         sys.exit(__doc__)
     files = []
     for p in sys.argv[2:]:

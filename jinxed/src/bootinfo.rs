@@ -1,6 +1,7 @@
 //! The extra block arcane-boot leaves at boot info + 0x800: the screen the
 //! firmware set up, the files image it loaded, the ACPI and SMBIOS tables. The
-//! BIOS stage 2 writes no block (a zero magic); the UEFI one does.
+//! BIOS stage 2 writes no block (a zero magic), but from arcane.iso; the UEFI
+//! one does.
 //!
 //! Both write the kumi block at boot info + 0x840: the entry chosen in
 //! kumi, the boot menu ("KUMI", then the start option).

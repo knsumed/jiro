@@ -103,6 +103,10 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
   esac
   [ -n "${BOOT_EFI:-}" ] || case "${BOOT_DISK:-fresh}" in
     none) ;;
+    # iso-cd, iso-usb: build/arcane.iso alone, on a BIOS.
+    iso-cd) drives=(-m 512 -cdrom build/arcane.iso) ;;
+    iso-usb) drives=(-m 512 -device qemu-xhci -drive if=none,id=stick,format=raw,file=build/arcane.iso
+                     -device "usb-storage,drive=stick,bootindex=0") ;;
     fresh) cp build/arcane-disk.img build/test-disk.img
            drives+=(-drive format=raw,file=build/test-disk.img,index=1) ;;
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
@@ -901,6 +905,16 @@ for how in cd usb; do
   serial_has "iso-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 54486a
+done
+# The same on a BIOS: the desktop at once, on a screen of the VBE's.
+for how in cd usb; do
+  # shellcheck disable=SC2046
+  BOOT_DISK=iso-$how BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img "bios-$how" $(keys "ls")
+  serial_has "bios-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
+  serial_has "bios-$how" "installer: none, this PC did not start with UEFI"
+  serial_has "bios-$how" "screen: 1280x800"
+  serial_has "bios-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  pixel "bios-$how" 640 764 54486a
 done
 
 # usb: no PS/2 controller at all; keys and the mouse come through xHCI.
@@ -2162,7 +2176,7 @@ rm -rf build/ig-root && cp -r build/root build/ig-root && rm build/ig-root/arcan
 password="a r c a n e minus t e s t"
 rm -f build/ig-disk.img build/target-glass.img && truncate -s 128M build/target-glass.img
 jfs/target/release/mkjfs build/ig-disk.img build/ig-root >/dev/null
-python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img
+python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img build/iso.bin build/mbr.bin
 # shellcheck disable=SC2046,SC2086
 BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-glass.img,if=ide,index=1" \
   boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click p a o tab $password tab a b c \
@@ -2823,7 +2837,7 @@ mkdir -p build/big-root/arcane/system/boot
 cp build/jinxed.bin build/big-root/arcane/system/boot/jinxed.bin
 cp build/esp/EFI/BOOT/BOOTX64.EFI build/big-root/arcane/system/boot/bootx64.efi
 jfs/target/release/mkjfs build/big-disk.img build/big-root >/dev/null
-python3 tools/make-iso.py build/big.iso build/esp/EFI/BOOT/BOOTX64.EFI build/jinxed.bin build/big-disk.img
+python3 tools/make-iso.py build/big.iso build/esp/EFI/BOOT/BOOTX64.EFI build/jinxed.bin build/big-disk.img build/iso.bin build/mbr.bin
 rm -rf build/big-root build/target-big.img && truncate -s 160M build/target-big.img
 BOOT_VGA=std boot build/arcane-big.img big-jinxed until:ready
 BOOT_MENU="down ret" boot build/arcane-big.img big-jinxed-text until:ready pause1 h e l p ret

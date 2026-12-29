@@ -424,7 +424,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. jinxed draws it itse
 
 ## arcane on a USB stick
 
-`tools/build.sh` makes `build/arcane.iso`. It needs a UEFI PC (nearly all PCs since 2012); it does not boot in legacy BIOS mode.
+`tools/build.sh` makes `build/arcane.iso`. It starts with UEFI (nearly all PCs since 2012) and with a legacy BIOS, as many virtual machines have by default. On a BIOS there is no installer, as an installed arcane starts with UEFI only, and it takes 256 MiB of memory.
 
 - **Ventoy:** copy `build/arcane.iso` to the Ventoy stick like any other ISO and pick it in the Ventoy menu.
 - **A stick of its own:** `dd if=build/arcane.iso of=/dev/sdX bs=4M` (this erases the stick).
