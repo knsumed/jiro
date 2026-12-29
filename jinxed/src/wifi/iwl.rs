@@ -344,6 +344,25 @@ pub struct Card<H> {
     /// and those it takes for a step up; and what the card knows of it.
     pace: Cell<(u8, u8, u8)>,
     paced: Cell<u8>,
+    /// For the report.
+    tally: Cell<Tally>,
+}
+
+/// What the card did, counted: no names and no addresses.
+#[derive(Clone, Copy)]
+struct Tally {
+    listened: u32,
+    heard: u32,
+    best: i8,
+    damaged: u32,
+    sent: u32,
+    lost: u32,
+    /// Of the last one lost.
+    status: u8,
+}
+
+impl Tally {
+    const NONE: Tally = Tally { listened: 0, heard: 0, best: -128, damaged: 0, sent: 0, lost: 0, status: 0 };
 }
 
 /// A message's text.
@@ -455,6 +474,7 @@ impl<H: Host> Card<H> {
             last_heard: Cell::new((-100, 0, 0)),
             pace: Cell::new((0, 0, 0)),
             paced: Cell::new(0),
+            tally: Cell::new(Tally::NONE),
         }
     }
 
@@ -495,6 +515,12 @@ impl<H: Host> Card<H> {
         if self.awake.get() {
             self.halt();
         }
+    }
+
+    fn count(&self, f: impl FnOnce(&mut Tally)) {
+        let mut t = self.tally.get();
+        f(&mut t);
+        self.tally.set(t);
     }
 
     fn fail(&self, why: &'static str) {
@@ -725,7 +751,11 @@ impl<H: Host> Card<H> {
             }
             return;
         }
-        if queue == 0 && code != HEARD {
+        // What it says of its own accord should have 0x80 as its queue, but
+        // OpenBSD's `iwm_rx_pkt` found some that do not.
+        let told = matches!(code, HEARD | ALIVE | INIT_DONE | PNVM_DONE | SCAN_DONE | GUARDED | TOO_HOT)
+            || self.old() != 0 && matches!(code, old::LOOKED | old::LEARN | old::SIGNAL | old::EVENT_TOLD);
+        if queue == 0 && !told {
             // The answer to a command; what else has its number is of no use.
             if !self.answered.get() && i == self.commands.get().wrapping_sub(1) as u8 {
                 let mut a = self.answer.borrow_mut();
@@ -733,7 +763,14 @@ impl<H: Host> Card<H> {
                 a.0[..n].copy_from_slice(&b[..n]);
                 a.1 = n;
                 self.answered.set(true);
-                if bad {
+                if self.old() != 0 && self.last.get() == old::EVENT && le32(b, 0) == Some(0) {
+                    // Now: that it began may be in the same buffer.
+                    self.event.set(le32(b, 8).unwrap_or(0));
+                }
+                if bad && self.old() != 0 && self.last.get() == old::MEMORY {
+                    // A part of its memory that is not there.
+                    a.1 = 0;
+                } else if bad {
                     self.fail("a command failed");
                 }
             }
