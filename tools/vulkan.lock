@@ -5,7 +5,7 @@ root mesa-vulkan-swrast
 root vulkan-loader
 # packages (written by tools/linux-root.py --latest)
 branch v3.25
-pkg main eudev-libs 3.2.15-r0 ed9752bd511a48aaf3d8902170b2a024af00bc8b102d8c4e53d105a28f613ab4
+pkg main eudev-libs 3.2.15-r1 0c00c71e64aaa40e23729a650313c534ba1e429def925016489302b1d49af055
 pkg main libbsd 0.12.2-r0 8a28201f388942e81159dd804cf5910a73adae4c3c7ad41a6aa60b2569b4f748
 pkg main libdisplay-info 0.3.0-r1 0e38540bfdbaea48979b82ece0cd16ace42e176dccc482358221b8adfaf31aa3
 pkg main libdrm 2.4.134-r0 7d5e04a5a80172aeb8324d2e040a878920ae50d91061c0bcf5a40b357d8824ce

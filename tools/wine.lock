@@ -32,7 +32,7 @@ skip cdparanoia-libs
 # packages (written by tools/linux-root.py --latest)
 branch v3.25
 pkg main brotli-libs 1.2.1-r0 c67ba30081a2718359e979d9985e5c2cc361eab02ec050d8a24e74ead74e44e4
-pkg main eudev-libs 3.2.15-r0 ed9752bd511a48aaf3d8902170b2a024af00bc8b102d8c4e53d105a28f613ab4
+pkg main eudev-libs 3.2.15-r1 0c00c71e64aaa40e23729a650313c534ba1e429def925016489302b1d49af055
 pkg main font-dejavu 2.37-r6 bfafb59f29904c0661076f784788ef5d9e6dc0f6d1e70ac5e5f3627e847a0ca2
 pkg main fontconfig 2.18.4-r0 8c9a6ba86895c11d7f85ec4f98347eb2e5565ff342fd46bb43d37d8018ab7d2d
 pkg main freetype 2.14.3-r0 3b29df0c081fce1ecab6841801cc188a5b0135b4aa9b9998baa811200f63304a
