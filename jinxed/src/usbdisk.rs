@@ -110,7 +110,7 @@ impl Unit {
     /// false if it may be one once it has started, None if it is not.
     pub fn identify(&mut self, b: &mut dyn Bulk) -> Option<bool> {
         let simple = !self.uas;
-        self.starting = match scsi::identify(&mut Probe { u: self, b }, simple) {
+        self.starting = match scsi::identify(&mut Probe { u: self, b, told: false }, simple) {
             Ok(is) => {
                 self.is = is;
                 None
@@ -249,6 +249,8 @@ impl Unit {
 struct Probe<'a> {
     u: &'a mut Unit,
     b: &'a mut dyn Bulk,
+    /// It said no once, not that it was starting.
+    told: bool,
 }
 
 impl scsi::Unit for Probe<'_> {
@@ -272,7 +274,11 @@ impl scsi::Unit for Probe<'_> {
         if starting && self.b.hot() {
             return false;
         }
-        delay(100);
+        // What was just plugged in says so first, and is ready: no wait, the
+        // desktop would stand still for it.
+        if starting || core::mem::replace(&mut self.told, true) {
+            delay(100);
+        }
         !self.u.failed
     }
 }
