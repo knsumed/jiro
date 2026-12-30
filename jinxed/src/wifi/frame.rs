@@ -21,6 +21,8 @@ pub const ACTION: u8 = 0xD0;
 pub const DATA: u8 = 0x08;
 pub const NULL: u8 = 0x48;
 pub const QOS_DATA: u8 = 0x88;
+/// A control frame: what is before this number does not come again.
+pub const BAR: u8 = 0x84;
 
 /// Bits of the second byte.
 pub const TO_DS: u8 = 1;

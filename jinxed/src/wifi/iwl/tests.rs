@@ -4,6 +4,7 @@
 
 use super::super::frame::tests::{RSN_WPA2, RSN_WPA3};
 use super::super::station::tests::{net, Via, World, AP, OWN, TEXT};
+use super::super::station::blocks::tests::{asks, bar, numbered, numbers};
 use super::*;
 use std::collections::{HashMap, VecDeque};
 
@@ -37,6 +38,11 @@ struct Model {
     inside: HashMap<u32, u32>,
     learnt: Vec<Vec<u8>>,
     asker: bool,
+    /// The blocks of frames by their priorities: first number and size.
+    /// Whether it has no place for them, or stops when asked for them.
+    blocks: HashMap<u8, (u16, u16)>,
+    full: bool,
+    falls: bool,
     event: Option<u64>,
     lists: Vec<Vec<u32>>,
     tries: u8,
@@ -221,6 +227,9 @@ impl Model {
             inside: HashMap::new(),
             learnt: vec![],
             asker: false,
+            blocks: HashMap::new(),
+            full: false,
+            falls: false,
             event: None,
             lists: vec![],
             tries: 0,
@@ -327,6 +336,7 @@ impl Model {
                     self.regs.retain(|k, _| keep.contains(k));
                     (self.alive, self.credit, self.scan, self.queue) = (false, None, None, None);
                     self.waiting.clear();
+                    self.blocks.clear();
                     (self.loads, self.event) = (vec![], None);
                     self.far.remove(&0x300C);
                     return;
@@ -719,6 +729,35 @@ impl Model {
                 self.asker = true;
                 answer[0] = 1;
             }
+            // `iwm_sta_rx_agg`: this and nothing else is asked for.
+            STATION if self.old != 0 && b[17] & 0x18 != 0 => {
+                assert!(self.old != 9 && self.station && self.mac == Some(true) && b[0] == 1);
+                let half = |at| le16(b, at).unwrap();
+                let mut rest = b.to_vec();
+                (rest[0], rest[17], rest[28], rest[29]) = (0, 0, 0, 0);
+                rest[30..32].fill(0);
+                if b[17] == 1 << 3 {
+                    if self.falls {
+                        *self.regs.entry(INT).or_default() |= 1 << 25;
+                        self.alive = false;
+                        return;
+                    }
+                    let size = if self.old == 7 { 64 } else { half(44) };
+                    assert!(b[28] < 8 && b[29] == 0 && half(30) < 4096 && (1..=64).contains(&size));
+                    rest.truncate(44);
+                    if self.full {
+                        answer[0] = 4;
+                    } else {
+                        assert!(self.blocks.insert(b[28], (half(30), size)).is_none(), "twice");
+                        answer[0] = 1;
+                    }
+                } else {
+                    assert_eq!((b[17], b[28], half(30)), (1 << 4, 0, 0));
+                    assert!(self.blocks.remove(&b[29]).is_some(), "none to end");
+                    answer[0] = 1;
+                }
+                assert!(rest.iter().all(|b| *b == 0));
+            }
             PHY if self.old != 0 => {
                 assert_eq!(self.phy.is_none(), word(4) == 1);
                 assert!(!self.bound);
@@ -821,7 +860,7 @@ impl Model {
                 answer[0] = 1;
             }
             NO_STATION => {
-                assert!(self.station && (self.queue.is_none() || self.old != 0));
+                assert!(self.station && self.blocks.is_empty() && (self.queue.is_none() || self.old != 0));
                 self.station = false;
             }
             QUEUES if word(0) == 0 => {
@@ -1167,6 +1206,15 @@ impl Radio for Pc {
     }
     fn leave(&mut self) {
         (&*self.card).leave()
+    }
+    fn streams(&self) -> usize {
+        self.card.streams()
+    }
+    fn block(&mut self, lane: usize, what: Option<Block>) -> bool {
+        (&*self.card).block(lane, what)
+    }
+    fn blocks(&self, lane: usize) -> Option<bool> {
+        self.card.blocks(lane)
     }
 }
 
@@ -1648,6 +1696,74 @@ fn a_packed_file() {
         for len in [0, 1, 100_000, 1 << 23, u32::MAX] {
             assert_eq!(after(which, name, packed, &|z| z[..4].copy_from_slice(&len.to_le_bytes())), State::Broken("its file is damaged"), "{len}");
         }
+    }
+}
+
+/// Frames in blocks through the old cards, in the order they were sent in
+/// whatever order they came; the card forgets them when it leaves, and the
+/// station when the access point ends them.
+#[test]
+fn blocks_of_frames_through_the_card() {
+    for (which, on, first) in [(AC8265, 36, 4090), (AC7260, 6, 100), (AC3168, 11, 0)] {
+        let m = model(which);
+        let mut w = World::with(RSN_WPA2, on, Some(Box::new(Pc::ready(m)))).n().joined(RSN_WPA2);
+        w.run(500);
+        // 7 of its chains to hear with: two streams only with two antennas.
+        let two = m.0.borrow().commands.iter().rev().find(|c| c.0 == PHY).map(|c| le32(&c.1, 24).unwrap() >> 10).unwrap();
+        assert_eq!(two, if which == AC3168 && w.air.streams() == 1 { 0b101 } else { 0b1010 }, "{which:x?}");
+        assert_eq!(asks(&mut w, 0, first, 64), Some((0, 32)));
+        assert_eq!(asks(&mut w, 6, 7, 16), Some((0, 16)));
+        assert_eq!(m.0.borrow().blocks, HashMap::from([(0, (first, if m.0.borrow().old == 7 { 64 } else { 32 })), (6, (7, if m.0.borrow().old == 7 { 64 } else { 16 }))]));
+        let all: Vec<_> = (0..200).map(|i| numbered(&mut w, 0, first + i, i)).collect();
+        for part in all.chunks(8) {
+            // The first of each comes again later than the others.
+            part[1..].iter().chain(&part[..1]).for_each(|f| w.hear(f));
+        }
+        assert_eq!(numbers(&mut w), (0..200).collect::<Vec<_>>());
+        // One is given up: the message about it comes, or not.
+        let last = [0, 1, 2, 3, 4].map(|i| numbered(&mut w, 0, first + 200 + i, 200 + i));
+        w.hear(&last[1]);
+        assert_eq!(numbers(&mut w), []);
+        w.hear(&bar(0, first + 201));
+        assert_eq!(numbers(&mut w), [201]);
+        w.hear(&last[3]);
+        w.hear(&last[4]);
+        w.run(100);
+        assert_eq!(numbers(&mut w), [203, 204]);
+        // Asked for again, and ended by the access point.
+        assert_eq!(asks(&mut w, 0, 5, 0), Some((0, 32)));
+        assert_eq!(m.0.borrow().blocks[&0].0, 5);
+        w.manage(frame::ACTION, &OWN, &[3, 2, 0, 0x68, 1, 0]);
+        w.run(50);
+        assert_eq!(m.0.borrow().blocks.keys().collect::<Vec<_>>(), [&0]);
+        goes_through(w, m);
+    }
+}
+
+/// A card that has no place for blocks, one that stops when it is asked for
+/// them, and one there is no more asked of: the link goes on as without.
+#[test]
+fn blocks_that_the_card_refuses() {
+    for (which, full, falls) in [(AC8265, true, false), (AC8265, false, true), (AC9260, false, false), (AX200, false, false)] {
+        let m = model(which);
+        let mut w = World::with(RSN_WPA2, 6, Some(Box::new(Pc::ready(m)))).n().joined(RSN_WPA2);
+        w.run(500);
+        (m.0.borrow_mut().full, m.0.borrow_mut().falls) = (full, falls);
+        if falls {
+            assert_eq!(w.air.streams(), 2);
+            asks(&mut w, 0, 5, 64);
+            w.run(5000);
+            assert_eq!((m.0.borrow().starts, w.air.streams()), (2, 1));
+            assert!(m.0.borrow().lines.iter().any(|l| l.contains("without blocks")));
+            continue;
+        }
+        assert_eq!(asks(&mut w, 0, 5, 64).unwrap().0, 37);
+        for i in 0..50 {
+            let f = numbered(&mut w, 0, 5 + i, i);
+            w.hear(&f);
+        }
+        assert_eq!(numbers(&mut w), (0..50).collect::<Vec<_>>());
+        goes_through(w, m);
     }
 }
 

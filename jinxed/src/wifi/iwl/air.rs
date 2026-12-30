@@ -48,6 +48,9 @@ impl<H: Host> Card<H> {
                 if j.settled && self.old() != 0 && self.pace.get().0 != self.paced.get() {
                     self.speeds(&j).await?;
                 }
+                if j.settled {
+                    self.lanes().await?;
+                }
                 // The old ones may take a while to begin.
                 let wait = if self.old() == 0 { 200 } else { 1000 };
                 if j.peer.aid == 0 && !self.guarded.get() && self.now.get() > renewed + wait {
@@ -163,7 +166,7 @@ impl<H: Host> Card<H> {
         let low = channel <= LAST_2GHZ;
         let radio = (image.two && !low) as u32;
         if self.old() != 0 {
-            self.phy_old(CHANGE, channel).await?;
+            self.phy_old(CHANGE, channel, if p.ht { self.hears() } else { 1 }).await?;
         } else {
             let mut b = Body::new();
             b.words(&[0, ADD, channel as u32]).put(&[low as u8, 0, 0, 0]).words(&[radio, 0, 0, 0]);
@@ -251,6 +254,8 @@ impl<H: Host> Card<H> {
         // From here on no frame is taken.
         self.joined.set(None);
         self.have.set(None);
+        (0..LANES).for_each(|i| self.wish(i, None));
+        self.lanes().await?;
         if j.peer.aid != 0 {
             self.buffers(false).await?;
             self.share(false).await?;
@@ -279,7 +284,7 @@ impl<H: Host> Card<H> {
         self.binding(REMOVE, 0).await?;
         self.mac_text(REMOVE, &j).await?;
         if self.old() != 0 {
-            return self.phy_old(CHANGE, 1).await;
+            return self.phy_old(CHANGE, 1, 1).await;
         }
         self.ask(PHY, Body::new().words(&[0, REMOVE]).zeros(24).get()).await
     }
@@ -299,6 +304,57 @@ impl<H: Host> Card<H> {
         b.put(&[change, 0]).half(&[no_blocks]).words(&[0]).put(&p.bssid).zeros(3).put(&[touched, 0, 0]).words(&[flags, mask]).zeros(8);
         b.half(&[p.aid, 0]).words(&[queue, 0]);
         self.must(STATION, &b.get()[..if old { self.station_len() } else { 48 }], 1).await
+    }
+
+    /// Whether blocks of frames are asked of the card: of those that leave
+    /// their order to the driver, until one failed with an access point.
+    /// shortcut: the later ones say what they know of the order in messages
+    /// of their own, and take the frames in blocks apart; those when such a
+    /// card is there to try.
+    pub fn takes_blocks(&self) -> bool {
+        matches!(self.old(), 7 | 8) && !self.plain.get()
+    }
+
+    /// The streams it hears at once, by its antennas.
+    pub(super) fn hears(&self) -> usize {
+        if self.takes_blocks() && !self.lone.get() && self.antennas.get().1.count_ones() > 1 { 2 } else { 1 }
+    }
+
+    fn wish(&self, lane: usize, what: Option<Block>) {
+        let l = &self.blocks[lane];
+        l.set(Blocks { want: what, asked: l.get().asked.wrapping_add(1), ..l.get() });
+    }
+
+    /// Tells the card of the blocks to come, or that there are no more.
+    async fn lanes(&self) -> Did {
+        for l in &self.blocks {
+            let Blocks { want, asked, have, told } = l.get();
+            if asked == told {
+                continue;
+            }
+            if let Some(b) = have {
+                self.tell_block(b, false).await?;
+            }
+            let good = match want {
+                Some(b) => self.tell_block(b, true).await?,
+                None => false,
+            };
+            l.set(Blocks { have: want.filter(|_| good), told: asked, ..l.get() });
+        }
+        Ok(())
+    }
+
+    /// One lane begins or ends: false if the card has no place for it.
+    async fn tell_block(&self, b: Block, on: bool) -> Did<bool> {
+        let mut t = Body::new();
+        t.put(&[1]).zeros(16).put(&[if on { 1 << 3 } else { 1 << 4 }]).zeros(10);
+        if on {
+            t.put(&[b.tid, 0]).half(&[b.first]).zeros(12).half(&[b.size]).zeros(2);
+        } else {
+            t.put(&[0, b.tid]).zeros(18);
+        }
+        self.ask(STATION, &t.get()[..self.station_len()]).await?;
+        Ok(self.word(0).unwrap_or(0) & 0xFF == 1)
     }
 
     /// How long the card collects frames before it tells of them.
@@ -378,6 +434,9 @@ impl<H: Host> Card<H> {
         }
         self.count(|t| (t.heard, t.best) = (t.heard.wrapping_add(1), t.best.max(signal)));
         let Some(mut f) = b.get_mut(size..size + len as usize) else { return };
+        if f.first() == Some(&frame::BAR) {
+            return heard(f, signal, channel);
+        }
         let Some(h) = Head::parse(f) else { return };
         if flags & 0x20 != 0 {
             // Two bytes after the head bring what follows to a multiple of 4.
@@ -552,5 +611,22 @@ impl<H: Host> Radio for &Card<H> {
     fn leave(&mut self) {
         self.goal.set(None);
         self.left.set(true);
+    }
+
+    fn streams(&self) -> usize {
+        self.hears()
+    }
+
+    fn block(&mut self, lane: usize, what: Option<Block>) -> bool {
+        let good = self.takes_blocks() && self.joined.get().is_some_and(|j| j.settled);
+        if good {
+            self.wish(lane, what);
+        }
+        good
+    }
+
+    fn blocks(&self, lane: usize) -> Option<bool> {
+        let l = self.blocks[lane].get();
+        (l.asked == l.told).then_some(l.have.is_some())
     }
 }

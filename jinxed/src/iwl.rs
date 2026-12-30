@@ -11,7 +11,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
 use jinxed::settings::draw::Buf;
 use jinxed::wifi::iwl::{self, Card, Host, State};
-use jinxed::wifi::station::Radio;
+use jinxed::wifi::station::{Radio, Room};
 use lang::key;
 
 use crate::air::{self, known, Id};
@@ -92,6 +92,8 @@ struct Mine {
     /// The card's life, polled: in its own frames, kept for the next one.
     task: Option<Pin<&'static mut dyn Future<Output = ()>>>,
     room: Option<u64>,
+    /// Where the station keeps frames of a block, kept for the next one.
+    kept: Option<u64>,
     /// The station is this card's.
     runs: bool,
     /// Wi-Fi was on then.
@@ -125,7 +127,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     // transfers.
     dev.write(0x40, dev.read(0x40) & !0xFF00);
     let id = dev.vendor_device();
-    unsafe { *addr_of_mut!(MINE) = Some(Mine { card: Card::new(pc, id.1), id, task: None, room: None, runs: false, on: 0, busy: false }) };
+    unsafe { *addr_of_mut!(MINE) = Some(Mine { card: Card::new(pc, id.1), id, task: None, room: None, kept: None, runs: false, on: 0, busy: false }) };
 }
 
 /// `air::step`, for this card; `alone` without an adapter that goes first:
@@ -153,10 +155,17 @@ pub fn step(alone: bool, deliver: &mut dyn FnMut(&[u8])) -> bool {
     m.busy = true;
     let changed = match mac {
         Some(mac) => air::work(m.id, "iwx (wi-fi)", mac, now, &mut &m.card, |st, air| {
+            if st.room.is_none() && m.card.takes_blocks() {
+                m.kept = m.kept.or_else(|| Regs::frames(crate::process::frames(), (size_of::<Room>() as u64).div_ceil(PAGE)).map(|r| r.0));
+                // SAFETY: frames of its own, identity-mapped and all bytes;
+                // the station before this one, which had them, is gone.
+                st.room = m.kept.map(|at| unsafe { &mut *(at as *mut Room) });
+            }
             m.card.tick(now, task.as_mut(), &mut |f, signal, channel| {
                 crate::rng::stir(signal as u64 ^ (f.len() as u64) << 8, true);
                 st.receive(f, channel, signal, now, air, deliver);
-            })
+            });
+            st.late(now, air, deliver);
         }),
         None => {
             m.card.tick(now, task.as_mut(), &mut |_, _, _| {});

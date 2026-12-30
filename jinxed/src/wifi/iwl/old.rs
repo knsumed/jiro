@@ -423,6 +423,8 @@ impl<H: Host> Card<H> {
         self.lawful.set(regions);
         self.told_antennas(image.radio, (own[0], own[1]));
         self.five.set(kinds[0] & 2 != 0);
+        // `IWM_NVM_SKU_CAP_MIMO_DISABLE`.
+        self.lone.set(kinds[0] & 1 << 5 != 0);
         self.map_old(|i| flags.get(2 * i).copied().unwrap_or(0), if chip.old == 7 { 39 } else { 51 });
         Ok(())
     }
@@ -484,7 +486,7 @@ impl<H: Host> Card<H> {
         let mut b = Body::new();
         b.put(&[0, 0, 0xFF, 0xFF]).words(&[4]).zeros(8).put(&[ASKER]).zeros(18).put(&[if chip.old == 7 { 0 } else { 4 }]).zeros(4).words(&[1 << ASKS_QUEUE, 0]);
         self.must(STATION, &b.get()[..self.station_len()], 1).await?;
-        self.phy_old(ADD, 1).await?;
+        self.phy_old(ADD, 1, 1).await?;
         if chip.old == 7 {
             self.ask(COOL, &[0; 4]).await?;
         }
@@ -536,7 +538,7 @@ impl<H: Host> Card<H> {
     }
 
     /// The channel the card is on.
-    pub(super) async fn phy_old(&self, action: u32, channel: u8) -> Did {
+    pub(super) async fn phy_old(&self, action: u32, channel: u8, streams: usize) -> Did {
         let (send, hear) = self.antennas.get();
         let low = (channel <= LAST_2GHZ) as u8;
         let mut b = Body::new();
@@ -546,7 +548,7 @@ impl<H: Host> Card<H> {
         } else {
             b.put(&[low, channel, 0, 0]);
         }
-        b.words(&[send as u32, (hear as u32) << 1 | 1 << 10 | 1 << 12, 0, 0]);
+        b.words(&[send as u32, (hear as u32) << 1 | (streams as u32) << 10 | (streams as u32) << 12, 0, 0]);
         self.ask(PHY, b.get()).await
     }
 

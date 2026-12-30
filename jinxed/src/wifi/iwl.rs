@@ -6,8 +6,11 @@
 //!
 //! The protection of WPA stays with the station: the card is told to leave
 //! the frames as they are, and has no key.
-//! shortcut: one queue, one frame at a time, one stream on 20 MHz of
-//! 802.11n (some 20 Mb/s): blocks of frames when speed matters.
+//! Those of the 7000s and 8000s hear blocks of frames, two streams with two
+//! antennas (the station's `blocks` puts them in order).
+//! shortcut: all others hear, and all send, one frame at a time (some 20
+//! Mb/s), on 20 MHz of 802.11n: blocks to send and wider channels when there
+//! is a card to try them on.
 //!
 //! Written after OpenBSD's if_iwx.c and if_iwxreg.h, whose notices are:
 //!
@@ -69,7 +72,7 @@ use core::sync::atomic::{fence, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use super::frame::{self, element, is_group, Head, ALL_RATES, LAST_2GHZ};
-use super::station::{Peer, Radio};
+use super::station::{Block, Peer, Radio, LANES};
 use super::Mac;
 use crate::device::Regs;
 use crate::memory::PAGE;
@@ -156,6 +159,16 @@ struct Joined {
     peer: Peer,
     /// The card chooses the speed.
     settled: bool,
+}
+
+/// A lane of blocks of frames: what the station wants, what the card has, and
+/// the number of the last wish and of the last one told.
+#[derive(Clone, Copy)]
+struct Blocks {
+    want: Option<Block>,
+    have: Option<Block>,
+    asked: u32,
+    told: u32,
 }
 
 /// What the station asks for on the channel: the card asks itself.
@@ -328,6 +341,12 @@ pub struct Card<H> {
     /// The card stays on the channel, for an answer.
     guarded: Cell<bool>,
     asked: RefCell<Asked>,
+    blocks: [Cell<Blocks>; LANES],
+    /// It failed with an access point of 802.11n: from now on without blocks
+    /// of frames and second stream, in case it was them.
+    plain: Cell<bool>,
+    /// It has one stream, whatever its antennas are.
+    lone: Cell<bool>,
     /// The access point's last beacon: its clock, the card's, and the beacons
     /// until and between the ones that announce frames for all.
     beacon: Cell<(u64, u32, u8, u8)>,
@@ -466,6 +485,9 @@ impl<H: Host> Card<H> {
             joined: Cell::new(None),
             guarded: Cell::new(false),
             asked: RefCell::new(Asked { names: [(0, [0; 32]); ASK_MAX], n: 0, more: [0; 128], len: 0 }),
+            blocks: [const { Cell::new(Blocks { want: None, have: None, asked: 0, told: 0 }) }; LANES],
+            plain: Cell::new(false),
+            lone: Cell::new(false),
             beacon: Cell::new((0, 0, 0, 0)),
             copy: Cell::new((0, 0)),
             lawful: Cell::new(false),
@@ -830,6 +852,10 @@ pub async fn run<H: Host>(c: &Card<H>) {
         }
         c.fault.set(None);
         let why = c.life().await.err().unwrap_or(Stop::Off);
+        if matches!(why, Stop::Fault(_)) && c.takes_blocks() && c.goal.get().and_then(|g| g.peer).is_some_and(|p| p.ht) {
+            c.plain.set(true);
+            c.h.say(format_args!("from now on without blocks of frames and second stream"));
+        }
         c.halt();
         c.fault.set(None);
         let (state, wait) = match why {

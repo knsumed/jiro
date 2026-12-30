@@ -243,6 +243,7 @@ impl<H: Host> Card<H> {
         self.h.master(false);
         self.answered.set(true);
         self.joined.set(None);
+        self.blocks.iter().for_each(|l| l.set(Blocks { want: None, have: None, asked: 0, told: 0 }));
         self.queue.set(0);
         self.have.set(None);
         self.goal.set(None);
