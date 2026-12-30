@@ -69,12 +69,23 @@ pub fn apart(v: Two) -> [Color; 2] {
     [v as Color, (v >> 32) as Color]
 }
 
-/// Of two pixels: as `scale_add`.
+/// Of two pixels: as `over_255`, `blend` and `scale_add`.
+#[inline(always)]
+fn over_255_2(t: Two) -> Two {
+    let t = t + 0x0080_0080_0080_0080;
+    (t + (t >> 8 & RB2)) >> 8 & RB2
+}
+
+#[inline(always)]
+fn blend_2(bg: Two, fg: Two, a: u8) -> Two {
+    let (a, k) = (a as Two, 255 - a as Two);
+    over_255_2((bg & RB2) * k + (fg & RB2) * a) | over_255_2(((bg & G2) >> 8) * k + ((fg & G2) >> 8) * a) << 8
+}
+
 #[inline(always)]
 fn scale_add_2(d: Two, k: Two, s: Two) -> Two {
     let part = |d: Two, s: Two| {
-        let t = d * k + 0x0080_0080_0080_0080;
-        let v = ((t + (t >> 8 & RB2)) >> 8 & RB2) + s;
+        let v = over_255_2(d * k) + s;
         let past = v & 0x0100_0100_0100_0100;
         (v | (past - (past >> 8))) & RB2
     };
@@ -437,26 +448,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Line `y` from `x` to before `to`, covered by black at `a`/255.
-    #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
-    pub fn darken(&mut self, y: i32, x: i32, to: i32, a: u8) {
-        let k = 255 - a as u32;
-        let (px, last) = self.row_mut(y)[x as usize..to as usize].as_chunks_mut::<2>();
-        for p in px {
-            *p = apart(scale_add_2(two(p), k as Two, 0));
-        }
-        for p in last {
-            *p = scale_add(*p, k, 0);
-        }
-    }
-
     /// `r` covered by `c` at `a`/255.
     #[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
     pub fn fill_alpha(&mut self, r: Rect, c: Color, a: u8) {
         let r = r.intersect(self.clip);
         for y in r.y..r.bottom() {
-            for p in &mut self.row_mut(y)[r.x as usize..r.right() as usize] {
+            let (px, last) = self.row_mut(y)[r.x as usize..r.right() as usize].as_chunks_mut::<2>();
+            for p in px {
+                *p = apart(blend_2(two(p), two(&[c; 2]), a));
+            }
+            for p in last {
                 *p = blend(*p, c, a);
             }
         }
@@ -465,11 +466,23 @@ impl<'a> Canvas<'a> {
     /// A 1-pixel outline just inside `r`.
     /// `r` with round corners, covered by `c` at `a`/255.
     pub fn round(&mut self, r: Rect, radius: i32, c: Color, a: u8) {
-        let area = r.intersect(self.clip);
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                let part = cover(x - r.x, y - r.y, r.w, r.h, radius) as u32 * a as u32 / 255;
-                self.put(x, y, c, part as u8);
+        self.corners(r, radius, |s, x, y, part| s.put(x, y, c, (part as u32 * a as u32 / 255) as u8));
+        // All of it between the corners.
+        let n = radius.clamp(0, r.w.min(r.h).max(0) / 2);
+        for part in [Rect::new(r.x + n, r.y, r.w - 2 * n, n), Rect::new(r.x, r.y + n, r.w, r.h - 2 * n), Rect::new(r.x + n, r.bottom() - n, r.w - 2 * n, n)] {
+            if a == 255 { self.fill(part, c) } else { self.fill_alpha(part, c, a) }
+        }
+    }
+
+    /// `each` pixel in the four corners of `r`, with how much of it is in.
+    fn corners(&mut self, r: Rect, radius: i32, each: impl Fn(&mut Self, i32, i32, u8)) {
+        let n = radius.clamp(0, r.w.min(r.h).max(0) / 2);
+        for (x, y) in [(r.x, r.y), (r.right() - n, r.y), (r.x, r.bottom() - n), (r.right() - n, r.bottom() - n)] {
+            let area = Rect::new(x, y, n, n).intersect(self.clip);
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
+                    each(self, x, y, cover(x - r.x, y - r.y, r.w, r.h, radius));
+                }
             }
         }
     }
@@ -490,12 +503,7 @@ impl<'a> Canvas<'a> {
 
     /// `c` on what a round corner leaves out of `r`.
     pub fn round_off(&mut self, r: Rect, radius: i32, c: Color) {
-        let area = r.intersect(self.clip);
-        for y in area.y..area.bottom() {
-            for x in area.x..area.right() {
-                self.put(x, y, c, 255 - cover(x - r.x, y - r.y, r.w, r.h, radius));
-            }
-        }
+        self.corners(r, radius, |s, x, y, part| s.put(x, y, c, 255 - part));
     }
 
     pub fn frame(&mut self, r: Rect, c: Color) {

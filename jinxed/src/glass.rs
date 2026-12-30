@@ -248,6 +248,18 @@ fn mean(cells: &mut [Color], lines: [&[Color]; CELL as usize], x: i32, seen: Rec
     }
 }
 
+/// More vivid, then tinted.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_glass")]
+fn stain(cells: &mut [Color], tint: Color, opacity: u8) {
+    for px in cells {
+        let ch = |s: u32| (*px >> s & 0xFF) as i32;
+        let grey = (54 * ch(16) + 183 * ch(8) + 19 * ch(0)) >> 8;
+        let vivid = |v: i32| (grey + (v - grey) * 312 / 256).clamp(0, 255) as u32;
+        *px = blend(vivid(ch(16)) << 16 | vivid(ch(8)) << 8 | vivid(ch(0)), tint, opacity);
+    }
+}
+
 /// Averages what is under `area` into cells, softens, saturates and tints
 /// them. `None` if the scratch is too small.
 fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<(Frost<'a>, &'a mut [Color])> {
@@ -303,17 +315,14 @@ fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<(Fr
             soft_line(out, row(y.saturating_sub(1)), row(y), row((y + 1).min(hu - 1)));
         }
     }
-    for px in small.iter_mut() {
-        let ch = |s: u32| (*px >> s & 0xFF) as i32;
-        let grey = (54 * ch(16) + 183 * ch(8) + 19 * ch(0)) >> 8;
-        let vivid = |v: i32| (grey + (v - grey) * 312 / 256).clamp(0, 255) as u32;
-        *px = blend(vivid(ch(16)) << 16 | vivid(ch(8)) << 8 | vivid(ch(0)), p.tint, p.opacity);
-    }
+    stain(small, p.tint, p.opacity);
     Some((Frost { px: small, w, h }, lines))
 }
 
 /// Draws the part of `p` that is in `area` (all of it, or what shows of a
 /// pane that goes on under something else), inside the canvas's clip.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_pane")]
 pub fn pane(c: &mut Canvas, area: Rect, p: &Pane, s: &mut Scratch) {
     let clip = c.clip().intersect(area);
     if clip.is_empty() || p.r.is_empty() {
@@ -457,6 +466,8 @@ pub const SHADOW: i32 = 26;
 const SHADOW_Y: i32 = 6;
 
 /// The soft shadow round `r`, only outside of it; `dark` out of 255.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_shadow")]
 pub fn shadow(c: &mut Canvas, r: Rect, radius: i32, dark: i32) {
     let shape = Shape::new(r, radius);
     let low = Shape::new(r.offset(0, SHADOW_Y), radius);
@@ -502,8 +513,8 @@ pub fn shadow(c: &mut Canvas, r: Rect, radius: i32, dark: i32) {
                 }
             }
         }
-        if (y < r.y || y >= r.bottom()) && from < to {
-            c.darken(y, from, to, at(low.at((from + to) / 2, y).0));
+        if y < r.y || y >= r.bottom() {
+            c.fill_alpha(Rect::new(from, y, to - from, 1), 0, at(low.at((from + to) / 2, y).0));
         }
     }
 }

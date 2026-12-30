@@ -11,10 +11,13 @@ SECTIONS {
        "OWNSTACK": arcane-boot for UEFI (jinxed_head) starts no jinxed made for
        elsewhere, or that wants a stack from it. */
     .text : { SHORT(0x16EB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) QUAD(0x4B434154534E574F) KEEP(*(.text.start))
-        /* The drawing loops: each of these fits in a page (src/gfx.rs). */
+        /* The drawing loops (src/gfx.rs): each of these is in one page, but
+           the last, so that no loop runs over the end of one. */
         . = ALIGN(0x1000); *(.text.page_glass)
         . = ALIGN(0x1000); *(.text.page_spread)
         . = ALIGN(0x1000); *(.text.page_gfx)
+        . = ALIGN(0x1000); *(.text.page_shadow)
+        . = ALIGN(0x1000); *(.text.page_pane)
         *(.text .text.*) }
     /* Each on pages of its own: main.rs lets jinxed run the first, write only
        the last. */

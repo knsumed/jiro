@@ -411,13 +411,36 @@ fn an_image_over_is_as_pixel_by_pixel() {
 }
 
 #[test]
-fn darker_two_at_a_time() {
+fn covered_two_at_a_time() {
     let from: Vec<Color> = (0..99u32).map(|i| i.wrapping_mul(0x9E37_79B1) & 0xFF_FFFF).collect();
-    for a in 0..=255 {
+    for (a, c) in (0..=255).flat_map(|a| [0, 0xFFFFFF, 0x3D91F2].map(|c| (a, c))) {
         let mut px = from.clone();
-        Canvas::new(&mut px, 99, 1).darken(0, 3, 98, a);
+        Canvas::new(&mut px, 99, 1).fill_alpha(Rect::new(3, 0, 95, 1), c, a);
         for (i, &p) in px.iter().enumerate() {
-            assert_eq!(p, if (3..98).contains(&i) { blend(from[i], 0, a) } else { from[i] });
+            assert_eq!(p, if (3..98).contains(&i) { blend(from[i], c, a) } else { from[i] });
+        }
+    }
+}
+
+#[test]
+fn round_boxes_are_as_pixel_by_pixel() {
+    let back: Vec<Color> = (0..70 * 60u32).map(|i| i.wrapping_mul(0x9E37_79B1) & 0xFF_FFFF).collect();
+    for (r, radius) in [(Rect::new(5, 6, 50, 40), 9), (Rect::new(-4, 50, 31, 17), 40), (Rect::new(20, 20, 8, 1), 5), (Rect::new(3, 3, 9, 9), 0), (Rect::new(9, 9, 0, 5), 3)] {
+        for (a, clip) in [(255, Rect::new(0, 0, 70, 60)), (110, Rect::new(8, 9, 30, 44))] {
+            let (mut px, mut off) = (back.clone(), back.clone());
+            let mut c = Canvas::new(&mut px, 70, 60);
+            c.set_clip(clip);
+            c.round(r, radius, 0x4080FF, a);
+            let mut c = Canvas::new(&mut off, 70, 60);
+            c.set_clip(clip);
+            c.round_off(r, radius, 0x4080FF);
+            for (i, &b) in back.iter().enumerate() {
+                let (x, y) = (i as i32 % 70, i as i32 / 70);
+                let part = if clip.contains(x, y) && r.contains(x, y) { cover(x - r.x, y - r.y, r.w, r.h, radius) as u32 } else { 0 };
+                assert_eq!(px[i], blend(b, 0x4080FF, (part * a as u32 / 255) as u8), "{r:?} {x},{y}");
+                let left = if clip.contains(x, y) && r.contains(x, y) { 255 - part } else { 0 };
+                assert_eq!(off[i], blend(b, 0x4080FF, left as u8), "{r:?} {x},{y}");
+            }
         }
     }
 }
