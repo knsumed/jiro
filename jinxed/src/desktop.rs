@@ -272,6 +272,22 @@ pub struct Window {
     /// The frame its owner was asked to fill, and the part of the screen
     /// that is, if it is one.
     asked: Option<(Rect, Option<Part>)>,
+    /// Another number for each change of what is drawn in it.
+    look: u32,
+}
+
+/// All that a window's glass is drawn from: what was drawn from the same is
+/// the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Behind {
+    pub id: u32,
+    pub frame: Rect,
+    /// It has the keys: its rim is lit.
+    lit: bool,
+    /// What the windows are over (`Desktop::ground`), and those under it, the
+    /// lowest first: which, how it looks, and where.
+    ground: u32,
+    windows: [(u32, u32, Rect); MAX_WINDOWS],
 }
 
 /// A part of the screen for a window: -1, the left (or upper) half; 0, all;
@@ -662,6 +678,7 @@ struct Drag {
     part: Option<Part>,
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub struct Desktop {
     windows: [Option<Window>; MAX_WINDOWS],
     /// Indices into `windows`, bottom to top.
@@ -689,6 +706,8 @@ pub struct Desktop {
     /// Glass: the windows (a bit for each slot) with something new under
     /// their pane.
     stale: u32,
+    /// Glass: another number for each change under all windows.
+    ground: u32,
     /// Glass: where something changed that may be under a sheet, and what
     /// changed on sheets (which one, and where) with nothing under them.
     beneath: Region,
@@ -737,6 +756,7 @@ impl Desktop {
             damage: Region::EMPTY,
             cells: Region::EMPTY,
             stale: 0,
+            ground: 0,
             beneath: Region::EMPTY,
             on_sheets: [(Rect::EMPTY, Rect::EMPTY); 4],
             bar: Config::new(),
@@ -767,6 +787,7 @@ impl Desktop {
         if glass() {
             let damage = self.damage;
             for r in damage.iter() {
+                self.ground = self.ground.wrapping_add(1);
                 self.spread(0, r);
             }
         }
@@ -829,6 +850,15 @@ impl Desktop {
         self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && w.shows()))
     }
 
+    /// Glass: what `w`'s pane is drawn from now.
+    pub fn behind(&self, w: &Window) -> Behind {
+        let mut b = Behind { id: w.id, frame: w.frame, lit: self.focused() == Some(w.id), ground: self.ground, windows: [(0, 0, Rect::EMPTY); MAX_WINDOWS] };
+        for (to, u) in b.windows.iter_mut().zip(self.windows().take_while(|u| u.id != w.id).filter(|u| u.shows())) {
+            *to = (u.id, u.look, u.frame);
+        }
+        b
+    }
+
     /// Glass: whoever keeps panes knows which are no longer right.
     pub fn fresh(&mut self) {
         self.stale = 0;
@@ -877,6 +907,20 @@ impl Desktop {
             }
             r = next;
         }
+    }
+
+    /// Glass: `r`, grown, in parts to draw one after the other: the window in
+    /// front, if its pane is `kept`, and what is round it. So nothing is
+    /// drawn under that one. All at once if a pane would be in two of them.
+    pub fn parts(&self, r: Rect, grow: impl Fn(Rect) -> Rect, kept: impl Fn(&Window) -> bool) -> [Rect; 5] {
+        let f = self.windows().filter(|w| w.shows()).last().filter(|w| kept(w)).map_or(Rect::EMPTY, |w| w.frame.intersect(r));
+        let side = |x: i32, to: i32| Rect::new(x, f.y, to - x, f.h);
+        let line = |y: i32, to: i32| Rect::new(r.x, y, r.w, to - y);
+        let parts = [line(r.y, f.y), side(r.x, f.x), f, side(f.right(), r.right()), line(f.bottom(), r.bottom())];
+        if f.is_empty() || parts.iter().any(|&p| !p.is_empty() && grow(p) != p) {
+            return [r, Rect::EMPTY, Rect::EMPTY, Rect::EMPTY, Rect::EMPTY];
+        }
+        parts
     }
 
     /// Glass: the name shown by the launcher under the pointer, and where.
@@ -1065,7 +1109,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, part: (0, 0), asked: None });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, part: (0, 0), asked: None, look: 0 });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -1100,6 +1144,7 @@ impl Desktop {
         let Some(slot) = self.slot(id) else { return };
         let w = self.windows[slot].as_mut().unwrap();
         w.sizable = true;
+        w.look = w.look.wrapping_add(1);
         let bar = w.title_bar();
         self.changed_from(self.level(id) + 1, bar);
     }
@@ -1109,6 +1154,7 @@ impl Desktop {
         let Some(slot) = self.slot(id) else { return };
         let w = self.windows[slot].as_mut().unwrap();
         w.clear = true;
+        w.look = w.look.wrapping_add(1);
         let area = w.area();
         self.changed_from(self.level(id), area);
     }
@@ -1388,7 +1434,9 @@ impl Desktop {
 
     /// Something in `id`'s content changed.
     pub fn content_changed(&mut self, id: u32, r: Rect) {
-        if let Some(w) = self.get(id) {
+        if let Some(slot) = self.slot(id) {
+            let w = self.windows[slot].as_mut().unwrap();
+            w.look = w.look.wrapping_add(1);
             if w.shows() {
                 let c = w.content();
                 let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
@@ -1402,6 +1450,7 @@ impl Desktop {
         let Some(slot) = self.slot(id) else { return };
         let w = self.windows[slot].as_mut().unwrap();
         w.title = Title::new(title);
+        w.look = w.look.wrapping_add(1);
         let r = w.title_bar();
         self.changed_from(self.level(id) + 1, r);
         self.damage_above(self.layout().top);
@@ -1422,6 +1471,7 @@ impl Desktop {
             self.changed_from(self.level(id), old.area());
             let new = self.windows[slot].as_mut().unwrap();
             new.frame = frame;
+            new.look = new.look.wrapping_add(1);
             new.asked = None;
             // One that fills the screen or a part, and does so of another size.
             let part = asked.and_then(|a| a.1);

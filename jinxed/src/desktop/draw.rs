@@ -242,7 +242,7 @@ fn one(c: &mut Canvas, d: &Desktop, a: &Assets, w: &Window, content: &mut dyn Fn
     let focused = d.focused() == Some(w.id);
     let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
     let low = match glass {
-        Some(k) => liquid::window(c, k, w, focused),
+        Some(k) => liquid::window(c, d, k, w, focused),
         None => {
             window(c, a, w, focused);
             None

@@ -56,9 +56,11 @@ impl Screen {
         let mut grown = Region::EMPTY;
         damage.iter().chain(cells.iter()).for_each(|r| grown.add(grow(r)));
         for r in grown.iter() {
-            let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
-            c.set_clip(grow(r));
-            draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
+            for part in d.parts(grow(r), grow, |w| k.keeps(w)) {
+                let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
+                c.set_clip(part);
+                draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
+            }
         }
     }
 
@@ -225,6 +227,49 @@ fn a_change_leaves_the_glass_under_it() {
     left("the lower of two in front", &mut |d| d.raise(mid), [true, false, false]);
     left("dragged", &mut |d| d.resize(mid, 300, 200).map(|_| ()).unwrap(), [true, false, true]);
     left("away", &mut |d| d.minimize(mid), [true, false, false]);
+    set_glass(false);
+}
+
+/// Alt+Tab there and back: the glass of both is the one drawn before,
+/// unless what is under it changed since.
+#[test]
+fn alt_tab_finds_the_glass_drawn_before() {
+    let (mut d, mut s) = start();
+    let jyu = d.focused().unwrap();
+    let app = d.add(Owner::Task(1), Kind::App, "a", 700, 500).unwrap();
+    d.set_clear(app);
+    d.damage(Rect::new(0, 0, w(), h()));
+    let mut tab = |back: bool, change: &mut dyn FnMut(&mut Desktop, &mut Screen), want: [bool; 2]| {
+        d.next_window(back as usize);
+        change(&mut d, &mut s);
+        d.take_damage();
+        let k = s.a.kit.as_ref().unwrap();
+        k.follow(&mut d);
+        assert_eq!([jyu, app].map(|id| k.keeps(d.get(id).unwrap())), want);
+        // Nothing of it is drawn yet.
+        d.changed_from(MAX_WINDOWS, Rect::new(0, 0, w(), h()));
+        s.follow(&mut d);
+        assert_eq!([jyu, app].map(|id| s.a.kit.as_ref().unwrap().keeps(d.get(id).unwrap())), [true; 2]);
+        let px = s.px.clone();
+        let (mut fresh, whole) = (d.clone(), s.a.kit.replace(assets().kit.unwrap()));
+        assert!(px == s.whole(&mut fresh), "not as drawn at once");
+        s.a.kit = whole;
+    };
+    let nothing = &mut |_: &mut Desktop, _: &mut Screen| {};
+    tab(false, nothing, [false; 2]);
+    tab(true, nothing, [false; 2]);
+    for _ in 0..3 {
+        tab(true, nothing, [true; 2]);
+    }
+    // jyu is under the other again, with another line, then another name.
+    let mut typed = |d: &mut Desktop, s: &mut Screen| {
+        s.n += 1;
+        d.content_changed(jyu, Rect::new(10, 10, 80, 16));
+    };
+    tab(true, &mut typed, [true; 2]);
+    tab(true, nothing, [true, false]);
+    tab(true, &mut |d, _| d.set_title(app, "b"), [false, true]);
+    tab(true, &mut |d, _| d.damage(Rect::new(300, 200, 9, 9)), [false; 2]);
     set_glass(false);
 }
 
