@@ -686,13 +686,13 @@ cp build/arcane-disk.img build/paint-disk.img
 menu_paint="40,780 click 100,494 click pause3"
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/paint-disk.img boot build/arcane.img paint-cut \
-  $(mouse $menu_paint 353,268 click 360,268 down 380,280 up pause1) pause8 shot:paint-cut
+  $(mouse $menu_paint 353,268 click 360,268 down 380,280 up pause1) pause8 shot:paint-drawn
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/paint-disk.img boot build/arcane.img paint-back \
-  $(mouse $menu_paint) shot:paint-back pause6 ctrl-s pause2 q pause2 $(keys "ls .paint" "ls pictures" "echo listed")
-pixel paint-cut 370 274 000000
-pixel paint-back 370 274 000000
-pixel paint-back 400 200 ffffff
+  $(mouse $menu_paint) shot:paint-again pause6 ctrl-s pause2 q pause2 $(keys "ls .paint" "ls pictures" "echo listed")
+pixel paint-drawn 370 274 000000
+pixel paint-again 370 274 000000
+pixel paint-again 400 200 ffffff
 serial_has paint-back "drawing.png"
 if grep -q "unsaved" build/paint-back.serial; then echo "FAIL [paint] the kept drawing stayed after saving"; ok=0; else echo "PASS [paint] nothing is kept after saving"; fi
 
