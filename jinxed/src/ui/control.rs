@@ -80,8 +80,8 @@ fn damage(ui: &mut Ui) {
     if !at.is_empty() && at == v.drawn {
         return ui.desktop.change_on(r, r);
     }
-    ui.desktop.damage(core::mem::replace(&mut v.drawn, at));
-    ui.desktop.damage(at);
+    ui.desktop.damage_above(core::mem::replace(&mut v.drawn, at));
+    ui.desktop.damage_above(at);
 }
 
 pub(super) fn close(ui: &mut Ui) {
@@ -90,7 +90,7 @@ pub(super) fn close(ui: &mut Ui) {
         (v.open, v.chosen, v.drag) = (None, None, None);
         damage(ui);
         let button = ui.desktop.layout().control;
-        ui.desktop.damage(button);
+        ui.desktop.damage_above(button);
     }
 }
 
@@ -103,7 +103,7 @@ pub(super) fn toggle(ui: &mut Ui, key: bool) {
     let v = view();
     (v.open, v.chosen) = (Some(now(ui)), key.then_some(0));
     let button = ui.desktop.layout().control;
-    ui.desktop.damage(button);
+    ui.desktop.damage_above(button);
     damage(ui);
     crate::serial::write_str("control: open\n");
 }

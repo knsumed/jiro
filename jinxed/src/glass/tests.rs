@@ -113,6 +113,35 @@ fn a_shadow_fades_and_stays_outside() {
 }
 
 #[test]
+fn a_shadow_is_as_pixel_by_pixel() {
+    let start = || (0..(W * H) as u32).map(|i| i.wrapping_mul(0x9E37_79B1) & 0xFF_FFFF).collect::<Vec<Color>>();
+    let (w, h) = (W as i32, H as i32);
+    for (r, radius) in [(Rect::new(50, 30, 100, 50), 10), (Rect::new(-20, 40, 90, 70), 14), (Rect::new(60, 60, 20, 20), 20), (Rect::new(w - 60, -9, 90, 60), 24)] {
+        for clip in [Rect::new(0, 0, w, h), Rect::new(70, 10, 51, 100), Rect::new(3, 60, 60, 40), Rect::new(90, 0, w - 90, h), Rect::new(75, 80, 1, 30)] {
+            let (mut px, mut want) = (start(), start());
+            let mut c = Canvas::new(&mut px, W, H);
+            c.set_clip(clip);
+            shadow(&mut c, r, radius, 120);
+            let (shape, low) = (Shape::new(r, radius), Shape::new(r.offset(0, SHADOW_Y), radius));
+            let all = r.inset(-SHADOW).union(r.offset(0, SHADOW_Y).inset(-SHADOW)).intersect(c.clip());
+            for (x, y) in (all.y..all.bottom()).flat_map(|y| (all.x..all.right()).map(move |x| (x, y))) {
+                // Beside the sides, the shadow is as if it went on below.
+                let beside = y >= r.y + radius + SHADOW_Y && y < r.bottom() - radius;
+                let d = if beside { shape.at(x, y).0 } else { low.at(x, y).0 };
+                if shape.at(x, y).0 > -8 {
+                    let q = (SHADOW * 16 - d.max(0)).max(0);
+                    let a = 120 * q / (SHADOW * 16) * q / (SHADOW * 16);
+                    let out = &mut want[(y * w + x) as usize];
+                    *out = blend(*out, 0, a as u8);
+                }
+            }
+            let wrong = (0..px.len()).find(|&i| px[i] != want[i]).map(|i| (i % W, i / W));
+            assert_eq!(wrong, None, "{r:?} in {clip:?}");
+        }
+    }
+}
+
+#[test]
 fn icons() {
     let room = || -> &'static mut [u32] { Box::leak(vec![0u32; ICON * ICON].into_boxed_slice()) };
     let mut file = b"ICON".to_vec();

@@ -110,7 +110,7 @@ fn dragging_the_title_bar_moves_the_window() {
     d.pointer(x + 100, y + 50, true, false, 0);
     d.pointer(x + 100, y + 50, false, false, 0);
     assert_eq!(d.get(a).unwrap().frame, before.offset(100, 50));
-    let damage = d.take_damage();
+    let damage = d.take_damage().all();
     assert!(damage.intersect(before) == before && damage.intersect(before.offset(100, 50)) == before.offset(100, 50));
     // Released: moving no longer drags.
     d.pointer(10, 10, false, false, 0);
@@ -360,10 +360,10 @@ fn a_window_that_loses_the_focus_is_drawn_again() {
     d.take_damage();
     let b = d.add(Owner::Task(1), Kind::App, "b", 200, 100).unwrap();
     let title = d.get(a).unwrap().title_bar();
-    assert_eq!(d.take_damage().intersect(title), title);
+    assert_eq!(d.take_damage().all().intersect(title), title);
     d.minimize(b);
-    assert_eq!(d.take_damage().intersect(title), title, "and when it gets it back");
-    assert_eq!(d.take_damage(), Rect::EMPTY);
+    assert_eq!(d.take_damage().all().intersect(title), title, "and when it gets it back");
+    assert_eq!(d.take_damage().all(), Rect::EMPTY);
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn hovering_a_row_marks_it() {
     let (x, y) = centre(app_row(1));
     d.pointer(x, y, false, false, 0);
     assert_eq!(d.hover, Some(Row::App(1)));
-    assert_eq!(d.take_damage(), app_row(1));
+    assert_eq!(d.take_damage().all(), app_row(1));
 }
 
 #[test]
@@ -1027,7 +1027,7 @@ fn several_desktops() {
     d.take_damage();
     d.show_desk(1);
     assert_eq!((d.focused(), d.desks()), (None, [true, false, false, false]));
-    assert_eq!(d.take_damage(), Rect::new(0, 0, W, H));
+    assert_eq!(d.take_damage().all(), Rect::new(0, 0, W, H));
     let c = d.get(b).unwrap().content();
     assert_eq!(d.pointer(c.x + 5, c.y + 5, true, false, 0), Action::None, "it is not here");
     d.pointer(c.x + 5, c.y + 5, false, false, 0);

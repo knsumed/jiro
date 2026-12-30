@@ -16,7 +16,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use jinxed::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
-use jinxed::gfx::{over, Canvas, Color, Mask, Rect, CELL_H, CELL_W};
+use jinxed::gfx::{over, Canvas, Color, Mask, Rect, Region, CELL_H, CELL_W};
 use jinxed::account::{self, Account};
 use jinxed::clip::Clip;
 use jinxed::jyu::select::{Selection, TEXT_MAX};
@@ -170,7 +170,7 @@ struct Ui {
     jyu: Option<u32>,
     pointer_drawn: Rect,
     last_frame: u64,
-    pending: Rect,
+    pending: Region,
     next_clock: u64,
     time: [u8; 5],
     date: [u8; 10],
@@ -293,6 +293,8 @@ pub fn init(
         desktop.set_sizable(id);
     }
     let now = rtc::now();
+    let mut pending = Region::EMPTY;
+    pending.add(Rect::new(0, 0, desktop::w(), desktop::h()));
     let ui = Ui {
         gate,
         button: false,
@@ -304,7 +306,7 @@ pub fn init(
         jyu,
         pointer_drawn: Rect::EMPTY,
         last_frame: 0,
-        pending: Rect::new(0, 0, desktop::w(), desktop::h()),
+        pending,
         next_clock: 0,
         time: now.time(),
         date: now.date(),
@@ -525,7 +527,7 @@ pub fn poll() {
             ui.time = t.time();
             ui.date = t.date();
             let r = ui.desktop.clock_rect();
-            ui.desktop.damage(r);
+            ui.desktop.damage_above(r);
             prefs::tick(ui);
             if let Some(Gate::Installer(..)) = ui.gate {
                 ui.desktop.damage(installer::area());
@@ -539,7 +541,7 @@ pub fn poll() {
     if sound::volume() != ui.volume {
         ui.volume = sound::volume();
         let r = ui.desktop.volume_rect();
-        ui.desktop.damage(r);
+        ui.desktop.damage_above(r);
     }
     if launchers::take_changed() {
         read_launchers();
@@ -572,15 +574,18 @@ pub fn poll() {
     if let Some(k) = &ui.assets.kit {
         k.follow(&mut ui.desktop);
     }
-    ui.pending = ui.pending.union(damage).union(cells);
-    let mut copy = Rect::EMPTY;
+    damage.iter().chain(cells.iter()).for_each(|r| ui.pending.add(r));
+    let mut copy = Region::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
-        if let Some(k) = ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
-            ui.pending = ui.desktop.grow(ui.pending, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r));
+        let parts = core::mem::replace(&mut ui.pending, Region::EMPTY);
+        // Those that are the same part once grown are drawn once.
+        let mut grown = Region::EMPTY;
+        parts.iter().for_each(|r| grown.add(grow(ui, r)));
+        for r in grown.iter() {
+            let r = grow(ui, r);
+            render(ui, r);
+            copy.add(r);
         }
-        render(ui, ui.pending);
-        copy = ui.pending;
-        ui.pending = Rect::EMPTY;
         ui.last_frame = now;
     }
     let (px, py) = ui.desktop.pointer;
@@ -591,7 +596,7 @@ pub fn poll() {
             // screen.
             fb::present(ui.pointer_drawn);
         }
-        fb::present(copy);
+        fb::present_all(&copy);
         let at = (ui.has_mouse && !ui.text).then_some((px, py));
         if !fb::pointer(at) && at.is_some() {
             ui.pointer_drawn = pointer;
@@ -762,6 +767,14 @@ fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
 fn cell_at(x: i32, y: i32) -> (usize, usize) {
     let of = |v: i32, size: i32, n: usize| ((v / size).max(0) as usize).min(n - 1);
     (of(y - PAD_Y, CELL_H, grid().0), of(x - PAD_X, CELL_W, grid().1))
+}
+
+/// `r` with all that is to be drawn with it.
+fn grow(ui: &Ui, r: Rect) -> Rect {
+    match ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
+        Some(k) => ui.desktop.grow(r, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r)),
+        None => r,
+    }
 }
 
 fn render(ui: &mut Ui, r: Rect) {
@@ -1739,8 +1752,11 @@ pub fn power_changed(bar: bool) {
     let Some(ui) = ui() else { return };
     prefs::power_changed(ui);
     if bar {
-        let r = ui.desktop.layout().bar;
-        ui.desktop.damage(r);
+        // The battery is on the one along the top, on glass.
+        let l = ui.desktop.layout();
+        for r in [l.bar, l.top] {
+            ui.desktop.damage_above(r);
+        }
     }
 }
 

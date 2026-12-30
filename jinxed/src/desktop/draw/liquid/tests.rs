@@ -1,5 +1,6 @@
 use super::*;
 use crate::appearance::set_glass;
+use crate::gfx::Region;
 
 fn leak(n: usize) -> &'static mut [Color] {
     Box::leak(vec![0; n].into_boxed_slice())
@@ -51,10 +52,14 @@ impl Screen {
         let (damage, cells) = (d.take_damage(), d.take_cells());
         let k = self.a.kit.as_ref().unwrap();
         k.follow(d);
-        let clip = d.grow(damage.union(cells), &[], |w| k.keeps(w), |r| k.lays(r));
-        let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
-        c.set_clip(clip);
-        draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
+        let grow = |r| d.grow(r, &[], |w| k.keeps(w), |r| k.lays(r));
+        let mut grown = Region::EMPTY;
+        damage.iter().chain(cells.iter()).for_each(|r| grown.add(grow(r)));
+        for r in grown.iter() {
+            let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
+            c.set_clip(grow(r));
+            draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
+        }
     }
 
     /// The same drawn at once, from nothing.
@@ -109,7 +114,7 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
         (seed % n as u32) as i32
     };
     for step in 0..400 {
-        let what = next(12);
+        let what = next(16);
         match what {
             0 => {
                 s.n += 1;
@@ -140,6 +145,26 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
                     d.pointer(r.x + next(r.w), r.y + next(r.h), false, false, step);
                 }
             }
+            // Away, back, another name, a new size, a new one.
+            9 => {
+                let id = all[next(all.len() as i32) as usize];
+                d.minimize(id);
+                if next(2) == 0 {
+                    s.follow(&mut d);
+                    d.raise(id);
+                }
+            }
+            10 => d.set_title(all[next(all.len() as i32) as usize], ["one", "another"][next(2) as usize]),
+            11 => {
+                let id = all[next(all.len() as i32) as usize];
+                d.resize(id, 200 + next(300), 150 + next(200));
+            }
+            12 => {
+                let at = 2 + next(all.len() as i32 - 2) as usize;
+                d.remove(all[at]);
+                all[at] = if next(2) == 0 { d.add_behind(Owner::Task(2), Kind::App, "new", 280, 200) } else { d.add(Owner::Task(2), Kind::App, "new", 280, 200) }.unwrap();
+                d.set_clear(all[at]);
+            }
             _ => {
                 // A window by its title, anywhere, then off to somewhere.
                 let id = all[next(all.len() as i32) as usize];
@@ -165,7 +190,7 @@ fn typing_in_jyu_draws_only_the_text() {
     s.follow(&mut d);
     let jyu = d.focused().unwrap();
     d.content_changed(jyu, Rect::new(10, 10, 80, 16));
-    let cells = d.take_cells();
+    let cells = d.take_cells().all();
     assert_eq!((cells.w, cells.h), (80, 16));
     let w = *d.get(jyu).unwrap();
     let k = s.a.kit.as_ref().unwrap();
@@ -173,6 +198,49 @@ fn typing_in_jyu_draws_only_the_text() {
     assert!(k.keeps(&w));
     assert_eq!(d.grow(cells, &[], |w| k.keeps(w), |r| k.lays(r)), cells);
     assert_eq!(d.grow(cells, &[], |_| false, |_| false), w.frame);
+    set_glass(false);
+}
+
+#[test]
+fn a_change_leaves_the_glass_under_it() {
+    let (mut d, mut s) = start();
+    let low = d.focused().unwrap();
+    let mid = d.add(Owner::Task(1), Kind::App, "a", 320, 240).unwrap();
+    let top = d.add(Owner::Task(2), Kind::App, "b", 320, 240).unwrap();
+    for id in [mid, top] {
+        d.set_clear(id);
+    }
+    s.follow(&mut d);
+    let mut left = |what: &str, act: &mut dyn FnMut(&mut Desktop), want: [bool; 3]| {
+        act(&mut d);
+        d.take_damage();
+        let k = s.a.kit.as_ref().unwrap();
+        k.follow(&mut d);
+        assert_eq!([low, mid, top].map(|id| k.keeps(d.get(id).unwrap())), want, "{what}");
+        s.follow(&mut d);
+        d.damage(Rect::new(0, 0, w(), h()));
+        s.follow(&mut d);
+    };
+    left("a menu", &mut |d| d.set_menu(true), [true; 3]);
+    left("the lower of two in front", &mut |d| d.raise(mid), [true, false, false]);
+    left("dragged", &mut |d| d.resize(mid, 300, 200).map(|_| ()).unwrap(), [true, false, true]);
+    left("away", &mut |d| d.minimize(mid), [true, false, false]);
+    set_glass(false);
+}
+
+/// Sheets that come and go while the dock stays find room each time.
+#[test]
+fn a_menu_is_kept_each_time_it_opens() {
+    let (mut d, mut s) = start();
+    let r = d.layout().arcane;
+    for i in 0..12 {
+        for down in [true, false] {
+            d.pointer(r.x + 9, r.y + 9, down, false, i);
+        }
+        s.follow(&mut d);
+        let k = s.a.kit.as_ref().unwrap();
+        assert!(k.lays(d.layout().bar) && k.lays(d.menu().0) == d.menu_open, "{i}");
+    }
     set_glass(false);
 }
 
@@ -190,7 +258,7 @@ fn a_menu_under_the_pointer_draws_only_its_rows() {
     let row = menu.app_row(1);
     d.pointer(row.x + 40, row.y + 5, false, false, 2);
     assert!(d.take_damage().is_empty());
-    let changed = d.take_cells();
+    let changed = d.take_cells().all();
     k.follow(&mut d);
     assert!(k.lays(menu.0));
     let clip = d.grow(changed, &[], |w| k.keeps(w), |r| k.lays(r));

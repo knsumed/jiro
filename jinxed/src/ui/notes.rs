@@ -215,13 +215,13 @@ pub(super) fn screen_changed() {
 fn damage(ui: &mut Ui) {
     let v = view();
     let bell = ui.desktop.layout().bell;
-    ui.desktop.damage(bell);
+    ui.desktop.damage_above(bell);
     if v.open {
-        ui.desktop.damage(draw::list(&ui.desktop).inset(-draw::ROUND));
+        ui.desktop.damage_above(draw::list(&ui.desktop).inset(-draw::ROUND));
     }
     let now = if v.open { Rect::EMPTY } else { draw::toasts_area(notes(), &ui.desktop) };
-    ui.desktop.damage(core::mem::replace(&mut v.drawn, now));
-    ui.desktop.damage(now);
+    ui.desktop.damage_above(core::mem::replace(&mut v.drawn, now));
+    ui.desktop.damage_above(now);
     v.changed = false;
 }
 
@@ -242,7 +242,7 @@ fn set_open(ui: &mut Ui, open: bool) {
     (v.open, v.top, v.hover) = (open, 0, None);
     notes().unread = 0;
     damage(ui);
-    ui.desktop.damage(draw::list(&ui.desktop).inset(-draw::ROUND));
+    ui.desktop.damage_above(draw::list(&ui.desktop).inset(-draw::ROUND));
 }
 
 /// The list goes: the control centre takes its place.
