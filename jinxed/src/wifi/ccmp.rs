@@ -83,24 +83,33 @@ impl Key {
         true
     }
 
-    /// Opens the frame in `f` in place: its number, if it is new.
+    fn last(&mut self, h: &Head) -> &mut Option<u64> {
+        &mut self.came[if h.is_data() { h.qos.map_or(0, |q| q as usize & 0x0F) } else { MANAGEMENT }]
+    }
+
+    /// Opens the frame in `f` in place: its number, if it is new. It does not
+    /// count as come yet.
     fn open(&mut self, f: &mut [u8], h: &Head) -> Option<u64> {
         let b: [u8; 8] = f.get(h.len..h.len + BEFORE)?.try_into().ok()?;
         let end = f.len().checked_sub(AFTER)?;
         let number = u64::from_le_bytes([b[0], b[1], b[4], b[5], b[6], b[7], 0, 0]);
-        let last = &mut self.came[if h.is_data() { h.qos.map_or(0, |q| q as usize & 0x0F) } else { MANAGEMENT }];
-        if b[3] & 0x20 == 0 || last.is_some_and(|l| number <= l) || end < h.len + BEFORE {
+        if b[3] & 0x20 == 0 || self.last(h).is_some_and(|l| number <= l) || end < h.len + BEFORE {
             return None;
         }
         let aad = signed(f, h);
         let (text, tag) = f.split_at_mut(end);
         let tag = (&*tag).try_into().ok()?;
-        if !ccm_open(&self.aes, &nonce(h, number), &aad[..signed_len(h)], &mut text[h.len + BEFORE..], tag) {
-            return None;
+        ccm_open(&self.aes, &nonce(h, number), &aad[..signed_len(h)], &mut text[h.len + BEFORE..], tag).then_some(number)
+    }
+
+    /// The frame with this number is taken now: false if a later one was.
+    fn count(&mut self, h: &Head, number: u64) -> bool {
+        let last = self.last(h);
+        let new = last.is_none_or(|l| number > l);
+        if new {
+            *last = Some(number);
         }
-        // Only now: a forged frame does not move it.
-        *last = Some(number);
-        Some(number)
+        new
     }
 }
 
@@ -177,9 +186,22 @@ impl Keys {
         self.pair.as_mut().is_some_and(|k| k.1.seal(f, h, text, 0))
     }
 
-    /// Opens a protected frame in place, with the group's key only if it was
-    /// sent to a group.
+    /// Opens a protected frame in place, and counts it as come.
     pub fn open(&mut self, f: &mut [u8], h: &Head) -> Option<Opened> {
+        self.uncover(f, h).filter(|o| self.count(h, o))
+    }
+
+    /// Whether a frame `uncover` opened is still new, and under a key in use.
+    /// From here on it is not: a forged frame does not get this far.
+    pub fn count(&mut self, h: &Head, o: &Opened) -> bool {
+        let k = if is_group(&h.to) { self.group.iter_mut().flatten().find(|k| k.0 == o.key) } else { self.pair.as_mut().filter(|k| k.0 == o.key) };
+        k.is_some_and(|k| k.1.count(h, o.number))
+    }
+
+    /// Opens a protected frame in place, with the group's key only if it was
+    /// sent to a group. Those of a block come in any order: each is to be
+    /// counted (`count`) when its turn comes, before it is used.
+    pub fn uncover(&mut self, f: &mut [u8], h: &Head) -> Option<Opened> {
         let id = *f.get(h.len + 3)? >> 6;
         let (key, k) = if is_group(&h.to) { self.group[id as usize].as_mut()? } else { self.pair.as_mut().filter(|_| id == 0)? };
         // Frames for all are never in pieces.
@@ -231,6 +253,7 @@ mod tests {
         let mut k = Key::new(&tk, None);
         assert_eq!(k.open(&mut f, &h), Some(0xB5039776E70C));
         assert_eq!(f[32..52], text);
+        assert!(k.count(&h, 0xB5039776E70C) && !k.count(&h, 0xB5039776E70C));
         // The same frame again.
         assert_eq!(k.open(&mut sealed.clone(), &h), None);
         let mut own = head;

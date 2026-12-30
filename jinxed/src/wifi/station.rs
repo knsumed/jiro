@@ -17,6 +17,11 @@ use super::known::{Known, Network};
 use super::sae::{self, Sae, COMMIT};
 use super::{Mac, Name, Secret, Security};
 
+pub(super) mod blocks;
+
+pub use blocks::{Block, Room, LANES};
+use blocks::Lane;
+
 /// What sends for the station, and hears.
 pub trait Radio {
     /// Listens on `channel` from now on, with `peer` as the access point.
@@ -41,6 +46,19 @@ pub trait Radio {
     /// The station has no access point any more: what it sent last is still
     /// to go out.
     fn leave(&mut self) {}
+    /// How many streams of 802.11n it hears at once.
+    fn streams(&self) -> usize {
+        1
+    }
+    /// The access point wants to send blocks of frames, on this lane of
+    /// `LANES`; None: no more. False if there are none with this radio.
+    fn block(&mut self, _lane: usize, _what: Option<Block>) -> bool {
+        false
+    }
+    /// Whether it is ready for what `block` asked for last; None: not yet.
+    fn blocks(&self, _lane: usize) -> Option<bool> {
+        None
+    }
 }
 
 /// The access point the station is with, for the hardware.
@@ -228,6 +246,9 @@ pub struct Station {
     /// A protected frame came: from now on nothing else is taken.
     sealed: bool,
     pieces: Pieces,
+    lanes: [Lane; LANES],
+    /// For blocks of frames, which are refused without it.
+    pub room: Option<&'static mut Room>,
     seq: u16,
     sweep: Sweep,
     /// The list is looked at until then.
@@ -263,6 +284,8 @@ impl Station {
             keys: Keys::default(),
             sealed: false,
             pieces: Pieces { seq: 0, qos: None, next: 0, last: Opened { number: 0, key: 0 }, until: 0, to: [0; 6], from: [0; 6], buf: [0; ROOM + PIECES], len: 0 },
+            lanes: [Lane::OFF; LANES],
+            room: None,
             seq: 0,
             sweep: Sweep { channel: 0, until: 0, home: false },
             watched: 0,
@@ -375,6 +398,7 @@ impl Station {
         self.keys = Keys::default();
         self.sealed = false;
         self.pieces.next = 0;
+        self.lanes = [Lane::OFF; LANES];
         self.query = None;
         self.target = None;
         self.tries = 0;
@@ -542,6 +566,9 @@ impl Station {
                 }
             }
             Phase::On => {
+                if self.here() {
+                    self.settle(now, radio);
+                }
                 if self.watch_over(known, now, radio) {
                     return false;
                 }
@@ -736,7 +763,7 @@ impl Station {
         rates(&mut w, t.bss.channel);
         w.put(Station::own_elements(t).get());
         if t.bss.ht {
-            ht(&mut w);
+            ht(&mut w, radio.streams());
         }
         if t.bss.qos {
             w.element(frame::E_VENDOR, &[0x00, 0x50, 0xF2, 2, 0, 1, 0]);
@@ -750,7 +777,7 @@ impl Station {
         let mut w = Writer::new(&mut self.out, frame::PROBE_REQUEST, 0, to, &self.mac, to, self.seq);
         w.element(frame::E_SSID, name.get());
         rates(&mut w, on);
-        ht(&mut w);
+        ht(&mut w, radio.streams());
         let n = w.len;
         radio.send(&self.out[..n], false);
     }
@@ -785,8 +812,13 @@ impl Station {
         }
     }
 
+    /// On the access point's channel, not looking around.
+    fn here(&self) -> bool {
+        self.sweep.channel == 0 || self.sweep.home && self.sweep.until != 0
+    }
+
     pub fn has_room(&self, radio: &dyn Radio) -> bool {
-        self.online() && (self.sweep.channel == 0 || self.sweep.home && self.sweep.until != 0) && radio.has_room()
+        self.online() && self.here() && radio.has_room()
     }
 
     /// Sends the Ethernet frame `f`.
@@ -829,6 +861,9 @@ impl Station {
     /// Frame `f`, without its checksum, heard on `channel` at `signal` dBm.
     /// What is for the stack goes to `deliver`, as Ethernet has it.
     pub fn receive(&mut self, f: &mut [u8], channel: u8, signal: i8, now: u64, radio: &mut dyn Radio, deliver: &mut dyn FnMut(&[u8])) {
+        if f.first() == Some(&frame::BAR) {
+            return self.moved(f, now, radio, deliver);
+        }
         let Some(h) = Head::parse(f) else { return };
         if h.from == self.mac || f.len() > frame::MAX {
             return;
@@ -938,11 +973,12 @@ impl Station {
                 }
             }
             frame::ACTION if h.to == self.mac && self.online() => match *body {
-                // Blocks of frames.
-                // shortcut: refused, so the access point sends one frame at a
-                // time (some 20 Mb/s at best); their windows when speed
-                // matters.
-                [3, 0, id, a, b, c, d, ..] => self.manage(frame::ACTION, &[3, 1, id, 37, 0, a, b, c, d], radio),
+                [3, 0, ..] => {
+                    if let Some(b) = body.first_chunk() {
+                        self.wanted(b, now, radio);
+                    }
+                }
+                [3, 2, a, b, ..] => self.ended(u16::from_le_bytes([a, b]), radio),
                 [8, 0, a, b, ..] if t.pmf => self.manage(frame::ACTION, &[8, 1, a, b], radio),
                 [8, 1, a, b, ..] if self.query.is_some_and(|q| q.2 == u16::from_le_bytes([a, b])) => self.query = None,
                 _ => {}
@@ -1026,24 +1062,44 @@ impl Station {
         let Some(t) = self.target else { return };
         let sealed = h.flags & frame::PROTECTED != 0;
         let whole = h.flags & frame::MORE == 0 && h.fragment == 0;
-        let packed = h.qos.is_some_and(|q| q & 0x80 != 0);
         let mut opened = Opened { number: 0, key: 0 };
-        let (mut at, mut end) = (h.len, f.len());
         if t.akm == 0 {
             if sealed {
                 return;
             }
         } else if sealed {
-            let Some(o) = self.keys.open(f, h) else { return };
+            let Some(o) = self.keys.uncover(f, h) else { return };
             opened = o;
-            (at, end) = (at + ccmp::BEFORE, end - ccmp::AFTER);
             self.sealed |= !is_group(&h.to);
         } else {
             // In the clear only the first handshake comes, in one piece, for
             // us alone, and not once the access point uses the keys.
-            if self.sealed || !whole || packed || h.to != self.mac || f.get(at..at + 6) != Some(&SNAP) || f[at + 6..].get(..2) != Some(&ETHER_EAPOL.to_be_bytes()) {
+            let at = h.len;
+            if self.sealed || !whole || h.qos.is_some_and(|q| q & 0x80 != 0) || h.to != self.mac || f.get(at..at + 6) != Some(&SNAP) || f[at + 6..].get(..2) != Some(&ETHER_EAPOL.to_be_bytes()) {
                 return;
             }
+        }
+        // Blocks have no pieces, and nothing in the clear on a protected
+        // network.
+        let lane = h.qos.filter(|_| whole && !is_group(&h.to) && (sealed || t.akm == 0));
+        match lane.and_then(|q| self.lanes.iter().position(|l| l.of(q & 0xF))) {
+            Some(i) => self.ordered(i, f, h, opened, now, radio, deliver),
+            None => self.taken(f, h, opened, now, radio, deliver),
+        }
+    }
+
+    /// A data frame that was opened, when its turn has come.
+    #[allow(clippy::too_many_arguments)]
+    fn taken(&mut self, f: &mut [u8], h: &Head, opened: Opened, now: u64, radio: &mut dyn Radio, deliver: &mut dyn FnMut(&[u8])) {
+        let sealed = h.flags & frame::PROTECTED != 0;
+        let whole = h.flags & frame::MORE == 0 && h.fragment == 0;
+        let packed = h.qos.is_some_and(|q| q & 0x80 != 0);
+        let (mut at, mut end) = (h.len, f.len());
+        if sealed {
+            if !self.keys.count(h, &opened) {
+                return;
+            }
+            (at, end) = (at + ccmp::BEFORE, end - ccmp::AFTER);
         }
         let from = h.third;
         if !whole {
@@ -1169,12 +1225,13 @@ fn rates(w: &mut Writer, channel: u8) {
     w.element(frame::E_RATES, &ALL_RATES[..8]).element(frame::E_MORE_RATES, &ALL_RATES[8..]);
 }
 
-/// What the station has of 802.11n: one stream, 20 MHz, short guard interval.
-fn ht(w: &mut Writer) {
+/// What the station has of 802.11n: these streams, 20 MHz, short guard
+/// interval.
+fn ht(w: &mut Writer, streams: usize) {
     let mut e = [0; 26];
     e[0] = 0x2C;
     e[2] = 0x1B;
-    e[3] = 0xFF;
+    e[3..3 + streams.min(4)].fill(0xFF);
     w.element(frame::E_HT, &e);
 }
 

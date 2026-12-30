@@ -21,6 +21,9 @@ pub struct Air {
     pub peer: Option<Peer>,
     pub sent: Vec<Vec<u8>>,
     pub via: Option<Box<dyn Via>>,
+    /// Without a driver: whether there are blocks of frames, and each lane.
+    pub ready: Option<bool>,
+    pub blocks: [Option<Block>; LANES],
 }
 
 impl Radio for Air {
@@ -59,6 +62,22 @@ impl Radio for Air {
         }
     }
 
+    fn streams(&self) -> usize {
+        self.via.as_ref().map_or(1, |v| v.streams())
+    }
+
+    fn block(&mut self, lane: usize, what: Option<Block>) -> bool {
+        if let Some(v) = &mut self.via {
+            return v.block(lane, what);
+        }
+        self.blocks[lane] = what;
+        self.ready.is_some()
+    }
+
+    fn blocks(&self, lane: usize) -> Option<bool> {
+        self.via.as_ref().map_or(self.ready.filter(|r| *r), |v| v.blocks(lane))
+    }
+
     fn has_room(&self) -> bool {
         true
     }
@@ -93,7 +112,7 @@ pub fn net(secret: &str) -> Network {
 const EAPOL: usize = 34;
 
 impl World {
-    fn new(rsn: &[u8]) -> World {
+    pub fn new(rsn: &[u8]) -> World {
         World::with(rsn, 6, None)
     }
 
@@ -106,7 +125,16 @@ impl World {
             list.push((frame::E_RSN, rsn));
         }
         let caps = if rsn.is_empty() { 1 } else { 0x11 };
-        World { on: on[0], st: Box::new(Station::new(OWN)), air: Air { via, ..Air::default() }, known: Known::NONE, now: 0, beacon: beacon(caps, &list), got: vec![], keys: Keys::default(), counter: 0 }
+        let mut st = Box::new(Station::new(OWN));
+        st.room = Some(blocks::tests::room());
+        World { on: on[0], st, air: Air { via, ..Air::default() }, known: Known::NONE, now: 0, beacon: beacon(caps, &list), got: vec![], keys: Keys::default(), counter: 0 }
+    }
+
+    /// Its access point has 802.11n, in two streams.
+    pub fn n(mut self) -> World {
+        self.beacon.extend([frame::E_HT, 26, 0x2C, 0, 0x17, 0xFF, 0xFF]);
+        self.beacon.extend([0; 21]);
+        self
     }
 
     pub fn hear(&mut self, f: &[u8]) {
@@ -137,6 +165,8 @@ impl World {
             }
             self.tick();
             self.st.step(&mut self.known, self.now, &mut self.air);
+            let got = &mut self.got;
+            self.st.late(self.now, &mut self.air, &mut |f| got.push(f.to_vec()));
         }
     }
 
@@ -161,7 +191,7 @@ impl World {
     }
 
     /// A data frame with these flags and text.
-    fn frame(&self, flags: u8, seq: u16, piece: u8, qos: u8, to: &Mac, text: &[u8]) -> Vec<u8> {
+    pub fn frame(&self, flags: u8, seq: u16, piece: u8, qos: u8, to: &Mac, text: &[u8]) -> Vec<u8> {
         let mut b = [0; 3000];
         let mut w = Writer::new(&mut b, frame::QOS_DATA, frame::FROM_DS | flags, to, &AP, &[9; 6], seq);
         w.buf[22] |= piece;
@@ -221,7 +251,7 @@ impl World {
         w
     }
 
-    fn wpa3() -> World {
+    pub fn wpa3() -> World {
         World::new(RSN_WPA3).joined3()
     }
 
