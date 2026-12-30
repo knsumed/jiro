@@ -106,9 +106,10 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     // The columns end here, bar or not.
     let edge = area.right() - jui::SCROLLBAR;
     let (kind_x, size_x) = (edge - 84, edge - 100);
-    ui::words(c, area.x + 42, head.y + 5, t!("name"), mac::GREY);
-    ui::words(c, size_x - ui::width(t!("size")), head.y + 5, t!("size"), mac::GREY);
-    ui::words(c, kind_x, head.y + 5, t!("kind"), mac::GREY);
+    let [name, size, kind] = f.columns().map(|c| c.2);
+    ui::words(c, area.x + 42, head.y + 5, &name, mac::GREY);
+    ui::words(c, size_x - ui::width(&size), head.y + 5, &size, mac::GREY);
+    ui::words(c, kind_x, head.y + 5, &kind, mac::GREY);
     c.fill_alpha(Rect::new(area.x + 10, head.bottom() - 1, area.w - 20, 1), WHITE, 30);
     c.set_clip(area);
     if f.entries.is_empty() {

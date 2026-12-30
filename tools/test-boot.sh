@@ -587,7 +587,7 @@ pixel tb-round-popup 300 709 2c2140
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
 # Then files from the arcane menu: a folder made, a file copied into it and
-# renamed, one deleted, a sound opened with music, arcane's own folder refused. jsh sees
+# renamed, one put in the bin, a sound opened with music, arcane's own folder refused. jsh sees
 # it, and the path files copied is pasted in jyu.
 cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
@@ -595,17 +595,18 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.im
   $(mouse 315,116 down 370,116 462,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
-    backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
+    backspace pause2 w e ctrl-c ctrl-v pause2 delete pause2 shot:fa-delete \
     c h ret pause3 shot:fa-music alt-tab pause1 w e ctrl-c pause1 shot:fa-work \
     259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) alt-tab pause1 \
-  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls" "tasks")
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls" "ls .bin" "tasks")
 serial_has files-app "xarcane 0.1 - jinxed"
 pixel fa-select 340 110 a99ac4
 serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
+serial_has files-app "welcome 2.txt"
 if grep -qE "^ *[0-9]+ .* music$" build/files-app.serial; then echo "PASS [files-app] music opened the sound"
 else echo "FAIL [files-app] music did not open"; ok=0; fi
-serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
+serial_has files-app ".bin/  .files/  .tabi/  chime.wav  documents/  downloads/  m41/  notes.txt"
 # The grid of icons and the control centre in the flat look.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.img files-grid \

@@ -9,10 +9,10 @@ use lang::{t, text};
 use jui::{key, look, ui, Button, Canvas, Event, Field, List, Next, Picked, Popup, Rect, CELL_W};
 
 use crate::draw::Icons;
-use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
+use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, BIN, BIN_LIST, HOME, STICKS};
 use crate::mime::{self, App};
 use crate::previews::{Previews, Small};
-use crate::work::{Job, Verb};
+use crate::work::{is_in, Job, Verb};
 use crate::{draw, Os};
 
 /// How often the folder is read again: a program may have saved there.
@@ -50,6 +50,14 @@ impl Entry {
     }
 }
 
+/// What the rows are in the order of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Size,
+    Kind,
+}
+
 /// What the right side says of the chosen thing.
 #[derive(Default)]
 pub struct Details {
@@ -68,6 +76,8 @@ pub enum Ask {
     Rename(Field, String),
     /// Delete path `.0` (a folder if `.1`); the outlined button is yes if `.2`.
     Delete(String, bool, bool),
+    /// Delete all that is in the bin; the outlined button is yes if so.
+    Empty(bool),
     Run(String, bool),
     /// Open path `.0` with one of the applications, `.2` now.
     With(String, Vec<App>, usize),
@@ -105,6 +115,8 @@ pub struct Files<O: Os> {
     pub list: List,
     /// Icons side by side, and not rows.
     pub grid: bool,
+    /// The rows' order; true if backwards.
+    order: (Column, bool),
     previews: Previews,
     pub details: Details,
     pub ask: Option<Ask>,
@@ -128,14 +140,26 @@ pub struct Files<O: Os> {
     pub icons: Icons,
 }
 
-fn read(os: &mut impl Os, folder: &str) -> Option<Vec<Entry>> {
+fn read(os: &mut impl Os, folder: &str, (by, backwards): (Column, bool)) -> Option<Vec<Entry>> {
     let entry = |n: &String| match n.strip_suffix('/') {
         Some(n) => Entry { name: String::from(n), folder: true, size: Some(None) },
         None => Entry { name: n.clone(), folder: false, size: None },
     };
     let mut all: Vec<Entry> = os.list(folder)?.iter().map(entry).collect();
+    if by == Column::Size {
+        for e in all.iter_mut().filter(|e| !e.folder) {
+            e.size = Some(os.size(&join(folder, &e.name)));
+        }
+    }
+    all.sort_by_cached_key(|e| {
+        let kind = if by == Column::Kind { e.kind().name() } else { "" };
+        (e.size.filter(|_| by == Column::Size), kind, e.name.to_lowercase())
+    });
+    if backwards {
+        all.reverse();
+    }
     // Folders first; programs' own (`.tabi`) after the user's.
-    all.sort_by_cached_key(|e| (!e.folder, e.name.starts_with('.'), e.name.to_lowercase()));
+    all.sort_by_key(|e| (!e.folder, e.name.starts_with('.')));
     Some(all)
 }
 
@@ -166,6 +190,7 @@ impl<O: Os> Files<O> {
             entries: Vec::new(),
             list: List::new(26),
             grid: false,
+            order: (Column::Name, false),
             previews: Previews::default(),
             details: Details::default(),
             ask: None,
@@ -222,6 +247,23 @@ impl<O: Os> Files<O> {
         Rect::new(176, y, self.w - 176 - self.details_area().w, self.strip().y - y)
     }
 
+    /// The names of the columns and where they are; the arrow is on the one
+    /// the rows are in the order of.
+    pub fn columns(&self) -> [(Rect, Column, String); 3] {
+        let a = self.list_area();
+        let edge = a.right() - jui::SCROLLBAR;
+        let part = |x: i32, end: i32| if self.grid { Rect::new(0, 0, 0, 0) } else { Rect::new(x, a.y - 26, end - x, 26) };
+        let name = |c: Column, name: &str| match self.order {
+            (by, _) if by != c => String::from(name),
+            (_, backwards) => format!("{name} {}", if backwards { "v" } else { "^" }),
+        };
+        [
+            (part(a.x, edge - 180), Column::Name, name(Column::Name, t!("name"))),
+            (part(edge - 180, edge - 92), Column::Size, name(Column::Size, t!("size"))),
+            (part(edge - 92, a.right()), Column::Kind, name(Column::Kind, t!("kind"))),
+        ]
+    }
+
     pub fn place_row(&self, i: usize) -> Rect {
         Rect::new(1, 48 + i as i32 * 30, 174, 30)
     }
@@ -265,8 +307,21 @@ impl<O: Os> Files<O> {
     }
 
     fn new_folder(&self) -> Rect {
-        let w = jui::text_width(t!("new folder"), 1) + 20;
+        let w = jui::text_width(self.new_label(), 1) + 20;
         Rect::new(self.w - 8 - w, 6, w, 28)
+    }
+
+    /// In the bin, "new folder" empties it and "rename" puts a thing back.
+    fn in_bin(&self) -> bool {
+        self.folder == BIN
+    }
+
+    fn new_label(&self) -> &'static str {
+        if self.in_bin() { t!("empty the bin") } else { t!("new folder") }
+    }
+
+    fn rename_label(&self) -> &'static str {
+        if self.in_bin() { t!("put back") } else { t!("rename") }
     }
 
     /// All the buttons there are now.
@@ -275,7 +330,7 @@ impl<O: Os> Files<O> {
         let mut b = Vec::from([
             (Rect::new(8, 6, 30, 28), Act::Back, "<", on(!self.back.is_empty())),
             (Rect::new(42, 6, 30, 28), Act::Up, "^", on(self.folder != "/")),
-            (self.new_folder(), Act::NewFolder, t!("new folder"), Button::Plain),
+            (self.new_folder(), Act::NewFolder, self.new_label(), on(!self.in_bin() || !self.entries.is_empty())),
             (self.switch(0), Act::List, "", if self.grid { Button::Plain } else { Button::Main }),
             (self.switch(1), Act::Grid, "", if self.grid { Button::Main } else { Button::Plain }),
         ]);
@@ -284,7 +339,7 @@ impl<O: Os> Files<O> {
             let chosen = !self.entries.is_empty();
             let at = |col: i32, row: i32| Rect::new(d.x + 16 + col * 116, d.bottom() - 108 + row * 32, 108, 26);
             b.push((at(0, 0), Act::Open, t!("open"), if chosen { Button::Main } else { Button::Off }));
-            b.push((at(1, 0), Act::Rename, t!("rename"), on(chosen)));
+            b.push((at(1, 0), Act::Rename, self.rename_label(), on(chosen)));
             b.push((at(0, 1), Act::Copy, t!("copy"), on(chosen)));
             b.push((at(1, 1), Act::Cut, t!("cut"), on(chosen)));
             b.push((at(0, 2), Act::Paste, t!("paste"), Button::Plain));
@@ -303,7 +358,7 @@ impl<O: Os> Files<O> {
             None => return b,
             Some(Ask::NewFolder(_)) => (t!("make"), t!("cancel"), true),
             Some(Ask::Rename(..)) => (t!("rename"), t!("cancel"), true),
-            Some(Ask::Delete(_, _, yes)) => (t!("delete"), t!("keep"), yes),
+            Some(Ask::Delete(_, _, yes) | Ask::Empty(yes)) => (t!("delete"), t!("keep"), yes),
             Some(Ask::Run(_, yes)) => (t!("run"), t!("not now"), yes),
             Some(Ask::With(_, ref apps, _)) => (t!("open"), if apps.len() > 1 { t!("another") } else { t!("cancel") }, true),
         };
@@ -340,7 +395,7 @@ impl<O: Os> Files<O> {
 
     /// Opens `folder`; `back` if the back button should come back here.
     fn go(&mut self, folder: &str, back: bool) {
-        let Some(entries) = read(&mut self.os, folder) else {
+        let Some(entries) = read(&mut self.os, folder, self.order) else {
             self.fail(text!("{} could not be opened", folder));
             return;
         };
@@ -423,6 +478,9 @@ impl<O: Os> Files<O> {
             self.menu = menu;
         }
         p.extend([place(">arcane", ""), place(t!("system"), "/arcane/system"), place(t!("all files"), "/")]);
+        if self.os.list(BIN).is_some() {
+            p.push(place(t!("bin"), BIN));
+        }
         self.places = p;
     }
 
@@ -431,7 +489,7 @@ impl<O: Os> Files<O> {
         self.read_at = self.os.time_ms();
         let places = core::mem::take(&mut self.places);
         self.read_places();
-        let Some(entries) = read(&mut self.os, &self.folder.clone()) else {
+        let Some(entries) = read(&mut self.os, &self.folder.clone(), self.order) else {
             // A stick taken out, or a folder deleted by another program.
             let gone = text!("{} is no longer there", self.folder);
             self.back.clear();
@@ -510,6 +568,7 @@ impl<O: Os> Files<O> {
                 let up = String::from(split(&self.folder).0);
                 self.go(&up, true);
             }
+            (Act::NewFolder, _) if self.in_bin() => self.ask = (!self.entries.is_empty()).then_some(Ask::Empty(false)),
             (Act::NewFolder, _) => self.ask = Some(Ask::NewFolder(Field::new(""))),
             (Act::List | Act::Grid, _) => self.show_as(a == Act::Grid),
             (Act::Paste, _) => self.paste(),
@@ -526,6 +585,7 @@ impl<O: Os> Files<O> {
                 }
                 self.ask = Some(Ask::With(p, apps, 0));
             }
+            (Act::Rename, Some(p)) if self.in_bin() => self.put_back(&p),
             (Act::Rename, Some(p)) => {
                 let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
@@ -540,9 +600,51 @@ impl<O: Os> Files<O> {
                 self.cut = (a == Act::Cut).then_some(p);
             }
             (Act::Delete, Some(p)) if kinds::is_arcanes(&p) => self.fail(text!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
-            (Act::Delete, Some(p)) => self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false)),
+            (Act::Delete, Some(p)) => {
+                if !self.throw(&p) {
+                    self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false));
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Puts `path` in the bin. False if it cannot go there (it is in it, on a
+    /// stick, holds the bin...): it can only be deleted for good.
+    fn throw(&mut self, path: &str) -> bool {
+        if !same_disk(path, BIN) || is_in(path, BIN) || is_in(BIN, path) {
+            return false;
+        }
+        let (folder, name) = split(path);
+        let _ = self.os.make_folder(VIEW_FOLDER);
+        let _ = self.os.make_folder(BIN);
+        let Some(taken) = self.os.list(BIN) else { return false };
+        let new = free_name(name, &taken);
+        if self.os.rename(path, &join(BIN, &new)).is_err() {
+            return false;
+        }
+        // If this cannot be kept, it is put back in the home folder.
+        let _ = self.os.append(BIN_LIST, format!("{new}\t{folder}\n").as_bytes());
+        self.changed(Ok(()), name, text!("{} is in the bin", name));
+        true
+    }
+
+    /// From the bin to the folder it was in, or home if that is gone.
+    fn put_back(&mut self, path: &str) {
+        const LAST: u32 = 256 << 10;
+        let name = split(path).1;
+        let size = self.os.size(BIN_LIST).unwrap_or(0);
+        let list = self.os.read_at(BIN_LIST, size.saturating_sub(LAST), LAST as usize).unwrap_or_default();
+        let list = String::from_utf8_lossy(&list);
+        // The last line of a name is the one: it was free in the bin then.
+        let was = list.lines().rev().find_map(|l| l.strip_prefix(name)?.strip_prefix('\t')).unwrap_or(HOME);
+        let fits = was.starts_with('/') && !is_in(was, BIN) && same_disk(was, BIN);
+        let (folder, taken) = match self.os.list(was).filter(|_| fits) {
+            Some(taken) => (was, taken),
+            None => (HOME, self.os.list(HOME).unwrap_or_default()),
+        };
+        let done = self.os.rename(path, &join(folder, &free_name(name, &taken)));
+        self.changed(done, name, text!("{} is back in {}", name, folder));
     }
 
     /// A text goes by its first bytes if its name says nothing.
@@ -713,6 +815,7 @@ impl<O: Os> Files<O> {
             }
             Some(Ask::With(path, apps, i)) => self.open_with(&path, &apps[i]),
             Some(Ask::Delete(path, ..)) => self.job = Some(Job::delete(&path)),
+            Some(Ask::Empty(_)) => self.job = Some(Job::empty(&mut self.os)),
             Some(Ask::Run(path, _)) => {
                 let name = String::from(split(&path).1);
                 if self.os.launch(&path, "") {
@@ -733,11 +836,11 @@ impl<O: Os> Files<O> {
             (Some(Ask::NewFolder(f) | Ask::Rename(f, _)), _) => {
                 f.key(k);
             }
-            (Some(Ask::Delete(_, _, yes) | Ask::Run(_, yes)), key::ENTER) => {
+            (Some(Ask::Delete(_, _, yes) | Ask::Empty(yes) | Ask::Run(_, yes)), key::ENTER) => {
                 let a = if *yes { Act::Yes } else { Act::No };
                 self.act(a);
             }
-            (Some(Ask::Delete(_, _, yes) | Ask::Run(_, yes)), key::LEFT | key::RIGHT | key::TAB) => *yes = !*yes,
+            (Some(Ask::Delete(_, _, yes) | Ask::Empty(yes) | Ask::Run(_, yes)), key::LEFT | key::RIGHT | key::TAB) => *yes = !*yes,
             _ => {}
         }
     }
@@ -813,6 +916,9 @@ impl<O: Os> Files<O> {
         } else if let Some((.., path)) = self.crumbs().into_iter().find(|(r, ..)| r.contains(x, y)) {
             self.message.0.clear();
             self.go(&path, true);
+        } else if let Some((_, by, _)) = self.columns().into_iter().find(|(r, ..)| r.contains(x, y)) {
+            self.order = (by, self.order == (by, false));
+            self.refresh();
         } else if self.list_area().contains(x, y) {
             let now = self.os.time_ms();
             match self.list.click(x, y, now, self.entries.len(), self.list_area()) {
@@ -838,18 +944,21 @@ impl<O: Os> Files<O> {
             if !self.with().is_empty() {
                 rows.push((key::ctrl('o'), t!("open with...")));
             }
-            rows.extend([(key::F2, t!("rename")), (key::ctrl('c'), t!("copy")), (key::ctrl('x'), t!("cut"))]);
+            rows.extend([(key::F2, self.rename_label()), (key::ctrl('c'), t!("copy")), (key::ctrl('x'), t!("cut"))]);
         }
         rows.push((key::ctrl('v'), t!("paste")));
-        rows.push(if under.is_some() { (key::DELETE, t!("delete")) } else { (key::ctrl('n'), t!("new folder")) });
+        rows.push(if under.is_some() { (key::DELETE, t!("delete")) } else { (key::ctrl('n'), self.new_label()) });
         self.popup = Some(Popup::new(x, y, self.w, self.h, rows));
     }
 
     fn end_job(&mut self, done: Result<(), String>) {
         let Some(job) = self.job.take() else { return };
         self.refresh();
-        if job.verb != Verb::Delete {
+        if matches!(job.verb, Verb::Copy | Verb::Move) {
             self.choose(&job.name);
+        }
+        if self.in_bin() && self.entries.is_empty() {
+            let _ = self.os.delete(BIN_LIST);
         }
         match done {
             Ok(()) if job.left => self.fail(text!("{} is copied; what changed meanwhile, or cannot go, is still in its old place too", job.name)),
@@ -857,6 +966,7 @@ impl<O: Os> Files<O> {
                 Verb::Copy => text!("copied {}", job.name),
                 Verb::Move => text!("moved {}", job.name),
                 Verb::Delete => text!("deleted {}", job.name),
+                Verb::Empty => String::from(t!("the bin is empty")),
             }),
             Err(e) => {
                 job.stop(&mut self.os);
@@ -874,6 +984,7 @@ impl<O: Os> Files<O> {
                 Verb::Copy => text!("copying {}: {}", j.name, done),
                 Verb::Move => text!("moving {}: {}", j.name, done),
                 Verb::Delete => text!("deleting {}", j.name),
+                Verb::Empty => String::from(t!("emptying the bin")),
             };
         }
         match &self.ask {
@@ -881,6 +992,7 @@ impl<O: Os> Files<O> {
             Some(Ask::Rename(..)) => String::from(t!("new name")),
             Some(Ask::Delete(p, true, _)) => text!("delete the folder {} and all that is in it?", split(p).1),
             Some(Ask::Delete(p, false, _)) => text!("delete {}? it does not come back", split(p).1),
+            Some(Ask::Empty(_)) => String::from(t!("delete all that is in the bin? it does not come back")),
             Some(Ask::Run(p, _)) => text!("run the program {}?", split(p).1),
             Some(Ask::With(p, apps, i)) => text!("open {} with {}?", split(p).1, apps[*i].name),
             None => String::new(),
@@ -941,7 +1053,9 @@ impl<O: Os> jui::App for Files<O> {
         self.under = None;
         if let Some((_, to)) = self.target(x, y).filter(|(_, to)| self.job.is_none() && *to != path && split(&path).0 != to) {
             self.ask = None;
-            self.bring(&path, &to, same_disk(&path, &to));
+            if to != BIN || kinds::is_arcanes(&path) || !self.throw(&path) {
+                self.bring(&path, &to, same_disk(&path, &to));
+            }
         }
         Next::Redraw
     }
@@ -1019,7 +1133,7 @@ mod tests {
             let mut f = files();
             f.choose("b.txt");
             let p = || String::from("/arcane/home/b.txt");
-            for ask in [None, Some(Ask::NewFolder(Field::new(""))), Some(Ask::Rename(Field::new("a"), p())), Some(Ask::Delete(p(), true, false)), Some(Ask::Run(p(), true))] {
+            for ask in [None, Some(Ask::NewFolder(Field::new(""))), Some(Ask::Rename(Field::new("a"), p())), Some(Ask::Delete(p(), true, false)), Some(Ask::Empty(false)), Some(Ask::Run(p(), true))] {
                 f.ask = ask;
                 let all = f.buttons();
                 for (i, (r, a, label, _)) in all.iter().enumerate() {
@@ -1038,6 +1152,9 @@ mod tests {
             }
             for k in [Kind::Folder, Kind::Page, Kind::Picture, Kind::Sound, Kind::Text, Kind::Program, Kind::Other] {
                 assert!(jui::text_width(k.name(), 1) <= 84, "{:?}", k.name());
+            }
+            for (r, by, name) in f.columns() {
+                assert!(by == Column::Name || jui::text_width(&name, 1) + 16 <= r.w, "{name:?}");
             }
             for label in [t!("size"), t!("kind"), t!("where")] {
                 assert!(jui::text_width(label, 1) < 56, "{label:?}");
@@ -1227,13 +1344,92 @@ mod tests {
         keys(&mut f, &[key::ENTER]);
         assert_eq!(f.os.text("/arcane/home/bee.txt"), "bee");
         assert_eq!(f.chosen().unwrap().name, "bee.txt");
-        // Delete asks, and Enter alone keeps.
+        // Deleted: in the bin.
+        press(&mut f, Act::Delete);
+        assert!(f.ask.is_none() && f.os.has("/arcane/home/.bin/bee.txt") && !names(&f).contains(&"bee.txt"));
+    }
+
+    #[test]
+    fn a_click_on_a_column_sorts_by_it() {
+        let mut f = files();
+        let click = |f: &mut Files<Fake>, i: usize| {
+            let r = f.columns()[i].0;
+            f.event(Event::Click { x: r.x + 40, y: r.y + 5 });
+        };
+        f.choose("README");
+        click(&mut f, 1);
+        assert_eq!(names(&f), ["documents", "Zoo", ".tabi", "pic.png", "x.bin", "game.jx", "a b.html", "b.txt", "song.wav", "README"]);
+        assert_eq!(f.chosen().unwrap().name, "README", "still chosen");
+        click(&mut f, 1);
+        assert_eq!(names(&f)[..5], ["Zoo", "documents", ".tabi", "README", "song.wav"], "backwards, folders first still");
+        click(&mut f, 2);
+        assert_eq!(names(&f)[3..], ["README", "x.bin", "pic.png", "game.jx", "song.wav", "b.txt", "a b.html"]);
+        // As much in the next folder; no columns over icons.
+        open(&mut f, "Zoo");
+        assert!(f.columns()[2].2.ends_with('^') && !f.columns()[0].2.ends_with('^'));
+        f.act(Act::Grid);
+        assert!(f.columns().iter().all(|c| c.0.is_empty()));
+    }
+
+    #[test]
+    fn the_bin() {
+        let mut f = files();
+        assert!(f.places.iter().all(|p| p.1 != BIN), "none before the first");
+        // Two of one name, of two folders; and a folder.
+        f.os.append("/arcane/home/documents/b.txt", b"other").unwrap();
+        f.choose("b.txt");
+        keys(&mut f, &[key::DELETE]);
+        open(&mut f, "documents");
+        keys(&mut f, &[key::DELETE]);
+        f.go(HOME, true);
+        f.dropped("/arcane/home/Zoo".into(), f.place_row(f.places.len() - 1).x + 2, f.place_row(f.places.len() - 1).y + 2);
+        f.go(BIN, true);
+        assert_eq!(names(&f), ["Zoo", "b 2.txt", "b.txt"]);
+        // Back where they were, or home when that is gone; over nothing.
+        f.choose("Zoo");
+        keys(&mut f, &[key::F2]);
+        assert!(f.os.has("/arcane/home/Zoo") && !f.message.1);
+        f.choose("b 2.txt");
+        press(&mut f, Act::Rename);
+        assert_eq!(f.os.text("/arcane/home/documents/b 2.txt"), "other");
+        f.os.append("/arcane/home/b.txt", b"new").unwrap();
+        f.choose("b.txt");
+        press(&mut f, Act::Rename);
+        assert_eq!((f.os.text("/arcane/home/b.txt"), f.os.text("/arcane/home/b 2.txt")), ("new".into(), "bee".into()));
+        // Nothing in it: nothing to empty.
+        keys(&mut f, &[key::ctrl('n')]);
+        assert!(f.ask.is_none());
+        f.go("/arcane/home/documents", true);
+        keys(&mut f, &[key::DELETE]);
+        f.os.delete("/arcane/home/documents").unwrap();
+        f.go(BIN, true);
+        keys(&mut f, &[key::F2]);
+        assert!(f.os.has("/arcane/home/b 3.txt") || f.os.has("/arcane/home/b 2 2.txt"));
+        // In the bin deleting is for good, and Enter alone keeps.
+        f.go(HOME, true);
+        for name in ["README", "Zoo", "b.txt"] {
+            f.choose(name);
+            keys(&mut f, &[key::DELETE]);
+        }
+        f.go(BIN, true);
+        f.choose("README");
         keys(&mut f, &[key::DELETE, key::ENTER]);
-        assert!(f.os.has("/arcane/home/bee.txt"));
+        assert!(f.os.has("/arcane/home/.bin/README"));
         press(&mut f, Act::Delete);
         press(&mut f, Act::Yes);
         work(&mut f);
-        assert!(!f.os.has("/arcane/home/bee.txt") && !names(&f).contains(&"bee.txt"));
+        assert!(!f.os.has("/arcane/home/.bin/README") && f.os.has(BIN_LIST));
+        press(&mut f, Act::NewFolder);
+        keys(&mut f, &[key::ENTER]);
+        assert_eq!(f.entries.len(), 2);
+        press(&mut f, Act::NewFolder);
+        press(&mut f, Act::Yes);
+        work(&mut f);
+        assert!(f.entries.is_empty() && f.folder == BIN && f.os.has(BIN) && !f.os.has(BIN_LIST));
+        // What holds the bin does not go into it; a stick has none.
+        for path in [HOME, "/arcane/usb/usb0/bad.jx"] {
+            assert!(!f.throw(path));
+        }
     }
 
     #[test]
@@ -1344,14 +1540,14 @@ mod tests {
     fn the_right_button_says_what_can_be_done() {
         let mut f = files();
         let r = f.list_area();
-        // On the first file: chosen, then deleted, after the question.
+        // On the first file: chosen, then in the bin.
         let i = f.entries.iter().position(|e| e.name == "b.txt").unwrap() as i32;
         f.event(Event::Menu { x: r.x + 50, y: r.y + i * 26 + 5 });
         assert_eq!(f.chosen().unwrap().name, "b.txt");
         f.draw(&mut Canvas::new(&mut vec![0; (W * H) as usize], W, H));
         keys(&mut f, &[key::UP, key::ENTER]);
-        assert!(f.popup.is_none() && matches!(&f.ask, Some(Ask::Delete(p, ..)) if p == "/arcane/home/b.txt"));
-        keys(&mut f, &[key::ESCAPE, key::F2]);
+        assert!(f.popup.is_none() && f.os.has("/arcane/home/.bin/b.txt"));
+        keys(&mut f, &[key::F2]);
         assert!(matches!(f.ask, Some(Ask::Rename(..))));
         // Under the last one: what can be done here.
         f.event(Event::Menu { x: r.x + 50, y: r.bottom() - 60 });

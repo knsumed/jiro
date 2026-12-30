@@ -6,7 +6,7 @@ use lang::{t, text};
 
 use jrt::sys::error_text;
 
-use crate::kinds::{free_name, join, split};
+use crate::kinds::{free_name, join, split, BIN};
 use crate::Os;
 
 /// Bytes copied in one step.
@@ -33,6 +33,8 @@ pub enum Verb {
     /// To another disk: a copy, then the first one goes.
     Move,
     Delete,
+    /// All that is in the bin.
+    Empty,
 }
 
 pub struct Job {
@@ -72,6 +74,12 @@ impl Job {
     pub fn delete(path: &str) -> Job {
         let name = String::from(split(path).1);
         Job { verb: Verb::Delete, name, bytes: 0, todo: alloc::vec![Step::Clear(String::from(path))], copied: Vec::new(), left: false }
+    }
+
+    pub fn empty(os: &mut dyn Os) -> Job {
+        let inside = os.list(BIN).unwrap_or_default();
+        let todo = inside.iter().map(|n| Step::Clear(join(BIN, n.trim_end_matches('/')))).collect();
+        Job { verb: Verb::Empty, name: String::new(), bytes: 0, todo, copied: Vec::new(), left: false }
     }
 
     /// One step; false when all is done. An error ends the job: what was

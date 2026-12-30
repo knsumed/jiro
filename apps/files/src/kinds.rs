@@ -6,6 +6,10 @@ use alloc::string::String;
 use lang::{t, text};
 
 pub const HOME: &str = "/arcane/home";
+/// What is deleted waits here, on arcane's own disk.
+pub const BIN: &str = "/arcane/home/.bin";
+/// A line for each thing thrown there: its name in the bin, a tab, its folder.
+pub const BIN_LIST: &str = "/arcane/home/.files/bin";
 /// Each stick's files are in a folder of it.
 pub const STICKS: &str = "/arcane/usb";
 const PROGRAMS: &str = "/arcane/system/programs";
