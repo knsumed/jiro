@@ -169,9 +169,11 @@ struct Ui {
     desktop: Desktop,
     assets: Assets,
     mouse: ps2mouse::Pointer,
-    /// The buttons but the left one that are down, and in which window the
-    /// last was pressed.
-    others: (u8, u32),
+    /// The buttons but the left one that are down, and in which window each
+    /// was pressed (0: none).
+    others: (u8, [u32; 5]),
+    /// The last window asked for had no room.
+    full: bool,
     has_mouse: bool,
     jyu: Option<u32>,
     pointer_drawn: Rect,
@@ -309,7 +311,8 @@ pub fn init(
         desktop,
         assets: Assets::load(),
         mouse,
-        others: (0, 0),
+        others: (0, [0; 5]),
+        full: false,
         has_mouse,
         jyu,
         pointer_drawn: Rect::EMPTY,
@@ -634,20 +637,21 @@ fn other_buttons(ui: &mut Ui, now: u8) {
         }
         let under = ui.desktop.under();
         if now & bit == 0 {
-            let (x, y) = under.filter(|u| u.0 == ui.others.1).map_or((0, 0), |u| (u.1, u.2));
-            compositor::pointer(ui.others.1, Pointer::Button(n, false), x, y);
+            let (x, y) = under.filter(|u| u.0 == ui.others.1[n as usize]).map_or((0, 0), |u| (u.1, u.2));
+            compositor::pointer(ui.others.1[n as usize], Pointer::Button(n, false), x, y);
         } else if let Some(app) = under.filter(|_| n == 1).and_then(|u| ui.apps.iter_mut().flatten().find(|a| a.win == Some(u.0) && !a.wl)) {
             let (id, x, y) = under.unwrap_or_default();
             app.events.push(event::at(event::MENU, x, y));
             ui.desktop.raise(id);
-            continue;
+            // Letting go of it is nothing for the program.
+            ui.others.1[n as usize] = id;
         } else if let Some((id, x, y)) = under.filter(|u| is_wl(ui, u.0)) {
-            ui.others.1 = id;
+            ui.others.1[n as usize] = id;
             ui.desktop.raise(id);
             compositor::pointer(id, Pointer::Button(n, true), x, y);
         } else {
             // Of no use here: letting go of it is not either.
-            continue;
+            ui.others.1[n as usize] = 0;
         }
         ui.others.0 ^= bit;
     }
@@ -1136,10 +1140,13 @@ pub fn open_item(what: &str) -> bool {
 fn find(ui: &mut Ui, first: Option<char>) {
     let there = ui.desktop.windows().find(|w| w.kind == Kind::Find).map(|w| w.id);
     let had_keys = there.is_some() && there == ui.desktop.focused();
+    while ui.desktop.menu_open || ui.desktop.popup.is_some() {
+        ui.desktop.dismiss();
+    }
     if let Some(id) = there {
         act(ui, Action::Close(id));
     }
-    if !had_keys && launch(FIND, "") {
+    if (!had_keys || first.is_some()) && launch(FIND, "") {
         ui.for_search = (event::Queue::default(), sched::now_ms() + SEARCH_MS);
         if let Some(c) = first {
             ui.for_search.0.push(event::key(Key::Char(c), false, false));
@@ -1223,9 +1230,10 @@ fn listed_kind(task: u32) -> Kind {
 
 /// Where the next window's program goes; if there is no place the user is
 /// told, as nothing would show else.
-fn room(ui: &Ui) -> Option<usize> {
+fn room(ui: &mut Ui) -> Option<usize> {
     let slot = ui.apps.iter().position(|a| a.is_none()).filter(|_| ui.desktop.windows().count() < desktop::MAX_WINDOWS);
-    if slot.is_none() {
+    // Said once, until there is room again: a program may go on asking.
+    if !core::mem::replace(&mut ui.full, slot.is_none()) && slot.is_none() {
         notes::own(key!("too many windows are open"), key!("close one first"), "");
     }
     slot
@@ -1596,7 +1604,6 @@ pub fn shortcut(k: Key) -> bool {
         (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Menu | Key::Desk(_), _) => {}
         // A letter in the menu: what is looked for.
         (Key::Char(c), Some(ui)) if !ui.text && ui.desktop.menu_open => {
-            ui.desktop.dismiss();
             find(ui, Some(c));
         }
         (_, Some(ui)) if !ui.text && ui.desktop.menu_open => {

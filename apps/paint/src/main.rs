@@ -7,7 +7,7 @@
 //! its window, goes on the sheet.
 //!
 //! A drawing is saved as a new picture in /arcane/home/pictures. What is not
-//! saved when the window closes is on the sheet the next time.
+//! saved is kept every few seconds, and is on the sheet the next time.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p paint --target x86_64-unknown-linux-gnu`
@@ -41,10 +41,15 @@ const R: i32 = 8;
 /// shortcut: a whole sheet each (4 MB on a large window), keep only what a
 /// stroke changed if more are wanted.
 const UNDO_MAX: usize = 12;
+/// And what they take at most (bytes): a program has 256 MiB, and saving
+/// needs its part of them.
+const UNDO_BYTES: usize = 64 << 20;
 const PICTURES: &str = "/arcane/home/pictures";
-/// What was not saved, until it is.
+/// What was not saved, until it is: a file for each window.
 const KEPT_IN: &str = "/arcane/home/.paint";
-const KEPT: &str = "/arcane/home/.paint/unsaved.png";
+const KEPT_MAX: usize = 9;
+/// What is not saved is kept this often (ms).
+const KEEP_MS: u64 = 5000;
 /// The most a picture may take while it is put on the sheet.
 const MEMORY_MAX: u64 = 200 << 20;
 
@@ -68,6 +73,10 @@ fn words(a: Act) -> &'static str {
     }
 }
 
+fn kept() -> impl Iterator<Item = String> {
+    (1..=KEPT_MAX).map(|n| if n == 1 { format!("{KEPT_IN}/unsaved.png") } else { format!("{KEPT_IN}/unsaved{n}.png") })
+}
+
 fn say(title: &str, text: &str) {
     jrt::sys::notify(&format!("title\t{title}\ntext\t{text}\npassing"));
 }
@@ -88,13 +97,17 @@ struct Paint {
     undo: VecDeque<(Vec<u32>, i32)>,
     /// Not saved yet.
     changed: bool,
+    /// Not kept yet as it is, when it was last, and where.
+    stale: bool,
+    kept_at: u64,
+    kept_in: Option<String>,
     /// The file this drawing was saved in.
     file: String,
 }
 
 impl Paint {
     fn new(w: i32, h: i32, accent: u32) -> Paint {
-        let mut p = Paint { w: 0, h: 0, accent, colour: 0, brush: BRUSHES[0], sheet: Vec::new(), sw: 0, sh: 0, last: None, undo: VecDeque::new(), changed: false, file: String::new() };
+        let mut p = Paint { w: 0, h: 0, accent, colour: 0, brush: BRUSHES[0], sheet: Vec::new(), sw: 0, sh: 0, last: None, undo: VecDeque::new(), changed: false, stale: false, kept_at: 0, kept_in: None, file: String::new() };
         jui::App::resize(&mut p, w, h);
         p
     }
@@ -147,20 +160,28 @@ impl Paint {
                 if let Some((old, w)) = self.undo.pop_back() {
                     self.sheet.fill(PAPER);
                     self.lay(&old, w);
-                    self.changed = true;
+                    self.touched();
                 }
             }
             Act::Save => self.save(),
         }
     }
 
+    fn touched(&mut self) {
+        (self.changed, self.stale) = (true, true);
+    }
+
     /// The sheet is about to change.
     fn before(&mut self) {
-        if self.undo.len() >= UNDO_MAX {
+        while self.undo.len() >= UNDO_MAX || !self.undo.is_empty() && self.undo_bytes() + 4 * self.sheet.len() > UNDO_BYTES {
             self.undo.pop_front();
         }
         self.undo.push_back((self.sheet.clone(), self.sw));
-        self.changed = true;
+        self.touched();
+    }
+
+    fn undo_bytes(&self) -> usize {
+        self.undo.iter().map(|(old, _)| 4 * old.len()).sum()
     }
 
     /// An older sheet, `w` wide and not larger than this one, on it.
@@ -181,22 +202,39 @@ impl Paint {
         Some(out)
     }
 
-    /// The window goes.
-    fn keep(&mut self) {
-        if !self.changed {
-            return;
+    /// Writes what is not saved to its file: false if it could not.
+    fn keep(&mut self) -> bool {
+        if !self.changed || !self.stale {
+            return true;
         }
         let _ = jrt::sys::make_folder(KEPT_IN);
-        // Another window's may be there still: then this one is saved.
-        if jrt::sys::file_size(KEPT).is_some() || !self.png().is_some_and(|b| jrt::sys::write_file(KEPT, &b)) {
+        let Some(to) = self.kept_in.clone().or_else(|| kept().find(|p| jrt::sys::file_size(p).is_none())) else { return false };
+        if !self.png().is_some_and(|b| jrt::sys::write_file(&to, &b)) {
+            return false;
+        }
+        (self.stale, self.kept_in) = (false, Some(to));
+        true
+    }
+
+    /// The window goes.
+    fn end(&mut self) {
+        if !self.keep() {
             self.save();
         }
     }
 
+    /// What an earlier window kept. Its file stays until this drawing is
+    /// saved; those of windows that are still open are theirs.
     fn take_back(&mut self) {
-        let mut b = Vec::new();
-        if jrt::sys::read_file(KEPT, &mut b) && self.put(&b).is_ok() {
-            self.changed = jrt::sys::delete(KEPT).is_ok();
+        if !jrt::sys::alone() {
+            return;
+        }
+        for path in kept() {
+            let mut b = Vec::new();
+            if jrt::sys::read_file(&path, &mut b) && self.whole(&b).is_ok() {
+                (self.changed, self.kept_in) = (true, Some(path));
+                return;
+            }
         }
     }
 
@@ -211,6 +249,9 @@ impl Paint {
         let name = self.file.rsplit('/').next().unwrap_or("");
         if done {
             self.changed = false;
+            if let Some(p) = self.kept_in.take() {
+                let _ = jrt::sys::delete(&p);
+            }
             say(lang::t!("saved"), &lang::text!("{}: in the pictures", name));
         } else {
             say(name, lang::t!("the drawing was not saved"));
@@ -233,18 +274,43 @@ impl Paint {
         }
     }
 
+    /// The picture of a file and its size; a drawing without pixels is made
+    /// to fill `w` x `h`.
+    fn read(&self, file: &[u8], w: i32, h: i32) -> Result<(Vec<u32>, i64, i64), &'static str> {
+        let i = image::info_filling(file, w.max(1) as u32, h.max(1) as u32).map_err(|e| e.message())?;
+        if i.w as u64 * i.h as u64 * 4 + (i.scratch + file.len() + self.undo_bytes()) as u64 > MEMORY_MAX {
+            return Err(image::Error::TooBig.message());
+        }
+        let mut px = alloc::vec![0; i.w as usize * i.h as usize];
+        image::decode(file, &i, &mut alloc::vec![0; i.scratch], &mut px).map_err(|e| e.message())?;
+        Ok((px, i.w as i64, i.h as i64))
+    }
+
+    /// The picture of a file as the sheet, as large as it is.
+    fn whole(&mut self, file: &[u8]) -> Result<(), &'static str> {
+        let (mut px, w, h) = self.read(file, i32::MAX, i32::MAX)?;
+        px.iter_mut().for_each(|c| *c &= 0xFF_FFFF);
+        self.grow(w as i32, h as i32);
+        self.lay(&px, w as i32);
+        Ok(())
+    }
+
+    /// The sheet is at least this large.
+    fn grow(&mut self, w: i32, h: i32) {
+        let (sw, sh) = (w.max(self.sw), h.max(self.sh));
+        if (sw, sh) != (self.sw, self.sh) {
+            let old = (core::mem::replace(&mut self.sheet, alloc::vec![PAPER; (sw * sh) as usize]), self.sw);
+            (self.sw, self.sh) = (sw, sh);
+            self.lay(&old.0, old.1);
+        }
+    }
+
     /// The picture of a file, in the middle of what shows of the sheet and as
     /// large as it, or as it is if smaller.
     /// shortcut: how a camera was held is not looked at (`view` does).
     fn put(&mut self, file: &[u8]) -> Result<(), &'static str> {
         let p = self.paper();
-        let i = image::info_filling(file, p.w.max(1) as u32, p.h.max(1) as u32).map_err(|e| e.message())?;
-        let (iw, ih) = (i.w as i64, i.h as i64);
-        if (iw * ih * 4) as u64 + i.scratch as u64 + file.len() as u64 > MEMORY_MAX {
-            return Err(image::Error::TooBig.message());
-        }
-        let mut px = alloc::vec![0; (iw * ih) as usize];
-        image::decode(file, &i, &mut alloc::vec![0; i.scratch], &mut px).map_err(|e| e.message())?;
+        let (px, iw, ih) = self.read(file, p.w, p.h)?;
         let (pw, ph) = (p.w as i64, p.h as i64);
         let (w, h) = if iw <= pw && ih <= ph { (iw, ih) } else if iw * ph > ih * pw { (pw, (ih * pw / iw).max(1)) } else { ((iw * ph / ih).max(1), ph) };
         let (x0, y0) = ((pw - w) / 2, (ph - h) / 2);
@@ -286,10 +352,10 @@ impl jui::App for Paint {
         let paper = self.paper();
         match e {
             Event::Key(k) if k == 'q' as u32 => {
-                self.keep();
+                self.end();
                 return Next::Quit;
             }
-            Event::Close => self.keep(),
+            Event::Close => self.end(),
             Event::Key(UNDO) => self.act(Act::Undo),
             Event::Key(SAVE) => self.act(Act::Save),
             Event::Key(k) => match char::from_u32(k) {
@@ -311,7 +377,10 @@ impl jui::App for Paint {
                 }
             }
             // Only one that began on the sheet.
-            Event::Drag { x, y } if self.last.is_some() => self.line((x - paper.x, y - paper.y)),
+            Event::Drag { x, y } if self.last.is_some() => {
+                self.line((x - paper.x, y - paper.y));
+                self.stale = true;
+            }
             Event::Release { .. } => {
                 self.last = None;
                 return Next::Same;
@@ -319,6 +388,17 @@ impl jui::App for Paint {
             _ => return Next::Same,
         }
         Next::Redraw
+    }
+
+    fn tick(&mut self) -> Next {
+        if self.stale && self.changed && self.last.is_none() {
+            let now = jrt::sys::time_ms();
+            if now >= self.kept_at + KEEP_MS {
+                self.keep();
+                self.kept_at = now;
+            }
+        }
+        Next::Same
     }
 
     fn dropped(&mut self, path: String, _: i32, _: i32) -> Next {
@@ -329,12 +409,7 @@ impl jui::App for Paint {
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
         let p = self.paper();
-        let (sw, sh) = (p.w.max(self.sw), p.h.max(self.sh));
-        if (sw, sh) != (self.sw, self.sh) {
-            let old = (core::mem::replace(&mut self.sheet, alloc::vec![PAPER; (sw * sh) as usize]), self.sw);
-            (self.sw, self.sh) = (sw, sh);
-            self.lay(&old.0, old.1);
-        }
+        self.grow(p.w, p.h);
         self.last = None;
     }
 
@@ -437,6 +512,16 @@ mod tests {
         let mut q = Paint::new(400, 300, 0);
         assert_eq!(q.put(&file), Ok(()));
         assert!(q.sheet == p.sheet);
+        // One kept by a larger window comes back whole.
+        let mut q = Paint::new(200, 100, 0);
+        assert_eq!(q.whole(&file), Ok(()));
+        assert!((q.sw, q.sh) == (p.sw, p.sh) && q.sheet == p.sheet);
+        // On a 4K screen the older sheets leave room to save.
+        let mut q = Paint::new(3840, 2160, 0);
+        for _ in 0..4 {
+            q.before();
+        }
+        assert_eq!(q.undo.len(), 2);
         for _ in 0..2 {
             p.event(undo);
         }

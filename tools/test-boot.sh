@@ -680,8 +680,25 @@ for look in "" classic; do
   if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
 done
 
+# paint: what is drawn and not saved is there after the power is cut; saved,
+# it is a picture and nothing more is kept.
+cp build/arcane-disk.img build/paint-disk.img
+menu_paint="40,780 click 100,494 click pause3"
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/paint-disk.img boot build/arcane.img paint-cut \
+  $(mouse $menu_paint 353,268 click 360,268 down 380,280 up pause1) pause8 shot:paint-cut
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/paint-disk.img boot build/arcane.img paint-back \
+  $(mouse $menu_paint) shot:paint-back pause6 ctrl-s pause2 q pause2 $(keys "ls .paint" "ls pictures" "echo listed")
+pixel paint-cut 370 274 000000
+pixel paint-back 370 274 000000
+pixel paint-back 400 200 ffffff
+serial_has paint-back "drawing.png"
+if grep -q "unsaved" build/paint-back.serial; then echo "FAIL [paint] the kept drawing stayed after saving"; ok=0; else echo "PASS [paint] nothing is kept after saving"; fi
+
 # find: Super+Space opens the search: a file in edit, a page of the settings,
-# a sum copied for jsh, a program; again, it goes.
+# a sum copied for jsh, a program; again, it goes. Also from the menu, and
+# letters typed in the menu while the search is open.
 for look in "" classic; do
   n=find${look:+-$look}
   rm -rf build/desk-root && cp -r build/root build/desk-root
@@ -690,8 +707,8 @@ for look in "" classic; do
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" pause4 "shot:$n-none" meta_l-spc pause3 "shot:$n-empty" meta_l-spc pause1 "shot:$n-gone" \
     meta_l-spc pause3 n o t pause1 "shot:$n-names" ret pause4 "shot:$n-edit" \
-    meta_l-spc pause3 d i s p l a y ret pause3 "shot:$n-page" \
-    meta_l-spc pause3 2 shift-8 2 1 pause1 "shot:$n-sum" ret pause1 meta_l-spc pause3 j y u ret pause2 e c h o spc ctrl-shift-v ret pause1 \
+    meta_l-spc pause3 meta_l pause1 d i s p l a y pause3 ret pause3 "shot:$n-page" \
+    meta_l pause1 meta_l-spc pause3 2 shift-8 2 1 pause1 "shot:$n-sum" ret pause1 meta_l-spc pause3 j y u ret pause2 e c h o spc ctrl-shift-v ret pause1 \
     meta_l-spc pause3 c a l c ret pause4 "shot:$n-calc"
   same_box "$n-none" "$n-empty" 320 200 600 200 not
   same_box "$n-none" "$n-gone" 0 100 1000 600
