@@ -11,10 +11,11 @@ Open `index.html` in a browser; nothing to build. Any static host works
 - `style.css`: all the styles. No framework, no web fonts, no JavaScript,
   no tracking. The font is DejaVu Sans Mono when installed, else the
   system monospace font.
-- `img/`: screenshots of the real OS copied from `docs/` (`m*.png`), the tabi
-  browser mockup (`mockup-tabi.jpg`, labelled as a mockup on the page),
-  the logo (`logo.svg`) and the favicon (`favicon.svg`).
+- `img/`: screenshots of the real OS copied from `docs/`, the logo (`logo.svg`)
+  and the favicon (`favicon.svg`).
 
-The text comes from the main `README.md` and
-`docs/superpowers/specs/2026-12-16-jiro-roadmap.md`: when a milestone lands,
+The page forbids all scripts and anything from another site (its
+Content-Security-Policy): keep it so.
+
+The text comes from the main `README.md`: when a milestone lands,
 update the `>status` and `>roadmap` sections, and copy its screenshot into `img/`.

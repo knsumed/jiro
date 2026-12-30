@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>arcane — an operating system written from scratch</title>
 <meta name="description" content="arcane is a hobby operating system written from scratch for x86_64. Not based on Linux, Unix or BSD: its own bootloader, kernel, terminal, shell, language, file system and desktop.">
@@ -59,7 +61,7 @@
 <svg class="hero-logo" role="img" aria-label="arcane logo"><use href="#logo"/></svg>
 <h1 class="dm">arcane</h1>
 <p class="tag">An operating system written from scratch. <br>Not based on Linux, Unix or BSD.</p>
-<p class="lead">Its own bootloader, kernel, terminal, shell, programming language, file system and desktop. x86_64, tested in QEMU, and it boots on UEFI PCs from a USB stick.</p>
+<p class="lead">Its own bootloader, kernel, terminal, shell, programming language, file system and desktop. For x86_64 PCs, from an ISO on a USB stick or in a virtual machine. Tested in QEMU; real PCs are next.</p>
 <div class="btns">
 <a class="btn btn-red" href="#try">&gt; try it in QEMU</a>
 <a class="btn" href="https://github.com/knsumed/jiro">source on GitHub</a>
@@ -78,12 +80,12 @@
 <h2 class="dm">&gt;what it is</h2>
 <div class="cols">
 <div>
-<p>arcane is a hobby operating system for x86_64 PCs. Every part of it is written for arcane: nothing comes from Linux, Unix or BSD, and there is no POSIX layer underneath.</p>
+<p>arcane is a hobby operating system for x86_64 PCs. Every part of it is written for arcane: it is not built on Linux, Unix or BSD. A separate part of its kernel runs programs made for Linux, unchanged.</p>
 <p>It starts from its own bootloader, <b>arcane-boot</b> (BIOS and UEFI), which loads <b>jinxed</b>, the kernel, written in Rust with <code>no_std</code>. On top of it run <b>jyu</b>, the terminal that replaces the tty, and <b>jsh</b>, the shell.</p>
 </div>
 <div>
 <p>Programs are written in <b>jinx-lang</b> (<code>jl</code>), arcane's own compiled language, whose compiler <b>jlc</b> compiles itself, inside arcane too. Files live on <b>jfs</b>, arcane's own file system, and <b>hajime</b>, the init, runs the services.</p>
-<p>There is a desktop with a taskbar, windows and a mouse, a login screen, an installer, sound, and <code>jfetch</code>. All of it under the MIT licence.</p>
+<p>There is a desktop in two looks, a login screen, an installer, a web browser, a file manager, an editor, sound, Wi-Fi and Bluetooth. arcane's own code is under the MIT licence.</p>
 </div>
 </div>
 </section>
@@ -96,24 +98,40 @@
 
 <div class="gallery">
 <figure class="shot wide">
-<a href="img/m11-uefi-1080p.png"><img src="img/m11-uefi-1080p.png" width="1920" height="1080" loading="lazy" alt="The arcane desktop at 1920x1080, booted through UEFI"></a>
-<figcaption><span>the desktop at 1920x1080, booted through UEFI: drawn by jinxed, with jyu in a window</span><span>M11</span></figcaption>
+<a href="img/glass-files.png"><img src="img/glass-files.png" width="1280" height="800" loading="lazy" alt="The file manager of arcane in the glass look, over the rose wallpaper"></a>
+<figcaption><span>files, in the glass look</span><span>M54</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/glass-settings.png"><img src="img/glass-settings.png" width="1280" height="800" loading="lazy" alt="The settings window in the glass look"></a>
+<figcaption><span>settings</span><span>M54</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/glass-tabi.png"><img src="img/glass-tabi.png" width="1280" height="800" loading="lazy" alt="tabi, the web browser of arcane"></a>
+<figcaption><span>tabi, the web browser, written from scratch</span><span>M54</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/glass-paint.png"><img src="img/glass-paint.png" width="1280" height="800" loading="lazy" alt="paint in the glass look"></a>
+<figcaption><span>paint, a jinx-lang program</span><span>M54</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/m53-terminal.png"><img src="img/m53-terminal.png" width="1280" height="800" loading="lazy" alt="The jyu terminal with a full-screen Linux program"></a>
+<figcaption><span>jyu, a real terminal for Linux programs</span><span>M53</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/m20-jifox-page.png"><img src="img/m20-jifox-page.png" width="1280" height="800" loading="lazy" alt="Firefox showing a page on arcane"></a>
+<figcaption><span>jifox: the real Firefox, unchanged</span><span>M20</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/m24-d3d11.png"><img src="img/m24-d3d11.png" width="1280" height="800" loading="lazy" alt="A Direct3D 11 window on arcane"></a>
+<figcaption><span>Direct3D 11, through Wine and DXVK</span><span>M24</span></figcaption>
+</figure>
+<figure class="shot">
+<a href="img/m53-store.png"><img src="img/m53-store.png" width="1280" height="800" loading="lazy" alt="The store window, with applications from Flathub"></a>
+<figcaption><span>store, for applications from Flathub</span><span>M53</span></figcaption>
 </figure>
 <figure class="shot">
 <a href="img/m12-login.png"><img src="img/m12-login.png" width="1280" height="800" loading="lazy" alt="The arcane login screen: a password box under the logo, restart and shut down below"></a>
-<figcaption><span>the login screen</span><span>M12</span></figcaption>
-</figure>
-<figure class="shot">
-<a href="img/m12-installer.png"><img src="img/m12-installer.png" width="1280" height="800" loading="lazy" alt="The arcane installer, step 2 of 4: the account"></a>
-<figcaption><span>the installer</span><span>M12</span></figcaption>
-</figure>
-<figure class="shot">
-<a href="img/m10-paint.png"><img src="img/m10-paint.png" width="1280" height="800" loading="lazy" alt="paint, an jinx-lang program, in its own window over jyu"></a>
-<figcaption><span>paint, an jinx-lang program in a window</span><span>M10</span></figcaption>
-</figure>
-<figure class="shot">
-<a href="img/m12-jfetch.png"><img src="img/m12-jfetch.png" width="1280" height="800" loading="lazy" alt="jfetch in jyu, showing the arcane logo in ASCII and the system, in a blue accent colour"></a>
-<figcaption><span>jfetch, with a blue accent colour</span><span>M12</span></figcaption>
+<figcaption><span>the login screen, in the classic look</span><span>M56</span></figcaption>
 </figure>
 </div>
 
@@ -147,21 +165,23 @@
 <div class="tb"><span class="sq"></span>jyu — pieces</div>
 <dl class="pieces">
 <div><dt>arcane-boot</dt><dd class="k">bootloader</dd><dd>BIOS and UEFI (<code>BOOTX64.EFI</code>). Loads jinxed in 64-bit mode; on UEFI it takes the screen at its own resolution through GOP, from 800x600 to 3840x2400.</dd></div>
-<div><dt>jinxed</dt><dd class="k">kernel</dd><dd>x86_64, Rust, <code>no_std</code>. Its own 4 KiB page tables, a task per program with its own address space, a 10 ms timer so every program gets its turn, syscalls on <code>int 0x4a</code>, programs in ring 3. Its own drivers: ATA disk, AC'97 sound, PS/2 and USB (xHCI) keyboard and mouse, Bochs and GOP framebuffers.</dd></div>
+<div><dt>jinxed</dt><dd class="k">kernel</dd><dd>x86_64, Rust, <code>no_std</code>, no outside code. A task per program with its own address space, programs in ring 3, on up to 64 CPUs. Its own drivers: SATA, NVMe, USB, network and Wi-Fi cards, Bluetooth, sound, touchpads, webcams. No memory is written and run at once.</dd></div>
 <div><dt>jyu</dt><dd class="k">terminal</dd><dd>Replaces the tty. Line editing, a 1000-line history, Tab completion, Ctrl+C, Ctrl+L, scrolling. In text mode or in a window on the desktop.</dd></div>
-<div><dt>jsh</dt><dd class="k">shell</dd><dd><code>ls cat cd where run go tasks stop write add make delete move disk services start volume</code> and more, with Tab completion of commands and paths.</dd></div>
+<div><dt>jsh</dt><dd class="k">shell</dd><dd>The commands of Linux and Windows both work: <code>ls</code> or <code>dir</code>, <code>cp</code> or <code>copy</code>. Pipes, files, wildcards, variables, and Tab completion.</dd></div>
 <div><dt>jinx-lang</dt><dd class="k">language, jl</dd><dd>A compiled language: <code>int</code>, <code>bool</code>, <code>text</code>, <code>bytes</code>, functions, globals, constants. Built-ins for files, tasks, sound and windows.</dd></div>
 <div><dt>jlc</dt><dd class="k">compiler</dd><dd>Written in jinx-lang and compiles itself to itself. The first compiler, in Rust, is kept as stage 0: both make the same bytes.</dd></div>
 <div><dt>.jx</dt><dd class="k">programs</dd><dd>The binary format: a 32-byte header (magic <code>JX 01 00</code>), then the image, loaded at <code>0x4000_0000</code>. A crashing program is stopped and arcane keeps going.</dd></div>
 <div><dt>jfs</dt><dd class="k">file system</dd><dd>A text superblock and a plain-text file table. A write never overwrites live data: new content goes to free sectors, then the table is rewritten.</dd></div>
 <div><dt>hajime</dt><dd class="k">init</dd><dd>始め, "beginning". A service is one text file: <code>start at boot</code>, <code>restart on crash</code>, and a log in <code>/arcane/system/logs</code>.</dd></div>
-<div><dt>sound</dt><dd class="k">AC'97</dd><dd>Every program that plays gets its own stream; jinxed mixes up to 8 at once. <code>beep</code>, <code>tune</code>, <code>play</code>.</dd></div>
-<div><dt>desktop</dt><dd class="k">jinxed draws it</dd><dd>Wallpaper, icons, a taskbar with the arcane menu, clock and volume, windows to move, raise, minimize and close. The red can be any colour: <code>accent 3a7bd5</code>.</dd></div>
+<div><dt>sound</dt><dd class="k">mixer</dd><dd>The sound cards of PCs (HD Audio, AC'97), USB and Bluetooth. Every program that plays gets its own stream; jinxed mixes them.</dd></div>
+<div><dt>desktop</dt><dd class="k">jinxed draws it</dd><dd>A classic look and a glass one, windows that snap, several desktops, notifications, a control centre. In English, French, Spanish and German.</dd></div>
+<div><dt>tabi</dt><dd class="k">web browser</dd><dd>Its own HTML and CSS engine, TLS 1.3 written from scratch, search, and an ad blocker with EasyList and uBlock's lists. No JavaScript: jifox, the real Firefox, is there for that.</dd></div>
+<div><dt>Linux programs</dt><dd class="k">a part of jinxed</dd><dd>Programs for Linux run unchanged: Python, git, gcc, Firefox, Flatpak applications from Flathub, and Windows programs through Wine.</dd></div>
 <div><dt>login</dt><dd class="k">one account</dd><dd>The password is salted and hashed (PBKDF2-HMAC-SHA256, 200 000 rounds). Programs and jsh cannot read the account file.</dd></div>
-<div><dt>installer</dt><dd class="k">four steps</dd><dd>disk, account, install, done. Puts arcane from the USB stick on an ATA disk: an EFI partition and jfs.</dd></div>
+<div><dt>installer</dt><dd class="k">five steps</dd><dd>Region, disk, account, install, done. On SATA, NVMe or USB disks, on UEFI PCs. An arcane already there can be updated, with its files kept.</dd></div>
 <div><dt>jfetch</dt><dd class="k">neofetch-like</dd><dd>The logo and the system in jyu. <code>neofetch</code> and <code>fastfetch</code> work too.</dd></div>
 </dl>
-<div class="sbar"><span>jinxed · jsh</span><span>14 pieces</span></div>
+<div class="sbar"><span>jinxed · jsh</span><span>16 pieces</span></div>
 </div>
 
 <div class="cols code-cols">
@@ -216,22 +236,19 @@ file 258 271 /arcane/home/welcome.txt</pre>
 <section id="status" class="sec">
 <p class="label">&gt;status</p>
 <h2 class="dm">&gt;milestones</h2>
-<p class="note">arcane 0.1. Thirteen milestones done, from the first boot to an installer.</p>
+<p class="note">arcane 0.1. All of it tried in QEMU; the drivers for real hardware have not met a real PC yet.</p>
 <ol class="ms">
-<li><b>M0</b><span class="ok">done</span><p>arcane-boot loads jinxed in 64-bit mode.</p></li>
-<li><b>M1</b><span class="ok">done</span><p>Memory map, frame allocator, jinxed's own page tables, IDT and the panic screen.</p></li>
-<li><b>M2</b><span class="ok">done</span><p>jyu, the terminal: keyboard, line editing, history, Tab completion.</p></li>
-<li><b>M3</b><span class="ok">done</span><p>jsh, the shell, over the <code>/arcane</code> tree.</p></li>
-<li><b>M4</b><span class="ok">done</span><p>Programs: jlc stage 0 makes <code>.jx</code> files, run in ring 3 with syscalls. <em>v0.1</em></p></li>
-<li><b>M5</b><span class="ok">done</span><p>jfs on disk, with jinxed's own ATA driver. Files survive reboots.</p></li>
-<li><b>M6</b><span class="ok">done</span><p>jinx-lang compiles itself, inside arcane too.</p></li>
-<li><b>M7</b><span class="ok">done</span><p>Several programs at once, each in its own address space.</p></li>
-<li><b>M8</b><span class="ok">done</span><p>Services: hajime, a stupidly simple systemd.</p></li>
-<li><b>M9</b><span class="ok">done</span><p>Sound: AC'97, up to 8 streams mixed.</p></li>
-<li><b>M10</b><span class="ok">done</span><p>The desktop, the mouse, and windows for programs.</p></li>
-<li><b>M11</b><span class="ok">done</span><p>Real PCs: UEFI, an ISO for a USB stick or Ventoy, USB keyboards and mice.</p></li>
-<li><b>M12</b><span class="ok">done</span><p>The login screen, the installer, the accent colour and jfetch.</p></li>
-<li class="next"><b>M13</b><span class="pl">planned</span><p>Settings. See the <a href="#roadmap">roadmap</a>.</p></li>
+<li><b>M0–M4</b><span class="ok">done</span><p>The bootloader, the kernel, jyu, jsh, and the first programs. <em>v0.1</em></p></li>
+<li><b>M5–M8</b><span class="ok">done</span><p>jfs on disk, jinx-lang compiles itself, several programs at once, services.</p></li>
+<li><b>M9–M13</b><span class="ok">done</span><p>Sound, the desktop, UEFI and USB sticks, the login screen, the installer, settings.</p></li>
+<li><b>M14–M16</b><span class="ok">done</span><p>The network, TLS 1.3, and tabi, the web browser.</p></li>
+<li><b>M17–M24</b><span class="ok">done</span><p>Linux programs, Wayland, Firefox, Vulkan, Wine and Direct3D 11.</p></li>
+<li><b>M25–M33</b><span class="ok">done</span><p>SATA and NVMe disks, more network cards, USB hubs and sticks.</p></li>
+<li><b>M34–M47</b><span class="ok">done</span><p>A shell to use like Linux or Windows, files, edit, view, exFAT, updates that keep your files.</p></li>
+<li><b>M48–M52</b><span class="ok">done</span><p>The internet over USB, Realtek's network cards, Flatpak applications.</p></li>
+<li><b>M53–M54</b><span class="ok">done</span><p>Battery, NTFS and ext4 (read only), IPv6, a firewall, suspend, four languages, the glass look, Bluetooth and Wi-Fi.</p></li>
+<li><b>M55</b><span class="ok">done</span><p>Several CPUs, Bluetooth headphones, touchpads, music, monitor and calc.</p></li>
+<li><b>M56</b><span class="ok">done</span><p>Webcams, more Wi-Fi cards, drivers for laptops and docks, and a desktop two to three times faster to draw.</p></li>
 </ol>
 </section>
 
@@ -243,7 +260,7 @@ file 258 271 /arcane/home/welcome.txt</pre>
 
 <div class="term win">
 <div class="tb"><span class="sq"></span>build and run</div>
-<pre class="code"><span class="p">$ </span>git clone https://github.com/knsumed/jiro &amp;&amp; cd arcane
+<pre class="code"><span class="p">$ </span>git clone https://github.com/knsumed/jiro &amp;&amp; cd jiro
 <span class="p">$ </span>rustup target add x86_64-unknown-none x86_64-unknown-uefi
 <span class="p">$ </span>tools/build.sh      <span class="c"># build/arcane.img, build/arcane-disk.img, build/arcane.iso</span>
 <span class="p">$ </span>tools/run-qemu.sh   <span class="c"># boots in a QEMU window, on the desktop</span></pre>
@@ -279,13 +296,13 @@ Hello arcane
 
 <p class="sub">&gt;on a USB stick</p>
 <div class="usb">
-<p><code>tools/build.sh</code> also makes <code>build/arcane.iso</code>. It needs a UEFI PC with Secure Boot off; it does not boot in legacy BIOS mode.</p>
+<p><code>tools/build.sh</code> also makes <code>build/arcane.iso</code>. It starts on UEFI PCs (Secure Boot off) and in BIOS mode; the installer needs UEFI.</p>
 <ul class="dash">
 <li><b>Ventoy:</b> copy <code>build/arcane.iso</code> to the stick and pick it in the Ventoy menu.</li>
 <li><b>A stick of its own:</b> <code>dd if=build/arcane.iso of=/dev/sdX bs=4M</code> (this erases the stick).</li>
 <li><b>QEMU with UEFI:</b> <code>qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/arcane.iso -m 512</code></li>
 </ul>
-<p class="warn"><span class="sq"></span>Not there yet on real PCs: USB hubs, SATA and NVMe disks, network. From the stick, what you change is lost at power off until arcane is installed, and the installer only knows ATA (IDE) disks for now.</p>
+<p class="warn"><span class="sq"></span>Not tried on real PCs yet. Try it without installing first: what you change is then lost at power off. Do not install it on a disk you need.</p>
 </div>
 </section>
 
@@ -293,18 +310,13 @@ Hello arcane
 <section id="roadmap" class="sec">
 <p class="label">&gt;roadmap</p>
 <h2 class="dm">&gt;what comes next</h2>
-<p class="note">Native first: arcane gets its own, stupidly simple versions of what Linux desktops use. Nothing below exists yet.</p>
+<p class="note">None of this is done yet.</p>
 <ol class="ms road">
-<li><b>M13</b><span class="pl">planned</span><p><strong>settings.</strong> Appearance (dark and light themes, the accent colour, fonts, text size, scale, wallpapers), display, sound, drivers, account, keyboard and mouse, date and time, power, services, about.</p></li>
-<li><b>M14–17</b><span class="pl">planned</span><p><strong>network and tabi, the web browser.</strong> A network card driver, IP, TCP, DNS, TLS, then tabi with its own small HTML/CSS engine, search with DuckDuckGo or arcane search, and an ad blocker using EasyList.</p></li>
-<li><b>disks</b><span class="pl">planned</span><p><strong>SATA (AHCI) and NVMe</strong>, so the installer can put arcane on a real PC's disk.</p></li>
-<li><b>later</b><span class="pl">planned</span><p>USB storage, Bluetooth, 3D, and a Linux compatibility layer, a separate part of jinxed in the way of Fuchsia's Starnix. It never replaces the arcane parts. Then NVIDIA drivers on top of it.</p></li>
+<li><b>real PCs</b><span class="pl">planned</span><p><strong>the first one is a ThinkPad T480s.</strong> What does not work there comes first.</p></li>
+<li><b>Wi-Fi</b><span class="pl">planned</span><p><strong>faster:</strong> wider channels, 802.11ac and ax.</p></li>
+<li><b>printing</b><span class="pl">planned</span><p><strong>printers,</strong> and PDF files in view.</p></li>
+<li><b>files</b><span class="pl">planned</span><p><strong>a bin</strong> for what is deleted, and sorting by column.</p></li>
 </ol>
-<figure class="shot win mock">
-<div class="tb"><span class="sq"></span>tabi — mockup</div>
-<a href="img/mockup-tabi.jpg"><img src="img/mockup-tabi.jpg" width="1280" height="800" loading="lazy" alt="Mockup of tabi, the planned arcane web browser"></a>
-<figcaption><span>tabi, the planned web browser: a design mockup, not a screenshot</span><span class="pl">planned</span></figcaption>
-</figure>
 </section>
 
 </main>
