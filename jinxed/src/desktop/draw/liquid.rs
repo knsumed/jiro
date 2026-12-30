@@ -55,9 +55,8 @@ struct Room {
     scratch: Scratch,
     kept: [Kept; KEPT],
     sheets: [Sheet; SHEETS],
-    /// Where the sheets are, one after the other, and how much is used.
+    /// Where the sheets are.
     room: &'static mut [Color],
-    used: usize,
 }
 
 /// The dock's or a menu's glass without what is on it, from `at` in `room`.
@@ -76,7 +75,7 @@ impl Room {
         let (kept, room) = kept.split_at_mut(KEPT * one);
         let mut parts = kept.chunks_mut(one.max(1));
         let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
-        Room { scratch: Scratch::new(scratch), kept, sheets: [Sheet { r: Rect::EMPTY, at: 0 }; SHEETS], room, used: 0 }
+        Room { scratch: Scratch::new(scratch), kept, sheets: [Sheet { r: Rect::EMPTY, at: 0 }; SHEETS], room }
     }
 }
 
@@ -118,9 +117,6 @@ impl Kit {
         for s in room.sheets.iter_mut().filter(|s| !d.sheet_holds(s.r)) {
             s.r = Rect::EMPTY;
         }
-        if room.sheets.iter().all(|s| s.r.is_empty()) {
-            room.used = 0;
-        }
         d.fresh();
     }
 
@@ -142,16 +138,21 @@ impl Kit {
         }
         self.pane(c, r, p);
         let room = &mut *self.room.borrow_mut();
+        let old = room.sheets;
         let Some(s) = room.sheets.iter_mut().find(|s| s.r.is_empty()) else { return };
         if r.intersect(c.clip()) != r {
             return;
         }
-        let Some(px) = room.room.get_mut(room.used..room.used + n) else { return };
+        // The first room between those that are kept, or after them.
+        let taken = |s: &Sheet| (s.r.w * s.r.h) as usize;
+        let free = |&at: &usize| old.iter().all(|s| s.r.is_empty() || at + n <= s.at || s.at + taken(s) <= at);
+        let ends = old.iter().filter(|s| !s.r.is_empty()).map(|s| s.at + taken(s));
+        let Some(at) = core::iter::once(0).chain(ends).filter(free).min() else { return };
+        let Some(px) = room.room.get_mut(at..at + n) else { return };
         for (to, y) in px.chunks_exact_mut(r.w.max(1) as usize).zip(r.y..) {
             to.copy_from_slice(&c.row(y)[r.x as usize..r.right() as usize]);
         }
-        *s = Sheet { r, at: room.used };
-        room.used += n;
+        *s = Sheet { r, at };
     }
 
     /// Is `w`'s glass, drawn before, still right?

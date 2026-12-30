@@ -129,6 +129,43 @@ impl Rect {
     }
 }
 
+/// What is to be drawn: a few rectangles, so that two small changes far
+/// apart do not take all that is between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region([Rect; 6]);
+
+impl Region {
+    pub const EMPTY: Region = Region([Rect::EMPTY; 6]);
+
+    pub fn is_empty(&self) -> bool {
+        self.iter().next().is_none()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.0.iter().copied().filter(|r| !r.is_empty())
+    }
+
+    /// `r` too. Two are one where that is no more to draw, or where there is
+    /// no room for both.
+    pub fn add(&mut self, mut r: Rect) {
+        let area = |r: Rect| r.w as i64 * r.h as i64;
+        while !r.is_empty() {
+            let more = |o: &Rect| if o.is_empty() { 0 } else { area(o.union(r)) - area(*o) - area(r) };
+            // Never empty itself: there are six.
+            let Some(near) = self.0.iter_mut().min_by_key(|o| (more(o), o.is_empty())) else { return };
+            if near.is_empty() {
+                *near = r;
+                return;
+            }
+            r = r.union(core::mem::take(near));
+        }
+    }
+
+    pub fn all(&self) -> Rect {
+        self.iter().fold(Rect::EMPTY, |a, r| a.union(r))
+    }
+}
+
 /// 8-bit coverage, `w` x `h`.
 #[derive(Clone, Copy)]
 pub struct Mask<'a> {

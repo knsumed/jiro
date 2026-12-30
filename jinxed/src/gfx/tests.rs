@@ -363,3 +363,24 @@ fn mixing_two_colours_at_once_is_as_one_by_one() {
         }
     }
 }
+
+#[test]
+fn a_region_holds_all_that_was_added() {
+    let mut r = Region::EMPTY;
+    r.add(Rect::EMPTY);
+    assert!(r.is_empty());
+    let (a, b) = (Rect::new(0, 0, 1280, 30), Rect::new(300, 700, 600, 80));
+    for p in [a, b] {
+        r.add(p);
+    }
+    assert_eq!(r.iter().count(), 2, "far apart");
+    r.add(Rect::new(310, 710, 20, 20));
+    assert_eq!(r.iter().count(), 2, "in one already");
+    assert_eq!(r.all(), a.union(b));
+    // More than there is room for.
+    let all: Vec<Rect> = (0..40).map(|i| Rect::new(i * 97 % 1200, i * 61 % 700, 10 + i, 20)).collect();
+    all.iter().for_each(|&p| r.add(p));
+    for p in all.iter().chain([&a, &b]) {
+        assert!(r.iter().any(|q| q.intersect(*p) == *p), "{p:?}");
+    }
+}

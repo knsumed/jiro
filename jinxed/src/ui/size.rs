@@ -129,7 +129,7 @@ pub(super) fn change(ui: &mut Ui, w: i32, h: i32) -> Result<(), &'static str> {
     compositor::screen_changed();
     ui.pointer_drawn = Rect::EMPTY;
     // Parts of the old one.
-    ui.pending = Rect::EMPTY;
+    ui.pending = Region::EMPTY;
     let _ = writeln!(log, "screen: {w}x{h} now");
     Ok(())
 }

@@ -11,7 +11,7 @@ pub mod draw;
 pub mod event;
 
 use crate::appearance::glass;
-use crate::gfx::{self, Rect};
+use crate::gfx::{self, Rect, Region};
 use crate::launchers;
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
 use lang::t;
@@ -681,15 +681,15 @@ pub struct Desktop {
     left: bool,
     right: bool,
     pub pointer: (i32, i32),
-    damage: Rect,
-    /// Glass: what changed only in jyu's text.
-    cells: Rect,
+    damage: Region,
+    /// Glass: what changed on or above the windows (`changed_from`).
+    cells: Region,
     /// Glass: the windows (a bit for each slot) with something new under
     /// their pane.
     stale: u32,
     /// Glass: where something changed that may be under a sheet, and what
     /// changed on sheets (which one, and where) with nothing under them.
-    beneath: Rect,
+    beneath: Region,
     on_sheets: [(Rect, Rect); 4],
     /// The taskbar's settings.
     pub bar: Config,
@@ -732,10 +732,10 @@ impl Desktop {
             left: false,
             right: false,
             pointer: (w() / 2, h() / 2),
-            damage: Rect::EMPTY,
-            cells: Rect::EMPTY,
+            damage: Region::EMPTY,
+            cells: Region::EMPTY,
             stale: 0,
-            beneath: Rect::EMPTY,
+            beneath: Region::EMPTY,
             on_sheets: [(Rect::EMPTY, Rect::EMPTY); 4],
             bar: Config::new(),
             revealed: false,
@@ -750,30 +750,54 @@ impl Desktop {
     }
 
     /// What needs drawing again since the last call.
-    pub fn take_damage(&mut self) -> Rect {
+    pub fn take_damage(&mut self) -> Region {
         // The title and the cursor show which window has the keys.
         let focused = self.focused();
         if focused != self.lit {
             for id in [core::mem::replace(&mut self.lit, focused), focused].into_iter().flatten() {
                 if let Some(area) = self.get(id).filter(|w| w.shows()).map(|w| w.area()) {
-                    self.damage(area);
+                    self.changed_from(self.level(id), area);
                 }
             }
             // The top bar has its name.
-            self.damage(self.layout().top);
+            self.damage_above(self.layout().top);
         }
         if glass() {
-            let all = self.spread(0, self.damage);
-            self.beneath = self.beneath.union(all);
+            let damage = self.damage;
+            for r in damage.iter() {
+                self.spread(0, r);
+            }
         }
-        core::mem::replace(&mut self.damage, Rect::EMPTY)
+        core::mem::replace(&mut self.damage, Region::EMPTY)
+    }
+
+    /// Where `id` is among the windows, from the lowest.
+    fn level(&self, id: u32) -> usize {
+        self.windows().position(|w| w.id == id).unwrap_or(0)
+    }
+
+    /// `r` changed in the windows from the one at `from` up (`level`), or
+    /// over them all: the glass of those under them is as it was.
+    fn changed_from(&mut self, from: usize, r: Rect) {
+        if !glass() {
+            return self.damage(r);
+        }
+        let r = r.intersect(Rect::new(0, 0, w(), h()));
+        self.cells.add(r);
+        self.spread(from, r);
+    }
+
+    /// `r` changed over the windows (the bar, a menu, a toast), perhaps
+    /// under another of these.
+    pub fn damage_above(&mut self, r: Rect) {
+        self.changed_from(MAX_WINDOWS, r);
     }
 
     /// Glass: `r` changed under the windows from `from` up (in the order
     /// they are drawn). A pane shows more than what is right behind it, so
     /// all of one over a change changes, and then the panes over that one.
-    /// Returns where something changed.
-    fn spread(&mut self, from: usize, mut r: Rect) -> Rect {
+    /// So may the sheets over them.
+    fn spread(&mut self, from: usize, mut r: Rect) {
         for &slot in &self.order[..self.count][from.min(self.count)..] {
             let Some(w) = &self.windows[slot] else { continue };
             if w.shows() && !w.pane().intersect(r).is_empty() {
@@ -781,18 +805,18 @@ impl Desktop {
                 self.stale |= 1 << slot;
             }
         }
-        r
+        self.beneath.add(r);
     }
 
     /// Glass: as `holds`, for a sheet (the dock, a menu) that was at `r`.
     pub fn sheet_holds(&self, r: Rect) -> bool {
-        self.beneath.intersect(r).is_empty() && self.on_sheets.iter().all(|&(on, what)| on == r || what.intersect(r).is_empty())
+        self.beneath.iter().all(|b| b.intersect(r).is_empty()) && self.on_sheets.iter().all(|&(on, what)| on == r || what.intersect(r).is_empty())
     }
 
     /// `r` changed on the sheet at `sheet` (and what sticks out of it).
     pub fn change_on(&mut self, sheet: Rect, r: Rect) {
         let free = self.on_sheets.iter_mut().find(|s| s.1.is_empty() || s.0 == sheet).filter(|_| glass());
-        let Some(s) = free else { return self.damage(r) };
+        let Some(s) = free else { return self.damage_above(r) };
         *s = (sheet, s.1.union(r));
         self.damage_over(r);
     }
@@ -806,14 +830,14 @@ impl Desktop {
     /// Glass: whoever keeps panes knows which are no longer right.
     pub fn fresh(&mut self) {
         self.stale = 0;
-        self.beneath = Rect::EMPTY;
+        self.beneath = Region::EMPTY;
         self.on_sheets = [(Rect::EMPTY, Rect::EMPTY); 4];
     }
 
     /// Glass: what changed on windows since the last call, and nothing
     /// under it.
-    pub fn take_cells(&mut self) -> Rect {
-        core::mem::replace(&mut self.cells, Rect::EMPTY)
+    pub fn take_cells(&mut self) -> Region {
+        core::mem::replace(&mut self.cells, Region::EMPTY)
     }
 
     /// Glass: `r`, larger until each pane it touches is whole in it: a pane
@@ -886,7 +910,7 @@ impl Desktop {
     }
 
     pub fn damage(&mut self, r: Rect) {
-        self.damage = self.damage.union(r.intersect(Rect::new(0, 0, w(), h())));
+        self.damage.add(r.intersect(Rect::new(0, 0, w(), h())));
     }
 
     /// All is drawn again, the panes that were kept too.
@@ -895,17 +919,26 @@ impl Desktop {
         self.damage(Rect::new(0, 0, w(), h()));
     }
 
-    /// The whole taskbar, shown or not.
-    fn damage_bar(&mut self) {
+    /// The whole taskbar, shown or not, and where it is with its shadow.
+    fn bar_area(&self) -> (Rect, Rect) {
         if glass() {
-            // With room for the shadow, and one launcher more than now.
-            let r = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar.inset(-halo(0) - 48);
-            self.damage(r);
-            return;
+            // With room for one launcher more than now.
+            let r = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar;
+            return (r, r.inset(-halo(0) - 48));
         }
         let b = taskbar::layout(&self.bar, w(), h(), true, 0).bar;
         // The corners of a rounded arcane button's accent line go past it.
-        self.damage(Rect::new(b.x - 1, b.y - 1, b.w + 2, b.h + 2));
+        (b, Rect::new(b.x - 1, b.y - 1, b.w + 2, b.h + 2))
+    }
+
+    fn damage_bar(&mut self) {
+        self.damage_above(self.bar_area().1);
+    }
+
+    /// What is on the taskbar changed, not its size.
+    fn marks_changed(&mut self) {
+        let (bar, area) = self.bar_area();
+        self.change_on(bar, area);
     }
 
     /// New taskbar settings: everything moves.
@@ -1034,7 +1067,7 @@ impl Desktop {
         self.count += 1;
         let frame = self.clamped(frame);
         self.windows[slot].as_mut().unwrap().frame = frame;
-        self.damage(self.windows[slot].unwrap().area());
+        self.changed_from(self.count - 1, self.windows[slot].unwrap().area());
         self.damage_bar();
         Some(id)
     }
@@ -1065,7 +1098,7 @@ impl Desktop {
         let w = self.windows[slot].as_mut().unwrap();
         w.sizable = true;
         let bar = w.title_bar();
-        self.damage(bar);
+        self.changed_from(self.level(id) + 1, bar);
     }
 
     /// `id` is glass all over from now on.
@@ -1074,7 +1107,7 @@ impl Desktop {
         let w = self.windows[slot].as_mut().unwrap();
         w.clear = true;
         let area = w.area();
-        self.damage(area);
+        self.changed_from(self.level(id), area);
     }
 
     /// The size `id`'s owner was asked to draw it at.
@@ -1156,8 +1189,7 @@ impl Desktop {
     /// The preview at `p` comes or goes: over the windows, under the sheets.
     fn preview_changed(&mut self, p: Part) {
         let r = self.part(p);
-        self.damage_over(r);
-        self.beneath = self.beneath.union(r);
+        self.damage_above(r);
     }
 
     /// The window dragged as `d` is let go of.
@@ -1215,6 +1247,7 @@ impl Desktop {
         let id = self.add(owner, kind, title, w, h)?;
         if let Some(at) = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| Some(w.id) == top)) {
             self.order[at..self.count].rotate_right(1);
+            self.changed_from(at, self.get(id)?.area());
         }
         Some(id)
     }
@@ -1230,7 +1263,7 @@ impl Desktop {
     /// Takes the window away.
     pub fn remove(&mut self, id: u32) {
         let Some(slot) = self.slot(id) else { return };
-        self.damage(self.windows[slot].unwrap().area());
+        self.changed_from(self.level(id), self.windows[slot].unwrap().area());
         self.damage_bar();
         self.windows[slot] = None;
         let at = self.order[..self.count].iter().position(|&s| s == slot).unwrap();
@@ -1305,10 +1338,12 @@ impl Desktop {
             return;
         }
         w.minimized = false;
+        let area = w.area();
+        // Those it was under, and itself.
+        self.changed_from(at, area);
         self.order.copy_within(at + 1..self.count, at);
         self.order[self.count - 1] = slot;
-        self.damage(self.windows[slot].unwrap().area());
-        self.damage_bar();
+        self.marks_changed();
     }
 
     /// Alt+Tab, `n` being the Tabs since Alt went down: the window before
@@ -1336,8 +1371,8 @@ impl Desktop {
             let w = self.windows[slot].as_mut().unwrap();
             w.minimized = true;
             let area = w.area();
-            self.damage(area);
-            self.damage_bar();
+            self.changed_from(self.level(id), area);
+            self.marks_changed();
         }
     }
 
@@ -1354,14 +1389,7 @@ impl Desktop {
             if w.shows() {
                 let c = w.content();
                 let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
-                if glass() {
-                    self.cells = self.cells.union(r);
-                    let at = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| w.id == id));
-                    let all = self.spread(at.map_or(0, |at| at + 1), r);
-                    self.beneath = self.beneath.union(all);
-                } else {
-                    self.damage(r);
-                }
+                self.changed_from(self.level(id) + 1, r);
             }
         }
     }
@@ -1372,9 +1400,9 @@ impl Desktop {
         let w = self.windows[slot].as_mut().unwrap();
         w.title = Title::new(title);
         let r = w.title_bar();
-        self.damage(r);
-        self.damage(self.layout().top);
-        self.damage_bar();
+        self.changed_from(self.level(id) + 1, r);
+        self.damage_above(self.layout().top);
+        self.marks_changed();
     }
 
     /// Gives `id` a content of `w` x `h` (as `app_size` makes it fit); its
@@ -1388,7 +1416,7 @@ impl Desktop {
         let at = asked.map_or(old.frame, |a| a.0);
         let frame = self.clamped(Rect::new(at.x, at.y, w + 2, h + title_h() + 3));
         if frame != old.frame {
-            self.damage(old.area());
+            self.changed_from(self.level(id), old.area());
             let new = self.windows[slot].as_mut().unwrap();
             new.frame = frame;
             new.asked = None;
@@ -1396,7 +1424,7 @@ impl Desktop {
             let part = asked.and_then(|a| a.1);
             new.before = part.map(|_| old.before.unwrap_or(old.frame));
             new.part = part.unwrap_or_default();
-            self.damage(self.windows[slot].unwrap().area());
+            self.changed_from(self.level(id), self.windows[slot].unwrap().area());
         }
         Some((w, h))
     }
@@ -1424,7 +1452,7 @@ impl Desktop {
 
     /// `r` changed over all that is on the desktop: no pane under it did.
     pub fn damage_over(&mut self, r: Rect) {
-        self.cells = self.cells.union(r.intersect(Rect::new(0, 0, w(), h())));
+        self.cells.add(r.intersect(Rect::new(0, 0, w(), h())));
     }
 
     /// The screen has another size (`set_size`): what is open closes,
@@ -1453,8 +1481,8 @@ impl Desktop {
             let (w, h) = inside(to);
             Some(Action::Size { id: win.id, w, h, full })
         });
-        self.damage = Rect::EMPTY;
-        self.cells = Rect::EMPTY;
+        self.damage = Region::EMPTY;
+        self.cells = Region::EMPTY;
         self.stale = !0;
         self.damage(Rect::new(0, 0, w(), h()));
         asks
@@ -1475,10 +1503,10 @@ impl Desktop {
             self.menu_open = open;
             self.hover = None;
             let m = self.menu().0;
-            self.damage(m.inset(-halo(7)));
+            self.damage_above(m.inset(-halo(7)));
             // The rose is lit while its menu is open.
-            self.damage(self.layout().top);
-            self.damage_bar();
+            self.damage_above(self.layout().top);
+            self.marks_changed();
         }
     }
 
@@ -1494,18 +1522,18 @@ impl Desktop {
     /// The name by the launcher under the pointer comes or goes.
     fn damage_tip(&mut self) {
         if let Some(i) = self.hover_launcher.filter(|_| glass()) {
-            let r = self.layout().hover_area(i);
-            self.damage(r);
+            let l = self.layout();
+            self.change_on(l.bar, l.hover_area(i));
         }
     }
 
     fn set_popup(&mut self, p: Option<Popup>) {
         self.damage_tip();
         if let Some(old) = self.popup {
-            self.damage(old.area());
+            self.damage_above(old.area());
         }
         if let Some(new) = p {
-            self.damage(new.area());
+            self.damage_above(new.area());
         }
         self.popup = p;
     }
@@ -1519,7 +1547,7 @@ impl Desktop {
             self.set_menu(false);
             self.set_popup(None);
             let e = self.edit_box().0;
-            self.damage(e.inset(-halo(6)));
+            self.damage_above(e.inset(-halo(6)));
             self.damage_bar();
         }
     }
@@ -1619,8 +1647,9 @@ impl Desktop {
                 let before = w.area();
                 w.frame = new;
                 let after = w.area();
-                self.damage(before);
-                self.damage(after);
+                for r in [before, after] {
+                    self.changed_from(self.level(d.id), r);
+                }
             }
             return Action::None;
         }

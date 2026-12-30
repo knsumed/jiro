@@ -16,7 +16,7 @@ use core::ptr::addr_of_mut;
 use jinxed::bootinfo::Framebuffer;
 use jinxed::desktop::draw;
 use jinxed::desktop::{self, fit_in, H, W};
-use jinxed::gfx::{Canvas, Rect};
+use jinxed::gfx::{Canvas, Rect, Region};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE, WRITE_COMBINE};
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
@@ -449,6 +449,14 @@ fn front() -> Canvas<'static> {
     // SAFETY: mapped in `init`, in every address space.
     let px = unsafe { core::slice::from_raw_parts_mut(f.front, f.stride * f.h) };
     Canvas::with_stride(px, f.w, f.h, f.stride)
+}
+
+/// Shows these of the back buffer: at once, where a device takes one.
+pub fn present_all(parts: &Region) {
+    if matches!(fb().way, Way::Virtio(_) | Way::Intel) {
+        return present(parts.all());
+    }
+    parts.iter().for_each(present);
 }
 
 /// Shows `r` of the back buffer.
