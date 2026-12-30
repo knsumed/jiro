@@ -133,7 +133,7 @@ impl firmware::Outside for Files {
 
 /// How long (us) jsh's task goes on with the loading at once: half a tick.
 /// An adapter takes hundreds of KiB in pieces of 252 bytes, each answered.
-const BURST_US: u64 = 5_000;
+const BURST_US: u64 = 500_000 / crate::arch::pit::HZ;
 
 impl State {
     /// Begins to hand the adapter its firmware.

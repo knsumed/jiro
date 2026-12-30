@@ -7,7 +7,7 @@ org 0x600
     mov ds, ax
     mov es, ax
     mov ss, ax
-    mov sp, 0x600
+    mov sp, 0x7C00
     mov si, 0x7C00
     mov di, 0x600
     mov cx, 256

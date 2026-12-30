@@ -306,3 +306,19 @@ fn glass_speed() {
         d.pointer(at.0 + i * 3, at.1 + i * 2, true, false, i as u64);
     });
 }
+
+#[test]
+fn a_preview_under_a_sheet_changes_its_glass() {
+    let (mut d, mut s) = start();
+    s.follow(&mut d);
+    let k = s.a.kit.as_ref().unwrap();
+    let bar = d.layout().bar;
+    let holds = |d: &Desktop| d.sheet_holds(bar);
+    assert!(k.lays(bar) && holds(&d));
+    d.preview_changed((0, 0));
+    let over = d.part((0, 0)).intersect(bar);
+    assert_eq!(holds(&d), over.is_empty());
+    let r = Rect::new(w() - 320, 60, 300, 80);
+    assert!(!d.sheet_holds(r));
+    set_glass(false);
+}

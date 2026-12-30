@@ -27,6 +27,8 @@ struct Clock {
     rate: u64,
     switches: u64,
     load: Load,
+    /// When it is looked at next.
+    look: u64,
 }
 
 static mut CLOCK: Clock = Clock {
@@ -38,6 +40,7 @@ static mut CLOCK: Clock = Clock {
     rate: 0,
     switches: 0,
     load: Load([0; 3]),
+    look: 0,
 };
 
 fn clock() -> &'static mut Clock {
@@ -82,7 +85,9 @@ pub fn joined() {
 pub fn tick(ms: u64) {
     let c = clock();
     c.rate = tsc().saturating_sub(c.start) / ms.max(1);
-    if ms % Load::EVERY_MS == 0 {
+    // (Not `ms % EVERY_MS == 0`: ticks that came late count as one.)
+    if ms >= c.look {
+        c.look = (ms / Load::EVERY_MS + 1) * Load::EVERY_MS;
         c.load.look(sched::running() as u64);
     }
 }

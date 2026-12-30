@@ -126,9 +126,9 @@ const ALIVE: u64 = 30_000;
 const WEAK: i32 = -70;
 const LOOK_BETTER: u64 = 60_000;
 const BETTER: i32 = 8;
-/// Rounds of the password's hash in a tick: 0.64 s for all, and the desktop
+/// Rounds of the password's hash in a tick (4 ms): 0.63 s for all, and the desktop
 /// goes on.
-const ROUNDS: u32 = 64;
+const ROUNDS: u32 = 26;
 /// The longest frame put together again from its pieces.
 const PIECES: usize = 2346;
 /// The longest token of an access point that has many to answer.

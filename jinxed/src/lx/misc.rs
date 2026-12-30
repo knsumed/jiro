@@ -175,7 +175,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             } else if a[1] == 0 {
                 0
             } else {
-                put(lx, root, a[1], &abi::timespec(10_000_000))
+                put(lx, root, a[1], &abi::timespec(1_000_000_000 / crate::arch::pit::HZ))
             }
         }
         nr::GETTIMEOFDAY => {

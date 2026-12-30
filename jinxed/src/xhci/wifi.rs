@@ -36,7 +36,7 @@ const AIR_PAGES: usize = AIR / PAGE as usize;
 /// The longest answer, and how long a tick waits for answers
 /// (0.1 ms each).
 const TOLD_MAX: usize = 64;
-const SPIN_POLLS: u32 = 20;
+const SPIN_POLLS: u32 = (2_000 / crate::arch::pit::HZ) as u32;
 /// Between two looks for the program on the disk, and between two times that
 /// the adapter is started again after a fault.
 const RETRY_MS: u64 = 3000;
@@ -44,8 +44,8 @@ const AGAIN_MS: u64 = 60_000;
 
 /// How long a tick may do what Realtek's chips ask for (µs): while one starts
 /// and later.
-const START_US: u64 = 4000;
-const WORK_US: u64 = 2000;
+const START_US: u64 = 400_000 / crate::arch::pit::HZ;
+const WORK_US: u64 = 200_000 / crate::arch::pit::HZ;
 
 /// An adapter with a driver, by its maker.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -26,8 +26,8 @@ use crate::{pci, sched};
 /// starts and later.
 const RETRY_MS: u64 = 3000;
 const AGAIN_MS: u64 = 60_000;
-const START_US: u64 = 4000;
-const WORK_US: u64 = 2000;
+const START_US: u64 = 400_000 / crate::arch::pit::HZ;
+const WORK_US: u64 = 200_000 / crate::arch::pit::HZ;
 
 struct Mine {
     dev: pci::Device,

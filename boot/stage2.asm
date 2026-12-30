@@ -161,6 +161,7 @@ stage2:
     add edi, 4
     dec ecx
     jnz .copy
+    sti
     add dword [dap_jinxed + 8], CHUNK
     sub word [left], CHUNK
     ja .load
@@ -287,12 +288,10 @@ load:
     pop edi
     pop ecx
     pop eax
-    mov word [dap_jinxed + 2], CHUNK / 4
     mov word [step], CHUNK / 4
     cmp word [SCRATCH + 0x18], 512
     jne .cd
     shl eax, 2
-    mov word [dap_jinxed + 2], CHUNK
     mov word [step], CHUNK
 .cd:
     mov [dap_jinxed + 8], eax
@@ -301,6 +300,8 @@ load:
 .again:
     push ecx
     push edi
+    mov ax, [step]              ; a BIOS writes there how many it read
+    mov [dap_jinxed + 2], ax
     mov si, dap_jinxed
     mov ah, 0x42
     mov dl, [boot_drive]
@@ -323,6 +324,7 @@ load:
     add edi, 4
     dec ecx
     jnz .copy
+    sti
     pop ecx
     movzx eax, word [step]
     add [dap_jinxed + 8], eax
@@ -401,7 +403,8 @@ screen:
     ret
 %endif
 
-; FS gets a 4 GiB limit: into protected mode, load it, and back.
+; FS gets a 4 GiB limit: into protected mode, load it, and back. No interrupts
+; from then on: a BIOS's may take the limit away.
 unreal:
     cli
     lgdt [gdt_ptr]
@@ -416,7 +419,6 @@ unreal:
     mov cr0, eax
     xor bx, bx
     mov fs, bx
-    sti
     ret
 
 disk_error:

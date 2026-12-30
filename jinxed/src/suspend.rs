@@ -217,6 +217,8 @@ fn sleep(others: u64) -> Result<u64, Why> {
     if slept {
         cpus::reset(others);
         serial::init();
+        // Its firmware may keep the devices from the memory again.
+        power::devices_free(&mut serial::Serial, crate::arch::intr::platform());
     }
     restore_pci();
     if let Some(c) = keys {

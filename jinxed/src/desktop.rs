@@ -790,7 +790,7 @@ impl Desktop {
     }
 
     /// `r` changed on the sheet at `sheet` (and what sticks out of it).
-    fn change_on(&mut self, sheet: Rect, r: Rect) {
+    pub fn change_on(&mut self, sheet: Rect, r: Rect) {
         let free = self.on_sheets.iter_mut().find(|s| s.1.is_empty() || s.0 == sheet).filter(|_| glass());
         let Some(s) = free else { return self.damage(r) };
         *s = (sheet, s.1.union(r));
@@ -818,7 +818,7 @@ impl Desktop {
 
     /// Glass: `r`, larger until each pane it touches is whole in it: a pane
     /// is drawn from all that is under it. Not a window's that is `kept`, nor
-    /// a sheet's that is `laid`; also those `over` the desktop.
+    /// a sheet's that is `laid`, nor of those `over` the desktop.
     pub fn grow(&self, r: Rect, over: &[Rect], kept: impl Fn(&Window) -> bool, laid: impl Fn(Rect) -> bool) -> Rect {
         let l = self.layout();
         let mut panes = [Rect::EMPTY; MAX_WINDOWS + 6];
@@ -845,7 +845,7 @@ impl Desktop {
         let screen = Rect::new(0, 0, w(), h());
         let mut r = r;
         loop {
-            let next = panes.iter().chain(over).map(|p| p.intersect(screen)).filter(|p| !p.intersect(r).is_empty()).fold(r, |r, p| r.union(p));
+            let next = panes.iter().chain(over.iter().filter(|p| !laid(**p))).map(|p| p.intersect(screen)).filter(|p| !p.intersect(r).is_empty()).fold(r, |r, p| r.union(p));
             if next == r {
                 return r;
             }
@@ -1153,11 +1153,18 @@ impl Desktop {
         self.drag.and_then(|d| d.part).map(|p| self.part(p))
     }
 
+    /// The preview at `p` comes or goes: over the windows, under the sheets.
+    fn preview_changed(&mut self, p: Part) {
+        let r = self.part(p);
+        self.damage_over(r);
+        self.beneath = self.beneath.union(r);
+    }
+
     /// The window dragged as `d` is let go of.
     fn dropped(&mut self, d: Drag) -> Action {
         let Some(w) = self.get(d.id).copied() else { return Action::None };
         if let Some(p) = d.part {
-            self.damage_over(self.part(p));
+            self.preview_changed(p);
             // It comes back to where it was dragged from, not to the edge.
             let slot = self.slot(d.id).unwrap();
             self.windows[slot].as_mut().unwrap().before.get_or_insert(d.from);
@@ -1602,7 +1609,7 @@ impl Desktop {
             let part = Self::edge(x, y).filter(|_| self.windows[slot].unwrap().sizable);
             if part != d.part {
                 for p in [d.part, part].into_iter().flatten() {
-                    self.damage_over(self.part(p));
+                    self.preview_changed(p);
                 }
                 self.drag = Some(Drag { part, ..d });
             }

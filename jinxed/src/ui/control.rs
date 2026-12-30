@@ -77,6 +77,9 @@ fn damage(ui: &mut Ui) {
     let v = view();
     let r = pane(&ui.desktop);
     let at = if r.is_empty() { r } else { r.inset(-ROUND) };
+    if !at.is_empty() && at == v.drawn {
+        return ui.desktop.change_on(r, r);
+    }
     ui.desktop.damage(core::mem::replace(&mut v.drawn, at));
     ui.desktop.damage(at);
 }

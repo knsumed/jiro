@@ -803,7 +803,10 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         None => {}
     }
     let (me, assets) = (&*ui, &ui.assets);
-    if overview::is_open() {
+    let clip = back.clip();
+    if assets.glass().is_some_and(|k| notes::panes(&ui.desktop).iter().any(|&p| k.lays(p) && p.intersect(clip) == clip)) {
+        // All of it is on glass that is kept.
+    } else if overview::is_open() {
         overview::draw(back, &ui.desktop);
     } else {
         draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| content(me, w, c));
@@ -1517,7 +1520,7 @@ pub fn shortcut(k: Key) -> bool {
     }
     match (k, &mut ui) {
         (Key::Escape, Some(ui)) if ui.desktop.carries() => carry::end(ui),
-        (Key::Escape, Some(ui)) if !ui.text && (ui.desktop.menu_open || ui.desktop.popup.is_some()) => ui.desktop.dismiss(),
+        (Key::Escape, Some(ui)) if !ui.text && !overview::is_open() && (ui.desktop.menu_open || ui.desktop.popup.is_some()) => ui.desktop.dismiss(),
         (Key::PrintScreen, Some(_)) => drop(shot::take()),
         (Key::AltTab(n), Some(ui)) if !ui.text && !overview::is_open() => {
             ui.desktop.next_window(n as usize);

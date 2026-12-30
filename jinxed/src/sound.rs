@@ -239,9 +239,10 @@ pub fn tick() {
         Some(Card::Ac97(c)) => c.tick(own),
         None => {}
     }
-    // Nothing hears the programs, but they go on.
+    // Nothing hears the programs, but they go on, as fast as the clock.
+    const TICK: usize = 2 * OUT_RATE / crate::arch::pit::HZ as usize;
     if first.is_none() {
-        mix(&mut [0; 2 * OUT_RATE / 100], volume);
+        mix(&mut [0; TICK], volume);
     }
     o.now((card().is_some() as u8) << Output::Own as u8 | (on_usb as u8) << Output::Usb as u8 | (phones.is_some() as u8) << Output::Bluetooth as u8);
     let listen = snd::listening();
@@ -260,7 +261,7 @@ pub fn tick() {
     }
     // The microphone was taken out: programs hear nothing, but they go on.
     if listen && !hears() {
-        snd::hear(&[0; 2 * OUT_RATE / 100]);
+        snd::hear(&[0; TICK]);
     }
     o.late = phones.map_or(0, |p| p.late);
     let was = o.playing;

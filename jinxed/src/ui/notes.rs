@@ -225,6 +225,16 @@ fn damage(ui: &mut Ui) {
     v.changed = false;
 }
 
+/// What is on the open list, and nothing beside it; or the toasts.
+fn list_changed(ui: &mut Ui) {
+    if view().open {
+        let r = draw::list(&ui.desktop);
+        ui.desktop.change_on(r, r);
+    } else {
+        damage(ui);
+    }
+}
+
 fn set_open(ui: &mut Ui, open: bool) {
     // Both ways: what it covers is drawn again.
     damage(ui);
@@ -261,7 +271,7 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     }
     if hit != v.hover {
         v.hover = hit;
-        damage(ui);
+        list_changed(ui);
     }
     let Some(hit) = hit else {
         if pressed && (bell || v.open) {
@@ -271,7 +281,7 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     };
     if dz != 0 && v.open {
         v.top = v.top.saturating_add_signed(3 * dz as isize).min(draw::list_end(notes(), &ui.desktop));
-        damage(ui);
+        list_changed(ui);
     }
     if !pressed {
         return true;
