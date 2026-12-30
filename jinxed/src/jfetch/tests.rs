@@ -32,7 +32,7 @@ fn mockup() -> Vec<String> {
 /// The facts of the mockup.
 fn facts() -> Facts<'static> {
     Facts {
-        user: Some("pao"),
+        user: Some("ari"),
         uptime_ms: 12 * 60_000 + 7_000,
         screen: Some((1920, 1080)),
         accent: RED,
@@ -127,7 +127,7 @@ fn long_values_are_cut() {
 fn with_a_name() {
     let out = text(&facts());
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(&lines[1][INFO_COL..], "pao@arcane");
+    assert_eq!(&lines[1][INFO_COL..], "ari@arcane");
     assert_eq!(&lines[2][INFO_COL..], "----------");
 }
 
@@ -250,7 +250,7 @@ fn colour() {
         r.styles[r.text[..at].chars().count()]
     };
     assert_eq!(style_of("####"), Style::Logo);
-    assert_eq!(style_of("pao"), Style::Key);
+    assert_eq!(style_of("ari"), Style::Key);
     assert_eq!(style_of("@"), Style::Bright);
     assert_eq!(style_of("---"), Style::Dim);
     assert_eq!(style_of("kernel"), Style::Key);
@@ -298,8 +298,8 @@ fn cpu_brand() {
 
 #[test]
 fn local_keeps_only_a_valid_name() {
-    let l = Local::new(Some("pao"), 1, 2, false);
-    assert_eq!(l.name(), Some("pao"));
+    let l = Local::new(Some("ari"), 1, 2, false);
+    assert_eq!(l.name(), Some("ari"));
     assert_eq!((l.disk_used, l.disk_total, l.disk_in_memory), (1, 2, false));
     assert_eq!(Local::new(None, 0, 0, true).name(), None);
     assert_eq!(Local::new(Some("Not a name!"), 0, 0, true).name(), None);

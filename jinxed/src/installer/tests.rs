@@ -34,9 +34,9 @@ fn the_steps_in_order() {
     assert_eq!(i.error(), None);
     assert_eq!(typed(&mut i, "\n"), Action::None);
     assert_eq!(i.step(), Step::Account);
-    assert_eq!(typed(&mut i, "pao\tarcane-test\tarcane-test\n"), Action::Start);
+    assert_eq!(typed(&mut i, "ari\tarcane-test\tarcane-test\n"), Action::Start);
     assert_eq!(i.step(), Step::Install);
-    assert_eq!(i.name(), "pao");
+    assert_eq!(i.name(), "ari");
     assert_eq!(i.password(), b"arcane-test");
     i.clear_passwords();
     assert_eq!(i.password(), b"");
@@ -175,13 +175,13 @@ fn many_disks_are_shown_four_at_a_time() {
 fn the_account_is_checked() {
     let mut i = installer(disk());
     typed(&mut i, "\n");
-    assert_eq!(typed(&mut i, "Pao\tab\tab\n"), Action::None);
+    assert_eq!(typed(&mut i, "Ari\tab\tab\n"), Action::None);
     assert_eq!(i.error(), Some(BAD_NAME));
     assert_eq!(i.focus(), Field::Name);
     for _ in 0..3 {
         i.key(Key::Backspace);
     }
-    typed(&mut i, "pao");
+    typed(&mut i, "ari");
     i.key(Key::Tab);
     i.key(Key::Tab);
     i.key(Key::CtrlC);
@@ -195,7 +195,7 @@ fn the_account_is_checked() {
 #[test]
 fn an_empty_password_is_refused() {
     let mut i = installer(disk());
-    typed(&mut i, "\npao\n");
+    typed(&mut i, "\nari\n");
     assert_eq!(i.error(), Some(BAD_PASSWORD));
     assert_eq!(i.focus(), Field::Password);
 }
@@ -215,12 +215,12 @@ fn fields_keep_their_limits() {
 fn back_forgets_the_passwords() {
     set_size(1280, 800);
     let mut i = installer(disk());
-    typed(&mut i, "\npao\tsecret");
+    typed(&mut i, "\nari\tsecret");
     let b = back_button();
     assert_eq!(i.click(b.x + 3, b.y + 3), Action::None);
     assert_eq!(i.step(), Step::Disk);
     assert_eq!(i.password(), b"");
-    assert_eq!(i.name(), "pao");
+    assert_eq!(i.name(), "ari");
     set_size(W, H);
 }
 
@@ -230,7 +230,7 @@ fn close_only_when_nothing_is_being_written() {
     let x = close_button(false);
     let mut i = installer(disk());
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
-    typed(&mut i, "\npao\tab\tab\n");
+    typed(&mut i, "\nari\tab\tab\n");
     assert_eq!(i.step(), Step::Install);
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "not in the middle of the install");
     i.fail("cannot write the disk");
@@ -271,7 +271,7 @@ fn the_window_is_where_the_mockup_puts_it() {
         for step in 0..4 {
             match step {
                 1 => {
-                    typed(&mut i, "\npao\tab");
+                    typed(&mut i, "\nari\tab");
                 }
                 2 => {
                     typed(&mut i, "\tab\n");
@@ -308,7 +308,7 @@ fn the_disk_step_warns_in_the_accent() {
 #[test]
 fn the_bar_follows_the_job() {
     let mut i = installer(disk());
-    typed(&mut i, "\npao\tab\tab\n");
+    typed(&mut i, "\nari\tab\tab\n");
     i.working(1, 2, Phase::Copy, (1, 2), None);
     let px = screen(1280, 800, &i);
     let p = pane();

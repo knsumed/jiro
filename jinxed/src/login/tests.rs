@@ -11,7 +11,7 @@ fn typed(l: &mut Login, s: &str, now: u64) -> bool {
 
 #[test]
 fn enter_submits_what_was_typed() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     assert!(!l.key(Key::Enter, 0), "nothing typed, nothing to check");
     assert!(typed(&mut l, "abc\n", 0));
     assert_eq!(l.password(), b"abc");
@@ -23,7 +23,7 @@ fn enter_submits_what_was_typed() {
 
 #[test]
 fn a_long_password_keeps_its_first_64_characters() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     let long: String = (0..70).map(|i| (b'a' + (i % 26) as u8) as char).collect();
     typed(&mut l, &long, 0);
     assert_eq!(l.password(), &long.as_bytes()[..64]);
@@ -31,7 +31,7 @@ fn a_long_password_keeps_its_first_64_characters() {
 
 #[test]
 fn after_a_wrong_password_keys_wait_two_seconds() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     typed(&mut l, "nope", 0);
     l.wrong(1000);
     assert!(l.is_wrong());
@@ -64,7 +64,7 @@ fn screen(w: i32, h: i32, l: &Login) -> Vec<u32> {
 #[test]
 fn the_panel_is_where_the_mockup_puts_it() {
     for (w, h) in [(1280, 800), (1920, 1080), (1440, 900), (800, 600)] {
-        let l = Login::new(Some("pao"));
+        let l = Login::new(Some("ari"));
         let px = screen(w, h, &l);
         let at = |x: i32, y: i32| px[(y * w + x) as usize];
         let p = panel();
@@ -87,7 +87,7 @@ fn the_panel_is_where_the_mockup_puts_it() {
 
 #[test]
 fn the_picture_is_dithered_in_two_colours() {
-    let l = Login::new(Some("pao"));
+    let l = Login::new(Some("ari"));
     let px = screen(1280, 800, &l);
     let p = panel();
     let left: Vec<u32> = (0..800).flat_map(|y| (0..p.x - 10).map(move |x| (x, y))).map(|(x, y)| px[y as usize * 1280 + x as usize]).collect();
@@ -102,7 +102,7 @@ fn the_picture_is_dithered_in_two_colours() {
 
 #[test]
 fn many_dots_stay_inside_the_field() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     typed(&mut l, &"x".repeat(64), 0);
     let px = screen(1280, 800, &l);
     let f = field();
@@ -117,7 +117,7 @@ fn many_dots_stay_inside_the_field() {
 
 #[test]
 fn wrong_turns_the_field_to_the_accent_and_says_so() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     l.wrong(0);
     let px = screen(1280, 800, &l);
     let f = field();
@@ -130,7 +130,7 @@ fn wrong_turns_the_field_to_the_accent_and_says_so() {
 
 #[test]
 fn a_note_shows_until_a_key() {
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     let plain = screen(1280, 800, &l);
     l.say("this machine cannot turn itself off");
     assert!(plain != screen(1280, 800, &l), "the note");
@@ -142,7 +142,7 @@ fn a_note_shows_until_a_key() {
 #[test]
 fn the_buttons_answer_clicks() {
     set_size(1280, 800);
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     let [r, s] = buttons();
     assert_eq!(l.click(r.x + 5, r.y + 5), Some(Click::Restart));
     assert_eq!(l.click(s.x + 5, s.y + 5), Some(Click::ShutDown));
@@ -162,7 +162,7 @@ fn the_buttons_answer_clicks() {
 #[test]
 fn the_colour_follows_the_chosen_accent() {
     crate::appearance::set_accent(0x3a7bd5);
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     l.wrong(0);
     let px = screen(1280, 800, &l);
     let f = field();
@@ -181,7 +181,7 @@ fn the_wallpaper_can_be_the_login_picture() {
     let mut a = Assets::load();
     a.picture = Some(vec![0x274a61; 1280 * 800].leak());
     let mut px = vec![0; 1280 * 800];
-    draw(&mut Canvas::new(&mut px, 1280, 800), &a, &Login::new(Some("pao")));
+    draw(&mut Canvas::new(&mut px, 1280, 800), &a, &Login::new(Some("ari")));
     assert_eq!(px[400 * 1280 + 200], 0x274a61);
     crate::appearance::set_wall(crate::appearance::Wall::Arcane);
     crate::appearance::set_front(Front::Arcane);
@@ -197,7 +197,7 @@ fn it_fits_in_every_language() {
             front_of(&mut Canvas::new(&mut px, w() as usize, h() as usize), &a, l)
         });
     };
-    let mut l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("ari"));
     show(&l);
     l.toggle_session();
     l.wrong(0);

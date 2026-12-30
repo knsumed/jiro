@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! arcane account 1
-//! name pao
+//! name ari
 //! rounds 20000
 //! salt 000102030405060708090a0b0c0d0e0f
 //! hash <64 hex digits>

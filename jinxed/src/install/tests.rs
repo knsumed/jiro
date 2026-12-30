@@ -83,7 +83,7 @@ fn source() -> Volume<'static, MemDisk> {
 }
 
 fn account() -> Account {
-    account::make_with("pao", b"arcane-test", [7; 16], account::MIN_ROUNDS).unwrap()
+    account::make_with("ari", b"arcane-test", [7; 16], account::MIN_ROUNDS).unwrap()
 }
 
 fn run<W: Disk, T: Disk>(job: &mut Job<W, T>, src: &mut Volume<MemDisk>) -> State {
@@ -128,7 +128,7 @@ fn installs_arcane_on_a_disk() {
 
     // The new account, not the source's.
     let a = account::parse(&read_all(&mut v, account::PATH)).unwrap();
-    assert_eq!(a.name(), "pao");
+    assert_eq!(a.name(), "ari");
     assert!(account::check(&a, b"arcane-test"));
 
     // The EFI partition is what `esp` makes, up to its last used sector.

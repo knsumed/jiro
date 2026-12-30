@@ -36,7 +36,7 @@ fn facts() -> Facts<'static> {
         uefi: true,
         drivers: &DRIVERS,
         sound: Some("AC'97 · intel 82801AA"),
-        user: "pao",
+        user: "ari",
         cpu: "QEMU Virtual CPU",
         memory_used: 42 << 20,
         memory_total: 512 << 20,

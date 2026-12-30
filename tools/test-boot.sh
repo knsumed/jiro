@@ -2003,7 +2003,7 @@ else
   echo "FAIL [wine] no build/wine/root or mingw (run tools/make-wine.sh)"; ok=0
 fi
 
-# login: a disk with an account (pao, password arcane-test). The desktop
+# login: a disk with an account (ari, password arcane-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys
 # wait 2 s; programs and jsh cannot read the account file. Then the same in
 # text mode, where jyu asks for the password.
@@ -2013,7 +2013,7 @@ python3 -c '
 import hashlib, sys
 salt = bytes(range(16))
 h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
-open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+open(sys.argv[1], "w").write(f"arcane account 1\nname ari\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/login-root/arcane/system/account.txt
 # The accent chosen in the settings: blue in place of red.
 printf 'accent 3a7bd5\nstyle classic\n' > build/login-root/arcane/system/appearance.txt
@@ -2035,7 +2035,7 @@ pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
 serial_has login "cat: this file is private"
-serial_has login "pao@arcane"
+serial_has login "ari@arcane"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
 else echo "PASS [login] jfetch shows only the name"; fi
@@ -2050,7 +2050,7 @@ serial_has login-text "login: ok"
 n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
-serial_has login-text "arcane login: pao"
+serial_has login-text "arcane login: ari"
 # login-session: "Session: desktop >" turns to jyu alone, the password goes
 # in and the Log in button is clicked: jyu fills the screen, no desktop.
 # shellcheck disable=SC2046
@@ -2151,13 +2151,13 @@ if grep -q "^jsh> ls" build/partition-noaccount.serial; then echo "FAIL [partiti
 else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 
 # install: arcane.iso (UEFI, as a CD) installs itself on a blank 128 MiB IDE
-# disk: French, disk, account (pao, arcane-test), install, done. Then that disk
+# disk: French, disk, account (ari, arcane-test), install, done. Then that disk
 # boots alone: the login, the files on the disk, and a change that stays.
 rm -f build/target.img && truncate -s 128M build/target.img
 password="a r c a n e minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
-  boot build/arcane.img install right tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install right tab right tab right right shot:install-region ret shot:install-disk ret pause1 a r i tab $password tab $password \
   shot:install-account ret pause3 shot:install-going pause30 shot:install-done
 serial_has install "installer: ata0, 128 MiB, QEMU HARDDISK"
 serial_has install "installer: starting"
@@ -2195,7 +2195,7 @@ jfs/target/release/mkjfs build/ig-disk.img build/ig-root >/dev/null
 python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img build/iso.bin build/mbr.bin
 # shellcheck disable=SC2046,SC2086
 BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-glass.img,if=ide,index=1" \
-  boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click p a o tab $password tab a b c \
+  boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click a r i tab $password tab a b c \
     shot:ig-account ret pause1 shot:ig-wrong $password ret until:region:saved pause1 shot:ig-going until:done pause3 shot:ig-done 284,171 click pause3)
 serial_has install-glass "installer: done"
 serial_has install-glass "installer: closed"
@@ -2244,11 +2244,11 @@ for kind in sata nvme; do
 done
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(sata_disk build/target-sata.img)" \
-  boot build/arcane.img install-sata tab right tab right right ret shot:install-sata-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-sata tab right tab right right ret shot:install-sata-disk ret pause1 a r i tab $password tab $password \
   ret pause3 pause30
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/target-nvme.img)" \
-  boot build/arcane.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 a r i tab $password tab $password \
   ret pause3 pause30
 serial_has install-sata "installer: sata0, 128 MiB, QEMU HARDDISK"
 serial_has install-nvme "installer: nvme0, 128 MiB, QEMU NVMe Ctrl"
@@ -2310,7 +2310,7 @@ else echo "PASS [usb-damaged] the USB disk was not taken"; fi
 rm -f build/target-usb.img && truncate -s 128M build/target-usb.img
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive if=none,id=ud,format=raw,file=build/target-usb.img -device usb-storage,drive=ud" \
-  boot build/arcane.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 a r i tab $password tab $password \
   ret pause3 pause40
 serial_has install-usb "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 2 disks"
 serial_has install-usb "installer: usb1, 128 MiB, QEMU QEMU HARDDISK"
@@ -2344,7 +2344,7 @@ printf 'not arcane' | dd of=build/blank-nvme.img conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img) $(sata_disk build/target-sata.img)" \
   boot build/arcane.img install-choice tab right tab right right ret pause1 down shot:install-choice-disk ret pause1 \
-  p a o tab $password tab $password ret pause3 pause30
+  a r i tab $password tab $password ret pause3 pause30
 serial_has install-choice "installer: nvme0, 128 MiB, QEMU NVMe Ctrl"
 serial_has install-choice "installer: sata0, 128 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
@@ -2362,7 +2362,7 @@ done
 # install-small: a 32 MiB disk is too small; next stays off.
 rm -f build/small.img && truncate -s 32M build/small.img
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/small.img,if=ide,index=1" \
-  boot build/arcane.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
+  boot build/arcane.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 a r i ret
 serial_has install-small "installer: ata0, 32 MiB"
 serial_has install-small "region: fr UTC"
 pixel install-small 912 478 3a3050
@@ -2863,7 +2863,7 @@ password="a r c a n e minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-big)" \
   boot build/arcane.img big-jinxed-install until:ready pause3 \
-  tab right tab right right ret ret pause1 p a o tab $password tab $password ret \
+  tab right tab right right ret ret pause1 a r i tab $password tab $password ret \
   until:done
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk target-big)" boot build/arcane.img big-jinxed-installed \
@@ -3231,14 +3231,14 @@ BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/endless.aml" boot build/arc
 serial_has battery-endless "battery: "
 serial_has battery-endless "jsh> run count"
 serial_has battery-endless "1 4 9 16 25"
-# Closing the lid locks an arcane with an account (pao, password arcane-test);
+# Closing the lid locks an arcane with an account (ari, password arcane-test);
 # with the login over the desktop the button asks all the same.
 rm -rf build/battery-root && cp -r build/root build/battery-root
 python3 -c '
 import hashlib, sys
 salt = bytes(range(16))
 h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
-open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+open(sys.argv[1], "w").write(f"arcane account 1\nname ari\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/battery-root/arcane/system/account.txt
 printf 'lid lock\n' > build/battery-root/arcane/system/power.txt
 rm -f build/battery-disk.img
@@ -3359,7 +3359,7 @@ printf 'style classic\n' > build/mic-root/arcane/system/appearance.txt
 python3 -c '
 import hashlib
 salt = bytes(16)
-print(f"arcane account 1\nname pao\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/mic-root/arcane/system/account.txt
+print(f"arcane account 1\nname ari\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/mic-root/arcane/system/account.txt
 jfs/target/release/mkjfs build/mic.img build/mic-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/mic.img BOOT_EXTRA="-audiodev none,id=snd -device AC97,audiodev=snd" \
@@ -3516,7 +3516,7 @@ if python3 -c "import PIL" 2>/dev/null; then
   python3 -c '
 import hashlib
 salt = bytes(16)
-print(f"arcane account 1\nname pao\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/camera-root/arcane/system/account.txt
+print(f"arcane account 1\nname ari\nrounds 1000\nsalt {salt.hex()}\nhash", hashlib.pbkdf2_hmac("sha256", b"pw", salt, 1000).hex())' > build/camera-root/arcane/system/account.txt
   n=camera-lock
   # shellcheck disable=SC2046
   camera_boot $n bulk $(keys "pw") pause4 $(keys "run camera") until:camera:on pause3 shot:$n-1 meta_l-l until:login:locked pause4 shot:$n-2 $(keys "pw") pause5 shot:$n-3 esc pause1
@@ -3864,7 +3864,7 @@ install_on() {
   rm -f "build/target-$name.img" && truncate -s "${size}M" "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
-    boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 p a o tab $pw tab $pw \
+    boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 a r i tab $pw tab $pw \
     ret pause3 pause30
   serial_has "install-$name" "installer: $on, $size MiB"
   serial_has "install-$name" "installer: done"
@@ -5095,7 +5095,7 @@ python3 -c '
 import hashlib, sys
 salt = bytes(range(16))
 h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
-open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+open(sys.argv[1], "w").write(f"arcane account 1\nname ari\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/suspend-root2/arcane/system/account.txt
 rm -f build/suspend-q35.img
 jfs/target/release/mkjfs build/suspend-q35.img build/suspend-root2 >/dev/null

@@ -14,13 +14,13 @@ fn fast(name: &str, pw: &[u8]) -> Account {
 
 #[test]
 fn an_account_survives_its_file() {
-    let a = fast("pao", b"jiro-test");
+    let a = fast("ari", b"jiro-test");
     let text = file(&a);
-    assert!(text.starts_with("arcane account 1\nname pao\nrounds 1000\nsalt 000102030405060708090a0b0c0d0e0f\nhash "));
+    assert!(text.starts_with("arcane account 1\nname ari\nrounds 1000\nsalt 000102030405060708090a0b0c0d0e0f\nhash "));
     assert_eq!(text.len(), 17 + 9 + 12 + 38 + 70);
     let b = parse(text.as_bytes()).unwrap();
     assert_eq!(a, b);
-    assert_eq!(b.name(), "pao");
+    assert_eq!(b.name(), "ari");
     assert!(check(&b, b"jiro-test"));
     assert!(!check(&b, b"arcane-tes"));
     assert!(!check(&b, b"arcane-test "));
@@ -31,28 +31,28 @@ fn an_account_survives_its_file() {
 
 #[test]
 fn the_hash_is_pbkdf2_of_the_password() {
-    let a = make_with("pao", b"password", *b"salt\0\0\0\0\0\0\0\0\0\0\0\0", 1000).unwrap();
+    let a = make_with("ari", b"password", *b"salt\0\0\0\0\0\0\0\0\0\0\0\0", 1000).unwrap();
     assert_eq!(a.hash, crate::sha256::pbkdf2(b"password", b"salt\0\0\0\0\0\0\0\0\0\0\0\0", 1000));
-    assert_eq!(make("pao", b"x", SALT).unwrap().rounds, ROUNDS);
+    assert_eq!(make("ari", b"x", SALT).unwrap().rounds, ROUNDS);
 }
 
 #[test]
 fn names_and_passwords_are_checked() {
-    assert_eq!(make_with("Pao", b"x", SALT, 1000), Err(Invalid::Name));
-    assert_eq!(make_with("9pao", b"x", SALT, 1000), Err(Invalid::Name));
+    assert_eq!(make_with("Ari", b"x", SALT, 1000), Err(Invalid::Name));
+    assert_eq!(make_with("9ari", b"x", SALT, 1000), Err(Invalid::Name));
     assert_eq!(make_with("", b"x", SALT, 1000), Err(Invalid::Name));
     assert_eq!(make_with("abcdefghijklmnopq", b"x", SALT, 1000), Err(Invalid::Name));
     assert!(make_with("abcdefghijklmnop", b"x", SALT, 1000).is_ok());
     assert!(make_with("a_b-9", b"x", SALT, 1000).is_ok());
-    assert_eq!(make_with("pao", b"", SALT, 1000), Err(Invalid::Password));
-    assert_eq!(make_with("pao", &[b'a'; 65], SALT, 1000), Err(Invalid::Password));
-    assert_eq!(make_with("pao", b"tab\there", SALT, 1000), Err(Invalid::Password));
-    assert!(make_with("pao", &[b'a'; 64], SALT, 1000).is_ok());
+    assert_eq!(make_with("ari", b"", SALT, 1000), Err(Invalid::Password));
+    assert_eq!(make_with("ari", &[b'a'; 65], SALT, 1000), Err(Invalid::Password));
+    assert_eq!(make_with("ari", b"tab\there", SALT, 1000), Err(Invalid::Password));
+    assert!(make_with("ari", &[b'a'; 64], SALT, 1000).is_ok());
 }
 
 #[test]
 fn damaged_files_are_refused() {
-    let good = file(&fast("pao", b"x"));
+    let good = file(&fast("ari", b"x"));
     let bad = |from: &str, to: &str| {
         let t = good.replacen(from, to, 1);
         assert_ne!(t, good, "{} not in the file", from);
@@ -67,19 +67,19 @@ fn damaged_files_are_refused() {
     bad("salt 00", "salt 0");
     bad("salt 00", "salt 000");
     bad("salt 0001", "salt 000A");
-    bad("name pao", "name Pao");
-    bad("name pao", "name 9pao");
-    bad("name pao", "name ");
-    bad("name pao", "name abcdefghijklmnopq");
+    bad("name ari", "name Ari");
+    bad("name ari", "name 9ari");
+    bad("name ari", "name ");
+    bad("name ari", "name abcdefghijklmnopq");
     bad("arcane account 1", "arcane account 2");
-    bad("name pao\n", "");
+    bad("name ari\n", "");
     bad("hash ", "hash  ");
     bad("hash ", "hash\n");
     assert_eq!(parse(format!("{}extra\n", good).as_bytes()), Err(Damaged));
     assert_eq!(parse(&[b'x'; 300]), Err(Damaged));
     assert_eq!(parse(b""), Err(Damaged));
     assert_eq!(parse(&[0xFF, 0xFE]), Err(Damaged));
-    let long_name = good.replacen("name pao", &format!("name {}", "a".repeat(300)), 1);
+    let long_name = good.replacen("name ari", &format!("name {}", "a".repeat(300)), 1);
     assert_eq!(parse(long_name.as_bytes()), Err(Damaged));
 }
 

@@ -289,18 +289,18 @@ fn jfetch_and_its_other_names() {
 #[test]
 fn jfetch_takes_only_the_name_from_the_account_file() {
     let mut sh = Sh::new();
-    let a = crate::account::make_with("pao", b"secret", [7; 16], crate::account::MIN_ROUNDS).unwrap();
+    let a = crate::account::make_with("ari", b"secret", [7; 16], crate::account::MIN_ROUNDS).unwrap();
     let mut file = [0u8; crate::account::FILE_MAX];
     let n = crate::account::write(&a, &mut file);
     sh.vol.write(crate::account::PATH, &file[..n]).unwrap();
     let (Effect::Jfetch(local), out) = sh.run("neofetch") else { panic!() };
-    assert_eq!((local.name(), out.as_str()), (Some("pao"), ""));
+    assert_eq!((local.name(), out.as_str()), (Some("ari"), ""));
     // Its salt and hash are in no field of what jsh hands on.
     let shown = format!("{local:?}");
     assert!(!shown.contains("hash") && !shown.contains("salt"), "{shown}");
     assert_eq!(sh.run("cat /arcane/system/account.txt").1, "cat: this file is private\n");
     // A damaged file: no name.
-    sh.vol.write(crate::account::PATH, b"arcane account 1\nname pao\n").unwrap();
+    sh.vol.write(crate::account::PATH, b"arcane account 1\nname ari\n").unwrap();
     let (Effect::Jfetch(local), _) = sh.run("fastfetch") else { panic!() };
     assert_eq!(local.name(), None);
 }
