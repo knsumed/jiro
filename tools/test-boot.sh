@@ -4732,7 +4732,7 @@ mkdir -p "$tp" && cp build/linux-tests/pty build/linux-tests/ptimer tests/linux/
 for i in $(seq 60); do echo "line $i of sixty"; done > "$tp/sixty.txt"
 echo "set mouse=a" > "$tp/mouse.vim"
 term=
-if [ -d build/term/root/usr/bin ] || tools/make-term.sh >/dev/null 2>&1; then term=1; cp -a build/term/root/. build/terminal-root/arcane/linux/; fi
+if [ -x build/term/root/bin/tty ] || tools/make-term.sh >/dev/null 2>&1; then term=1; cp -a build/term/root/. build/terminal-root/arcane/linux/; fi
 rm -f build/terminal.img
 jfs/target/release/mkjfs --links --free 32 build/terminal.img build/terminal-root >/dev/null
 # shellcheck disable=SC2046
