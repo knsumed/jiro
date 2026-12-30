@@ -790,10 +790,14 @@ fn cell_at(x: i32, y: i32) -> (usize, usize) {
 
 /// `r` with all that is to be drawn with it.
 fn grow(ui: &Ui, r: Rect) -> Rect {
-    match ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
-        Some(k) => ui.desktop.grow(r, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r)),
-        None => r,
-    }
+    let Some(k) = ui.assets.glass().filter(|_| !ui.text) else { return r };
+    let sheet = match &ui.gate {
+        Some(Gate::Login(..)) => login::area(),
+        Some(Gate::Installer(..)) => installer::area(),
+        None => return ui.desktop.grow(r, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r)),
+    };
+    // Programs go on behind it, and it is glass too.
+    if k.lays(sheet) || sheet.intersect(r).is_empty() { r } else { r.union(sheet) }
 }
 
 fn render(ui: &mut Ui, r: Rect) {

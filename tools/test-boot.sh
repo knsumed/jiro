@@ -2113,7 +2113,17 @@ pixel lock-menu 830 230 261c38
 BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/arcane.img lock2 $new ret pause4 $(keys "whoami")
 serial_has lock2 "login: ok"
 serial_has lock2 "jsh> whoami"
-if grep -q "jinxed panic" build/lock.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
+# In glass, with a window that goes on changing half under the panel.
+printf 'style glass\n' > build/login-root/arcane/system/appearance.txt
+rm -f build/lock-glass-disk.img
+jfs/target/release/mkjfs build/lock-glass-disk.img build/login-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lock-glass-disk.img boot build/arcane.img lock-glass $(keys "arcane-test") pause4 \
+  $(keys "go monitor") pause4 shot:lock-glass-open meta_l-l pause1 shot:lock-glass-1 pause5 shot:lock-glass-2
+serial_has lock-glass "login: locked"
+same_box lock-glass-open lock-glass-1 830 230 350 340 not
+same_box lock-glass-1 lock-glass-2 0 40 1280 760
+if grep -q "jinxed panic" build/lock.serial build/lock-glass.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
 fi
 
 # partition: the disk of an installed arcane, an MBR with the EFI partition
