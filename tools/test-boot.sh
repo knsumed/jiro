@@ -627,10 +627,10 @@ rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root 
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img files-bin $(keys "go files") pause4 shot:fb-list \
   w e delete pause2 shot:fb-thrown $(mouse 775,166 click pause1 shot:fb-sorted 260,415 click pause2 shot:fb-bin f2 pause2 shot:fb-back \
-    260,205 click pause2 450,347 click mon:sendkey:ctrl:3000 450,399 click shot:fb-two pause3) delete pause2 \
+    260,205 click pause2 450,269 click mon:sendkey:ctrl:3000 450,321 click shot:fb-two pause3) delete pause2 \
   alt-tab pause1 $(keys "ls .bin" "cat welcome.txt")
-same_box fb-list fb-thrown 420 220 500 200 not
-same_box fb-thrown fb-sorted 411 340 80 40 not
+same_box fb-list fb-thrown 420 255 460 90 not
+same_box fb-thrown fb-sorted 411 262 80 40 not
 serial_has files-bin "Welcome to arcane 0.1."
 serial_has files-bin "chime.wav  notes.txt"
 
@@ -640,7 +640,7 @@ serial_has files-bin "chime.wav  notes.txt"
 for look in "" classic; do
   n=desk${look:+-$look}
   # The rows of downloads, notes.txt and welcome.txt, and edit in the dock.
-  if [ -z "$look" ]; then down=217 notes=321 welcome=347 edit=640,757; else down=267 notes=371 welcome=397 edit=226,782; fi
+  if [ -z "$look" ]; then down=217 notes=295 welcome=321 edit=640,757; else down=267 notes=345 welcome=371 edit=226,782; fi
   rm -rf build/desk-root && cp -r build/root build/desk-root
   echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
   rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null

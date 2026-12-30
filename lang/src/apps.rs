@@ -61,6 +61,8 @@ pub const ROWS: &[Row] = &[
     ["put back: {}", "remis en place : {}", "devueltos: {}", "zurückgelegt: {}"],
     ["{} things", "{} éléments", "{} elementos", "{} Objekte"],
     ["{} chosen", "{} choisis", "{} elegidos", "{} gewählt"],
+    ["show hidden files", "montrer les fichiers cachés", "mostrar archivos ocultos", "versteckte Dateien zeigen"],
+    ["hide hidden files", "cacher les fichiers cachés", "ocultar archivos ocultos", "versteckte Dateien ausblenden"],
     ["one name at a time", "un seul nom à la fois", "un solo nombre a la vez", "nur ein Name auf einmal"],
     ["emptying the bin", "la corbeille se vide", "vaciando la papelera", "Papierkorb wird geleert"],
     ["the bin is empty", "la corbeille est vide", "la papelera está vacía", "der Papierkorb ist leer"],

@@ -122,6 +122,8 @@ pub struct Files<O: Os> {
     pub grid: bool,
     /// The rows' order; true if backwards.
     order: (Column, bool),
+    /// Names that start with a `.` show too.
+    dots: bool,
     previews: Previews,
     pub details: Details,
     pub ask: Option<Ask>,
@@ -145,12 +147,12 @@ pub struct Files<O: Os> {
     pub icons: Icons,
 }
 
-fn read(os: &mut impl Os, folder: &str, (by, backwards): (Column, bool)) -> Option<Vec<Entry>> {
+fn read(os: &mut impl Os, folder: &str, (by, backwards): (Column, bool), dots: bool) -> Option<Vec<Entry>> {
     let entry = |n: &String| match n.strip_suffix('/') {
         Some(n) => Entry { name: String::from(n), folder: true, size: Some(None), marked: false },
         None => Entry { name: n.clone(), folder: false, size: None, marked: false },
     };
-    let mut all: Vec<Entry> = os.list(folder)?.iter().map(entry).collect();
+    let mut all: Vec<Entry> = os.list(folder)?.iter().filter(|n| dots || folder == BIN || !n.starts_with('.')).map(entry).collect();
     if by == Column::Size {
         for e in all.iter_mut().filter(|e| !e.folder) {
             e.size = Some(os.size(&join(folder, &e.name)));
@@ -197,6 +199,7 @@ impl<O: Os> Files<O> {
             anchor: 0,
             grid: false,
             order: (Column::Name, false),
+            dots: false,
             previews: Previews::default(),
             details: Details::default(),
             ask: None,
@@ -212,7 +215,9 @@ impl<O: Os> Files<O> {
             read_at: 0,
             icons: Icons::load(),
         };
-        f.grid = f.os.read_at(VIEW_FILE, 0, 64).is_some_and(|b| b.starts_with(b"view icons"));
+        let view = f.os.read_at(VIEW_FILE, 0, 64).unwrap_or_default();
+        f.grid = view.starts_with(b"view icons");
+        f.dots = view.ends_with(b"\nhidden\n");
         let start = if start == "/" { start } else { start.trim_end_matches('/') };
         f.go(HOME, false);
         if start != HOME {
@@ -441,7 +446,7 @@ impl<O: Os> Files<O> {
 
     /// Opens `folder`; `back` if the back button should come back here.
     fn go(&mut self, folder: &str, back: bool) {
-        let Some(entries) = read(&mut self.os, folder, self.order) else {
+        let Some(entries) = read(&mut self.os, folder, self.order, self.dots) else {
             self.fail(text!("{} could not be opened", folder));
             return;
         };
@@ -474,9 +479,14 @@ impl<O: Os> Files<O> {
         let at = self.list.at;
         self.new_list();
         self.list.choose(at, self.entries.len(), self.list_area());
-        // If this cannot be kept, only the next window is as before.
+        self.keep_view();
+    }
+
+    /// If this cannot be kept, only the next window is as before.
+    fn keep_view(&mut self) {
+        let view = format!("view {}\n{}", if self.grid { "icons" } else { "list" }, if self.dots { "hidden\n" } else { "" });
         let _ = self.os.make_folder(VIEW_FOLDER);
-        let _ = self.os.write(VIEW_FILE, if grid { b"view icons\n" } else { b"view list\n" });
+        let _ = self.os.write(VIEW_FILE, view.as_bytes());
     }
 
     /// The pictures that show, by path and size: `previews` makes them small.
@@ -536,7 +546,7 @@ impl<O: Os> Files<O> {
         self.read_at = self.os.time_ms();
         let places = core::mem::take(&mut self.places);
         self.read_places();
-        let Some(entries) = read(&mut self.os, &self.folder.clone(), self.order) else {
+        let Some(entries) = read(&mut self.os, &self.folder.clone(), self.order, self.dots) else {
             // A stick taken out, or a folder deleted by another program.
             let gone = text!("{} is no longer there", self.folder);
             self.back.clear();
@@ -936,6 +946,7 @@ impl<O: Os> Files<O> {
         const WITH: u32 = key::ctrl('o');
         const GRID: u32 = key::ctrl('g');
         const ALL: u32 = key::ctrl('a');
+        const DOTS: u32 = key::ctrl('d');
         if self.list.key(k, self.entries.len(), self.list_area()) {
             if self.os.held().0 {
                 self.mark_range();
@@ -955,6 +966,11 @@ impl<O: Os> Files<O> {
             PASTE => self.act(Act::Paste),
             WITH => self.act(Act::OpenWith),
             ALL => self.mark(|_, _| true),
+            DOTS => {
+                self.dots = !self.dots;
+                self.keep_view();
+                self.refresh();
+            }
             GRID => self.act(if self.grid { Act::List } else { Act::Grid }),
             _ => {
                 if let Some(c) = char::from_u32(k).filter(|c| !c.is_control()) {
@@ -1055,6 +1071,9 @@ impl<O: Os> Files<O> {
         }
         rows.push((key::ctrl('v'), t!("paste")));
         rows.push(if under.is_some() { (key::DELETE, t!("delete")) } else { (key::ctrl('n'), self.new_label()) });
+        if under.is_none() && !self.in_bin() {
+            rows.push((key::ctrl('d'), if self.dots { t!("hide hidden files") } else { t!("show hidden files") }));
+        }
         self.popup = Some(Popup::new(x, y, self.w, self.h, rows));
     }
 
@@ -1243,6 +1262,7 @@ mod tests {
             "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/music.jx=", "/arcane/system/programs/edit.jx=",
         ]);
         os.now = 10_000;
+        os.append(VIEW_FILE, b"view list\nhidden\n").unwrap();
         Files::new(os, HOME, W, H, 0x48b4dc)
     }
 
@@ -1347,7 +1367,7 @@ mod tests {
         f.choose("Zoo");
         press(&mut f, Act::Grid);
         assert!(f.grid && f.chosen().unwrap().name == "Zoo", "what was chosen still is");
-        assert_eq!(f.os.text(VIEW_FILE), "view icons\n");
+        assert_eq!(f.os.text(VIEW_FILE), "view icons\nhidden\n");
         // Four side by side.
         assert_eq!(f.list_area().w / CELL.0, 4);
         for (k, name) in [(key::DOWN, "game.jx"), (key::RIGHT, "pic.png"), (key::UP, ".tabi"), (key::LEFT, "Zoo")] {
@@ -1369,7 +1389,7 @@ mod tests {
         let mut f = Files::new(f.os, HOME, W, H, 0);
         assert!(f.grid);
         keys(&mut f, &[key::ctrl('g')]);
-        assert!(!f.grid && f.os.text(VIEW_FILE) == "view list\n");
+        assert!(!f.grid && f.os.text(VIEW_FILE) == "view list\nhidden\n");
         assert!(!Files::new(f.os, HOME, W, H, 0).grid);
     }
 
@@ -1489,6 +1509,25 @@ mod tests {
         assert!(f.columns()[2].2.ends_with('^') && !f.columns()[0].2.ends_with('^'));
         f.act(Act::Grid);
         assert!(f.columns().iter().all(|c| c.0.is_empty()));
+    }
+
+    #[test]
+    fn names_with_a_dot_are_hidden() {
+        let mut f = files();
+        let r = f.list_area();
+        f.event(Event::Menu { x: r.x + 50, y: r.bottom() - 60 });
+        keys(&mut f, &[key::UP, key::ENTER]);
+        assert!(!names(&f).contains(&".tabi") && names(&f).contains(&"b.txt"));
+        let mut f = Files::new(f.os, HOME, W, H, 0);
+        assert!(!names(&f).contains(&".tabi"), "remembered");
+        // In the bin nothing is.
+        f.os.append("/arcane/home/.x", b"x").unwrap();
+        assert!(f.throw("/arcane/home/.x"));
+        f.go(BIN, true);
+        assert_eq!(names(&f), [".x"]);
+        keys(&mut f, &[key::ctrl('d')]);
+        f.go(HOME, true);
+        assert!(names(&f).contains(&".tabi"));
     }
 
     #[test]
