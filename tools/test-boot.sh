@@ -619,17 +619,20 @@ else echo "PASS [files-app] files cannot write in /arcane/system"; fi
 if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
 # files-bin: in glass, a file thrown in the bin by its key, the rows in the
-# order of their sizes, then the bin and the file put back.
+# order of their sizes, then the bin and the file put back; two chosen with
+# Ctrl and thrown together.
 rm -rf build/desk-root && cp -r build/root build/desk-root
 echo "style glass" > build/desk-root/arcane/system/appearance.txt
 rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img files-bin $(keys "go files") pause4 shot:fb-list \
-  w e delete pause2 shot:fb-thrown $(mouse 775,166 click) pause1 shot:fb-sorted $(mouse 260,415 click) pause2 shot:fb-bin \
-  f2 pause2 shot:fb-back alt-tab pause1 $(keys "ls" "ls .bin" "cat welcome.txt")
+  w e delete pause2 shot:fb-thrown $(mouse 775,166 click pause1 shot:fb-sorted 260,415 click pause2 shot:fb-bin f2 pause2 shot:fb-back \
+    260,205 click pause2 450,347 click mon:sendkey:ctrl:3000 450,399 click shot:fb-two pause3) delete pause2 \
+  alt-tab pause1 $(keys "ls .bin" "cat welcome.txt")
 same_box fb-list fb-thrown 420 220 500 200 not
 same_box fb-thrown fb-sorted 411 340 80 40 not
 serial_has files-bin "Welcome to arcane 0.1."
+serial_has files-bin "chime.wav  notes.txt"
 
 # desk: files dragged from files, in both looks: to a folder, to edit's window,
 # to a program that hears nothing of it before the drop, to the dock; Escape
