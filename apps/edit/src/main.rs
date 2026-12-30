@@ -36,6 +36,9 @@ pub trait Os {
     fn time_ms(&mut self) -> u64;
     /// Shift was down with the last key or click.
     fn shift(&mut self) -> bool;
+    fn ctrl(&mut self) -> bool;
+    /// Another window, with nothing in it.
+    fn another(&mut self) -> bool;
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -69,6 +72,12 @@ impl Os for Jinxed {
     }
     fn shift(&mut self) -> bool {
         jrt::window::shift()
+    }
+    fn ctrl(&mut self) -> bool {
+        jrt::window::ctrl()
+    }
+    fn another(&mut self) -> bool {
+        jrt::sys::launch("/arcane/system/programs/edit.jx", "").is_some()
     }
 }
 

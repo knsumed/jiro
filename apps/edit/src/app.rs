@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use lang::{t, text};
 
-use jui::{button, key, look, text_width, ui, Button, Canvas, Event, Field, Next, Rect, CELL_H, CELL_W};
+use jui::{button, key, look, text_width, ui, Button, Canvas, Event, Field, Next, Picked, Popup, Rect, CELL_H, CELL_W};
 
 use crate::text::Text;
 use crate::Os;
@@ -72,6 +72,7 @@ pub struct Edit<O: Os> {
     message: (String, bool),
     clicked: (u64, usize),
     dragging: bool,
+    popup: Option<Popup>,
 }
 
 /// Whether two paths may name the same file (a stick takes `A` for `a`).
@@ -122,6 +123,7 @@ impl<O: Os> Edit<O> {
             message: (String::new(), false),
             clicked: (0, 0),
             dragging: false,
+            popup: None,
         };
         e.set(String::new());
         if !path.is_empty() {
@@ -363,9 +365,11 @@ impl<O: Os> Edit<O> {
                 field(self, Ask::Open, &folder);
             }
             Act::SaveAs => {
-                let path = if self.path.is_empty() { format!("{HOME}documents/new text.txt") } else { self.path.clone() };
+                // A new one: all of the name is chosen, `answer` ends it.
+                let new = self.path.is_empty();
+                let path = if new { format!("{HOME}documents/{}.txt", t!("new text")) } else { self.path.clone() };
                 self.ask = Some(Ask::SaveAs);
-                self.field = Field::renaming(&path, false);
+                self.field = Field::renaming(&path, new);
             }
             Act::No => {
                 if let Some(Ask::Kept(p)) = self.ask.take() {
@@ -393,7 +397,11 @@ impl<O: Os> Edit<O> {
             Ask::Open => self.open_asking(typed),
             Ask::Drop(p) => self.open(&p),
             Ask::SaveAs => {
-                let path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
+                let mut path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
+                let name = path.rsplit('/').next().unwrap_or("");
+                if self.path.is_empty() && !name.is_empty() && !name.contains('.') && !self.os.is_folder(&path) {
+                    path += ".txt";
+                }
                 if path.ends_with('/') || self.os.is_folder(&path) {
                     self.fail(String::from(t!("that is a folder: a name is missing")));
                     self.ask = Some(Ask::SaveAs);
@@ -425,9 +433,16 @@ impl<O: Os> Edit<O> {
         const SAVE: u32 = key::ctrl('s');
         const OPEN: u32 = key::ctrl('o');
         const FIND: u32 = key::ctrl('f');
+        const NEW: u32 = key::ctrl('n');
         match k {
             SAVE => return self.act(Act::Save),
             OPEN => return self.act(Act::Open),
+            NEW => {
+                if !self.os.another() {
+                    self.fail(text!("{} could not start", "edit"));
+                }
+                return;
+            }
             FIND if self.ask != Some(Ask::Find) => return self.act(Act::Find),
             _ => {}
         }
@@ -463,6 +478,10 @@ impl<O: Os> Edit<O> {
         let page = self.fits() as isize - 1;
         self.message.0.clear();
         match k {
+            key::LEFT if self.os.ctrl() => self.text.go(jui::word_before(&self.text.text, self.text.cursor), shift),
+            key::RIGHT if self.os.ctrl() => self.text.go(jui::word_after(&self.text.text, self.text.cursor), shift),
+            key::HOME if self.os.ctrl() => self.text.go(0, shift),
+            key::END if self.os.ctrl() => self.text.go(self.text.text.len(), shift),
             key::LEFT => self.text.left(shift),
             key::RIGHT => self.text.right(shift),
             key::UP => self.text.rows_down(-1, shift),
@@ -554,6 +573,23 @@ impl<O: Os> Edit<O> {
         self.dragging = true;
     }
 
+    /// The right button on the text.
+    fn menu(&mut self, x: i32, y: i32) {
+        if !self.area().contains(x, y) || self.ask.is_some() {
+            return;
+        }
+        let at = self.place_at(x, y);
+        if self.text.selected().is_none_or(|(a, b)| !(a..=b).contains(&at)) {
+            self.text.go(at, false);
+        }
+        let mut rows = Vec::new();
+        if self.text.selected().is_some() {
+            rows.extend([(key::ctrl('x'), t!("cut")), (key::ctrl('c'), t!("copy"))]);
+        }
+        rows.extend([(key::ctrl('v'), t!("paste")), (key::ctrl('a'), t!("select all")), (key::ctrl('z'), t!("undo"))]);
+        self.popup = Some(Popup::new(x, y, self.w, self.h, rows));
+    }
+
     fn wheel(&mut self, n: i32) {
         self.top = self.top.saturating_add_signed(3 * n as isize).min(self.text.row_count().saturating_sub(self.fits()));
     }
@@ -620,7 +656,17 @@ impl<O: Os> Edit<O> {
 
 impl<O: Os> jui::App for Edit<O> {
     fn event(&mut self, e: Event) -> Next {
+        if let Some(p) = self.popup.as_mut().filter(|_| e != Event::Close) {
+            if let Picked::Gone(k) = p.event(e) {
+                self.popup = None;
+                if let Some(k) = k {
+                    self.key(k);
+                }
+            }
+            return Next::Redraw;
+        }
         match e {
+            Event::Menu { x, y } => self.menu(x, y),
             Event::Key(k) => self.key(k),
             Event::Click { x, y } => self.click(x, y),
             Event::Drag { x, y } if self.dragging => {
@@ -649,6 +695,7 @@ impl<O: Os> jui::App for Edit<O> {
 
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
+        self.popup = None;
         self.text.set_cols(self.cols());
         self.show_cursor();
     }
@@ -706,6 +753,9 @@ impl<O: Os> jui::App for Edit<O> {
         let (dim, grey, red) = if glass { (ui::mac::DIM, ui::mac::GREY, 0xff8d85) } else { (look::DIM, look::GREY, self.accent) };
         ui::words(c, 14, y + 4, &ui::fit(left, self.w - ui::width(&place) - 40), if *wrong { red } else { dim });
         ui::words(c, self.w - 16 - ui::width(&place), y + 4, &place, grey);
+        if let Some(p) = &self.popup {
+            p.draw(c, self.accent);
+        }
     }
 }
 
@@ -721,6 +771,8 @@ mod tests {
         clip: String,
         now: u64,
         shift: bool,
+        ctrl: bool,
+        others: u32,
     }
 
     impl Os for Fake {
@@ -756,6 +808,13 @@ mod tests {
         fn shift(&mut self) -> bool {
             self.shift
         }
+        fn ctrl(&mut self) -> bool {
+            self.ctrl
+        }
+        fn another(&mut self) -> bool {
+            self.others += 1;
+            true
+        }
     }
 
     fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {
@@ -787,6 +846,35 @@ mod tests {
     }
 
     const NOTES: &str = "/arcane/home/notes.txt";
+
+    #[test]
+    fn a_new_text_gets_a_name_and_the_right_button_helps() {
+        let mut e = open(&[], "");
+        for (typed, name) in [("essai", "essai.txt"), ("essai.txt", "essai.txt"), ("notes.md", "notes.md")] {
+            let mut e = open(&[], "");
+            e.keys("one two");
+            e.ctrl('s');
+            e.keys(typed);
+            e.keys("\n");
+            assert_eq!(e.file(&format!("/arcane/home/documents/{name}")), Some("one two"));
+        }
+        e.keys("one two");
+        e.os.ctrl = true;
+        e.event(Event::Key(key::LEFT));
+        assert_eq!(e.text.cursor, 4);
+        e.event(Event::Key(key::HOME));
+        e.os.shift = true;
+        e.event(Event::Key(key::RIGHT));
+        assert_eq!(e.text.selected(), Some((0, 4)));
+        let a = e.area();
+        e.event(Event::Menu { x: a.x + MARGIN + CELL_W, y: a.y + 10 });
+        e.paint();
+        e.event(Event::Key(key::DOWN));
+        e.keys("\n");
+        assert_eq!((e.text.text.as_str(), e.os.clip.as_str()), ("two", "one "));
+        e.ctrl('n');
+        assert_eq!(e.os.others, 1);
+    }
 
     #[test]
     fn the_words_fit_in_every_language() {

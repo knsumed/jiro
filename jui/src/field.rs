@@ -15,6 +15,18 @@ pub struct Field {
     chosen: usize,
 }
 
+/// Where the word before `at` starts, and where the next one does: Ctrl and
+/// the arrows go there.
+pub fn word_before(text: &str, at: usize) -> usize {
+    let start = text[..at].trim_end_matches(|c: char| !c.is_alphanumeric());
+    start.trim_end_matches(char::is_alphanumeric).len()
+}
+
+pub fn word_after(text: &str, at: usize) -> usize {
+    let rest = text[at..].trim_start_matches(char::is_alphanumeric);
+    text.len() - rest.trim_start_matches(|c: char| !c.is_alphanumeric()).len()
+}
+
 impl Field {
     /// Holds `text`, the cursor at its end.
     pub fn new(text: &str) -> Field {
@@ -56,17 +68,22 @@ impl Field {
         self.text[self.cursor..].chars().next().map_or(0, char::len_utf8)
     }
 
-    /// Characters, arrows, Home, End, Backspace, Delete, and Ctrl+C, X
-    /// (all of the text) and V. True if `k` was one of them: Enter, Tab and
+    /// Characters, arrows (by words with Ctrl), Home, End, Backspace, Delete,
+    /// and Ctrl+A, Ctrl+C, X (all of the text) and V. True if `k` was one of them: Enter, Tab and
     /// Escape are the app's.
     pub fn key(&mut self, k: u32) -> bool {
+        const ALL: u32 = key::ctrl('a');
         const COPY: u32 = key::ctrl('c');
         const CUT: u32 = key::ctrl('x');
         const PASTE: u32 = key::ctrl('v');
         if matches!(k, key::LEFT | key::RIGHT | key::HOME | key::END) {
             self.chosen = 0;
         }
+        let words = jrt::window::ctrl();
         match k {
+            ALL => (self.cursor, self.chosen) = (self.text.len(), self.text.len()),
+            key::LEFT if words => self.cursor = word_before(&self.text, self.cursor),
+            key::RIGHT if words => self.cursor = word_after(&self.text, self.cursor),
             key::BACKSPACE | key::DELETE if self.drop_chosen() => {}
             key::LEFT => self.cursor -= self.before(),
             key::RIGHT => self.cursor += self.after(),
@@ -156,6 +173,16 @@ mod tests {
         assert!(f.text.len() <= MAX);
         f.insert("a\nb\u{1b}");
         assert!(!f.text.contains('\n'));
+    }
+
+    #[test]
+    fn all_of_it_and_words() {
+        let mut f = Field::new("un été, là");
+        assert!(f.key(key::HOME) && f.key(key::ctrl('a')) && f.key('x' as u32));
+        assert_eq!(f.text, "x");
+        let t = "un été, là";
+        assert_eq!((word_after(t, 0), word_after(t, 3), word_after(t, 10)), (3, 10, t.len()));
+        assert_eq!((word_before(t, t.len()), word_before(t, 10), word_before(t, 5), word_before(t, 0)), (10, 3, 3, 0));
     }
 
     #[test]

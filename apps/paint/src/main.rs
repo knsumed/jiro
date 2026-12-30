@@ -1,9 +1,13 @@
 //! paint: a sheet to draw on with the mouse.
 //!
 //! In the glass look a bar has the colours, the brushes, the eraser and
-//! clear. The keys do the same: 1 black, 2 red, 3 white (the eraser), c
-//! clears, q ends it; with the classic look there are only the keys. A
-//! picture given to it, or dropped on its window, goes on the sheet.
+//! clear, undo and save. The keys do the same: 1 black, 2 red, 3 white (the
+//! eraser), c clears, Ctrl+Z undoes, Ctrl+S saves, q ends it; with the
+//! classic look there are only the keys. A picture given to it, or dropped on
+//! its window, goes on the sheet.
+//!
+//! A drawing is saved as a new picture in /arcane/home/pictures. What is not
+//! saved when the window closes is on the sheet the next time.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p paint --target x86_64-unknown-linux-gnu`
@@ -12,10 +16,12 @@
 
 extern crate alloc;
 
+use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jinxed::image;
+use jinxed::image::{self, png};
 use jui::{button, key, ui, Button, Canvas, Event, Next, Rect};
 
 #[cfg(not(test))]
@@ -31,6 +37,14 @@ const BAR: i32 = 52;
 const EDGE: i32 = 12;
 /// How round the sheet's corners are.
 const R: i32 = 8;
+/// The strokes that undo takes back.
+/// shortcut: a whole sheet each (4 MB on a large window), keep only what a
+/// stroke changed if more are wanted.
+const UNDO_MAX: usize = 12;
+const PICTURES: &str = "/arcane/home/pictures";
+/// What was not saved, until it is.
+const KEPT_IN: &str = "/arcane/home/.paint";
+const KEPT: &str = "/arcane/home/.paint/unsaved.png";
 /// The most a picture may take while it is put on the sheet.
 const MEMORY_MAX: u64 = 200 << 20;
 
@@ -40,6 +54,22 @@ enum Act {
     Brush(i32),
     Eraser,
     Clear,
+    Undo,
+    Save,
+}
+
+fn words(a: Act) -> &'static str {
+    match a {
+        Act::Eraser => lang::t!("eraser"),
+        Act::Clear => lang::t!("clear"),
+        Act::Undo => lang::t!("undo"),
+        Act::Save => lang::t!("save"),
+        _ => "",
+    }
+}
+
+fn say(title: &str, text: &str) {
+    jrt::sys::notify(&format!("title\t{title}\ntext\t{text}\npassing"));
 }
 
 struct Paint {
@@ -54,11 +84,17 @@ struct Paint {
     sw: i32,
     sh: i32,
     last: Option<(i32, i32)>,
+    /// The sheets before the last strokes, and their width.
+    undo: VecDeque<(Vec<u32>, i32)>,
+    /// Not saved yet.
+    changed: bool,
+    /// The file this drawing was saved in.
+    file: String,
 }
 
 impl Paint {
     fn new(w: i32, h: i32, accent: u32) -> Paint {
-        let mut p = Paint { w: 0, h: 0, accent, colour: 0, brush: BRUSHES[0], sheet: Vec::new(), sw: 0, sh: 0, last: None };
+        let mut p = Paint { w: 0, h: 0, accent, colour: 0, brush: BRUSHES[0], sheet: Vec::new(), sw: 0, sh: 0, last: None, undo: VecDeque::new(), changed: false, file: String::new() };
         jui::App::resize(&mut p, w, h);
         p
     }
@@ -88,8 +124,13 @@ impl Paint {
             v.push((Rect::new(x, y, 32, 28), Act::Brush(b)));
             x += 34;
         }
-        v.push((Rect::new(self.w - EDGE - 156, y, 76, 28), Act::Eraser));
-        v.push((Rect::new(self.w - EDGE - 74, y, 74, 28), Act::Clear));
+        let mut x = self.w - EDGE;
+        for a in [Act::Save, Act::Undo, Act::Clear, Act::Eraser] {
+            let w = jui::text_width(words(a), 1) + 16;
+            x -= w;
+            v.push((Rect::new(x, y, w, 28), a));
+            x -= 6;
+        }
         v
     }
 
@@ -98,7 +139,82 @@ impl Paint {
             Act::Colour(c) => self.colour = c,
             Act::Brush(b) => self.brush = b,
             Act::Eraser => self.colour = PAPER,
-            Act::Clear => self.sheet.fill(PAPER),
+            Act::Clear => {
+                self.before();
+                self.sheet.fill(PAPER);
+            }
+            Act::Undo => {
+                if let Some((old, w)) = self.undo.pop_back() {
+                    self.sheet.fill(PAPER);
+                    self.lay(&old, w);
+                    self.changed = true;
+                }
+            }
+            Act::Save => self.save(),
+        }
+    }
+
+    /// The sheet is about to change.
+    fn before(&mut self) {
+        if self.undo.len() >= UNDO_MAX {
+            self.undo.pop_front();
+        }
+        self.undo.push_back((self.sheet.clone(), self.sw));
+        self.changed = true;
+    }
+
+    /// An older sheet, `w` wide and not larger than this one, on it.
+    fn lay(&mut self, old: &[u32], w: i32) {
+        if w > 0 {
+            for (to, from) in self.sheet.chunks_exact_mut(self.sw as usize).zip(old.chunks_exact(w as usize)) {
+                to[..from.len()].copy_from_slice(from);
+            }
+        }
+    }
+
+    /// The sheet as a PNG file.
+    fn png(&self) -> Option<Vec<u8>> {
+        let (w, h) = (self.sw as usize, self.sh as usize);
+        let mut out = alloc::vec![0; png::size_max(w, h)];
+        let n = png::write(&self.sheet, w, &mut alloc::vec![0; png::write_scratch(w, h)], &mut out).ok()?;
+        out.truncate(n);
+        Some(out)
+    }
+
+    /// The window goes.
+    fn keep(&mut self) {
+        if !self.changed {
+            return;
+        }
+        let _ = jrt::sys::make_folder(KEPT_IN);
+        // Another window's may be there still: then this one is saved.
+        if jrt::sys::file_size(KEPT).is_some() || !self.png().is_some_and(|b| jrt::sys::write_file(KEPT, &b)) {
+            self.save();
+        }
+    }
+
+    fn take_back(&mut self) {
+        let mut b = Vec::new();
+        if jrt::sys::read_file(KEPT, &mut b) && self.put(&b).is_ok() {
+            self.changed = jrt::sys::delete(KEPT).is_ok();
+        }
+    }
+
+    fn save(&mut self) {
+        let _ = jrt::sys::make_folder(PICTURES);
+        if self.file.is_empty() {
+            let name = lang::t!("drawing");
+            let all = (1..).map(|n| if n == 1 { format!("{PICTURES}/{name}.png") } else { format!("{PICTURES}/{name} {n}.png") });
+            self.file = all.into_iter().find(|p| jrt::sys::file_size(p).is_none()).unwrap_or_default();
+        }
+        let done = self.png().is_some_and(|b| jrt::sys::write_file(&self.file, &b));
+        let name = self.file.rsplit('/').next().unwrap_or("");
+        if done {
+            self.changed = false;
+            say(lang::t!("saved"), &lang::text!("{}: in the pictures", name));
+        } else {
+            say(name, lang::t!("the drawing was not saved"));
+            self.file.clear();
         }
     }
 
@@ -144,9 +260,10 @@ impl Paint {
 
     fn open(&mut self, path: &str) {
         let mut b = Vec::new();
+        self.before();
         let done = if jrt::sys::read_file(path, &mut b) { self.put(&b) } else { Err(lang::key!("the file could not be read")) };
         if let Err(why) = done {
-            jrt::sys::notify(&alloc::format!("title\t{}\ntext\t{}\npassing", path.rsplit('/').next().unwrap_or(""), lang::tr(why)));
+            say(path.rsplit('/').next().unwrap_or(""), lang::tr(why));
         }
     }
 
@@ -164,9 +281,17 @@ impl Paint {
 
 impl jui::App for Paint {
     fn event(&mut self, e: Event) -> Next {
+        const UNDO: u32 = key::ctrl('z');
+        const SAVE: u32 = key::ctrl('s');
         let paper = self.paper();
         match e {
-            Event::Key(k) if k == key::ESCAPE || k == 'q' as u32 => return Next::Quit,
+            Event::Key(k) if k == 'q' as u32 => {
+                self.keep();
+                return Next::Quit;
+            }
+            Event::Close => self.keep(),
+            Event::Key(UNDO) => self.act(Act::Undo),
+            Event::Key(SAVE) => self.act(Act::Save),
             Event::Key(k) => match char::from_u32(k) {
                 Some('1') => self.act(Act::Colour(0)),
                 Some('2') => self.act(Act::Colour(RED)),
@@ -179,6 +304,7 @@ impl jui::App for Paint {
                 if let Some((_, a)) = self.parts().into_iter().find(|(r, _)| r.contains(x, y)) {
                     self.act(a);
                 } else if paper.contains(x, y) {
+                    self.before();
                     self.line((x - paper.x, y - paper.y));
                 } else {
                     return Next::Same;
@@ -205,13 +331,9 @@ impl jui::App for Paint {
         let p = self.paper();
         let (sw, sh) = (p.w.max(self.sw), p.h.max(self.sh));
         if (sw, sh) != (self.sw, self.sh) {
-            let mut new = alloc::vec![PAPER; (sw * sh) as usize];
-            if self.sw > 0 {
-                for (to, from) in new.chunks_exact_mut(sw as usize).zip(self.sheet.chunks_exact(self.sw as usize)) {
-                    to[..from.len()].copy_from_slice(from);
-                }
-            }
-            (self.sheet, self.sw, self.sh) = (new, sw, sh);
+            let old = (core::mem::replace(&mut self.sheet, alloc::vec![PAPER; (sw * sh) as usize]), self.sw);
+            (self.sw, self.sh) = (sw, sh);
+            self.lay(&old.0, old.1);
         }
         self.last = None;
     }
@@ -237,8 +359,15 @@ impl jui::App for Paint {
                         // The largest are shown smaller than they are.
                         ring(c, 4 + b * 14 / BRUSHES[3], ui::mac::TEXT, 255);
                     }
-                    Act::Eraser => button(c, r, lang::t!("eraser"), if self.colour == PAPER { Button::Main } else { Button::Plain }, self.accent),
-                    Act::Clear => button(c, r, lang::t!("clear"), Button::Plain, self.accent),
+                    _ => {
+                        let look = match a {
+                            Act::Undo if self.undo.is_empty() => Button::Off,
+                            Act::Eraser if self.colour == PAPER => Button::Main,
+                            Act::Save if self.changed => Button::Main,
+                            _ => Button::Plain,
+                        };
+                        button(c, r, words(a), look, self.accent);
+                    }
                 }
             }
         }
@@ -263,6 +392,10 @@ fn main(args: &str) -> i64 {
         let mut p = Paint::new(w, h, accent);
         if let Some(path) = jrt::sys::full_path(args.trim()).filter(|_| !args.trim().is_empty()) {
             p.open(&path);
+            // It is in its file.
+            p.changed = false;
+        } else {
+            p.take_back();
         }
         p
     })
@@ -296,6 +429,20 @@ mod tests {
         assert_eq!((seen(&mut p, 120, 110), seen(&mut p, 390, 290)), (0, PAPER), "what was hidden is back");
         p.event(Event::Key('c' as u32));
         assert_eq!(seen(&mut p, 120, 110), PAPER);
+        let undo = Event::Key(key::ctrl('z'));
+        p.event(undo);
+        assert_eq!(seen(&mut p, 120, 110), 0, "clear is undone");
+        // Saved, it is the same picture; it is undone at its older size.
+        let file = p.png().unwrap();
+        let mut q = Paint::new(400, 300, 0);
+        assert_eq!(q.put(&file), Ok(()));
+        assert!(q.sheet == p.sheet);
+        for _ in 0..2 {
+            p.event(undo);
+        }
+        assert!(p.sheet.iter().all(|&c| c == PAPER));
+        // (What is not saved is written, and there is no arcane here.)
+        assert!(core::mem::take(&mut p.changed));
         assert_eq!(p.event(Event::Key('q' as u32)), Next::Quit);
 
         // A picture: 2 x 1, red and green, where the middle of the sheet is.
@@ -314,8 +461,12 @@ mod tests {
             if w < 860 {
                 continue;
             }
-            let parts = p.parts();
-            assert!(parts.windows(2).all(|r| r[0].0.right() <= r[1].0.x));
+            for l in 0..4 {
+                lang::set(l);
+                let parts = p.parts();
+                assert!(parts.iter().enumerate().all(|(i, a)| parts[..i].iter().all(|b| a.0.intersect(b.0).is_empty())), "{l}");
+            }
+            lang::set(0);
             let press = |p: &mut Paint, a: Act| {
                 let r = p.parts().into_iter().find(|b| b.1 == a).unwrap().0;
                 p.event(Event::Click { x: r.x + 3, y: r.y + 3 });

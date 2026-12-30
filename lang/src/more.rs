@@ -3,6 +3,8 @@
 use crate::Row;
 
 pub const ROWS: &[Row] = &[
+    ["too many windows are open", "trop de fenêtres sont ouvertes", "hay demasiadas ventanas abiertas", "zu viele Fenster sind offen"],
+    ["close one first", "fermez-en d’abord une", "cierre antes una", "schließen Sie zuerst eins"],
     ["music", "musique", "música", "Musik"],
     ["monitor", "moniteur", "monitor", "Monitor"],
     ["calc", "calculatrice", "calculadora", "Rechner"],

@@ -13,7 +13,11 @@ use crate::paint::{text_width, Canvas, Rect};
 
 /// Key codes from the window (jinxed's, as jrt passes them on).
 pub mod keys {
+    pub const CTRL_A: u32 = 1;
     pub const CTRL_C: u32 = 3;
+    pub const CTRL_R: u32 = 18;
+    pub const CTRL_T: u32 = 20;
+    pub const CTRL_W: u32 = 23;
     pub const CTRL_V: u32 = 22;
     pub const CTRL_X: u32 = 24;
     pub const BACKSPACE: u32 = 8;
@@ -28,6 +32,7 @@ pub mod keys {
     pub const END: u32 = 0x105;
     pub const PAGE_UP: u32 = 0x106;
     pub const PAGE_DOWN: u32 = 0x107;
+    pub const F5: u32 = 0xDF05;
 }
 
 pub const BG: u32 = 0x0d0d0d;
@@ -347,6 +352,9 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     } else {
         fit(&shown, room)
     };
+    if focused && b.whole {
+        cv.fill(Rect::new(x, l.address.y + 5, text_width(&shown, 1), 18), LINE_HI);
+    }
     cv.text(x, l.address.y + 6, &shown, colour, 1, false);
 
     // the shield

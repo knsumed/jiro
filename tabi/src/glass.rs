@@ -137,6 +137,13 @@ pub fn round(c: &mut Canvas, r: Rect, radius: i32, col: u32, a: u8) {
     }
 }
 
+/// Behind a menu, over what the window shows.
+pub fn sheet(c: &mut Canvas, r: Rect) {
+    round(c, Rect::new(r.x - 1, r.y + 1, r.w + 2, r.h + 2), 12, 0, 70);
+    round(c, r, 11, mac::CARD_EDGE, 255);
+    round(c, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 10, mac::CARD, 255);
+}
+
 /// `s` in the middle of `r`, with a capital.
 pub fn centred(c: &mut Canvas, r: Rect, s: &str, col: u32) {
     let l = PLAIN.capital();

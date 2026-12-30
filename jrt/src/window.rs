@@ -22,6 +22,8 @@ pub mod key {
     pub const END: u32 = 0x105;
     pub const PAGE_UP: u32 = 0x106;
     pub const PAGE_DOWN: u32 = 0x107;
+    /// F1 is one less: no character has these codes.
+    pub const F2: u32 = 0xDF02;
 
     /// The code of Ctrl and `letter` (`a` to `z`). Ctrl+H, I and J are
     /// `BACKSPACE`, `TAB` and `ENTER`: leave them.
@@ -59,6 +61,8 @@ pub enum Event {
     Over { x: i32, y: i32 },
     /// It was let go of there: `sys::dropped` tells its path.
     Drop { x: i32, y: i32 },
+    /// The right button went down there: what can be done with it.
+    Menu { x: i32, y: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,19 +80,26 @@ pub fn shift() -> bool {
     SHIFT_DOWN.load(Ordering::Relaxed)
 }
 
+/// The same for Ctrl: they go by words then.
+pub fn ctrl() -> bool {
+    CTRL_DOWN.load(Ordering::Relaxed)
+}
+
 static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
+static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 /// The user chose another language: the program gets it as `Event::Size`
 /// with the size it has, and draws again.
 const WORDS: u64 = 32;
-/// jinxed's mark in the event for it.
+/// jinxed's marks in the event for them.
 const SHIFT: u64 = 1 << 63;
+const CTRL: u64 = 1 << 62;
 
 /// An event as jinxed gives it (`kind << 32 | data`); `None` for 0 and for
 /// kinds this jrt does not know.
 pub fn decode(e: u64) -> Event {
     let data = e as u32;
     let (x, y) = ((data >> 16) as u16 as i16 as i32, data as u16 as i16 as i32);
-    match (e & !SHIFT) >> 32 {
+    match (e & !(SHIFT | CTRL)) >> 32 {
         1 => Event::Key(data),
         2 => Event::Click { x, y },
         3 => Event::Close,
@@ -106,6 +117,7 @@ pub fn decode(e: u64) -> Event {
         },
         10 => Event::Over { x, y },
         11 => Event::Drop { x, y },
+        12 => Event::Menu { x, y },
         _ => Event::None,
     }
 }
@@ -164,6 +176,7 @@ pub fn event() -> Event {
             Event::None => continue,
             ev => {
                 SHIFT_DOWN.store(e & SHIFT != 0, Ordering::Relaxed);
+                CTRL_DOWN.store(e & CTRL != 0, Ordering::Relaxed);
                 return ev;
             }
         }
@@ -245,6 +258,8 @@ mod tests {
         assert_eq!(decode(1 << 32 | 97), Event::Key('a' as u32));
         assert_eq!(decode(1 << 32 | 0x107), Event::Key(key::PAGE_DOWN));
         assert_eq!(decode(SHIFT | 1 << 32 | 0x102), Event::Key(key::LEFT));
+        assert_eq!(decode(SHIFT | CTRL | 1 << 32 | 0x102), Event::Key(key::LEFT));
+        assert_eq!(decode(12 << 32 | 3 << 16 | 4), Event::Menu { x: 3, y: 4 });
         assert_eq!((key::ctrl('a'), key::ctrl('l'), key::ctrl('v')), (1, key::CTRL_L, 22));
         assert_eq!(decode(2 << 32 | 10 << 16 | 20), Event::Click { x: 10, y: 20 });
         assert_eq!(decode(3 << 32), Event::Close);

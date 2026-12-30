@@ -279,11 +279,14 @@ fn tabi_is_in_the_menu_and_its_window_has_the_browser_launcher() {
 #[test]
 fn event_encodings() {
     use crate::keyboard::Key;
-    assert_eq!(event::key(Key::Char('a'), true), 1 << 32 | 97);
-    assert_eq!(event::key(Key::Escape, true), 1 << 32 | 27);
-    assert_eq!(event::key(Key::PageUp, true), event::SHIFT | 1 << 32 | 0x106);
-    assert_eq!(event::key(Key::PageDown, true), event::SHIFT | 1 << 32 | 0x107);
-    assert_eq!(event::key(Key::Home, true), event::SHIFT | 1 << 32 | 0x104);
+    assert_eq!(event::key(Key::Char('a'), true, false), 1 << 32 | 97);
+    assert_eq!(event::key(Key::Escape, true, false), 1 << 32 | 27);
+    assert_eq!(event::key(Key::PageUp, true, false), event::SHIFT | 1 << 32 | 0x106);
+    assert_eq!(event::key(Key::PageDown, true, false), event::SHIFT | 1 << 32 | 0x107);
+    assert_eq!(event::key(Key::Home, true, false), event::SHIFT | 1 << 32 | 0x104);
+    assert_eq!(event::key(Key::Left, false, true), event::CTRL | 1 << 32 | 0x102);
+    assert_eq!(event::key(Key::F(2), true, true), 1 << 32 | 0xDF02);
+    assert_eq!(char::from_u32(0xDF02), None);
     assert_eq!(event::at(event::CLICK, 10, 20), 2 << 32 | 10 << 16 | 20);
     assert_eq!(event::at(event::RELEASE, -1, -2), 6 << 32 | 0xFFFF << 16 | 0xFFFE);
     assert_eq!(event::at(event::MOVE, 1199, 719), 7 << 32 | 1199 << 16 | 719);
@@ -430,7 +433,7 @@ fn show_desktop_minimizes_everything() {
 }
 
 #[test]
-fn at_most_eight_windows() {
+fn no_more_windows_than_there_is_room_for() {
     let mut d = full();
     for i in 0..MAX_WINDOWS as u32 {
         assert!(d.add(Owner::Task(i), Kind::App, "x", 50, 50).is_some());
@@ -489,13 +492,13 @@ fn a_title_stays_in_its_title_bar() {
 #[test]
 fn launchers_stop_before_the_volume() {
     let mut d = full();
-    for i in 0..8 {
+    for i in 0..MAX_WINDOWS as u32 {
         d.add(Owner::Task(i), Kind::App, "a window", 120, 50).unwrap();
     }
-    assert_eq!(d.slots().as_slice().len(), 6 + 8);
+    assert_eq!(d.slots().as_slice().len(), 6 + MAX_WINDOWS);
     let l = d.layout();
     let v = volume_rect();
-    for i in 0..14 {
+    for i in 0..6 + MAX_WINDOWS {
         let r = l.launcher(i);
         assert!(r.is_empty() || r.right() <= v.x, "{:?} reaches the volume at {}", r, v.x);
     }
@@ -1097,5 +1100,29 @@ fn escape_closes_what_is_open() {
     d.dismiss();
     assert!(d.menu_open && d.popup.is_none());
     d.dismiss();
+    assert!(!d.menu_open);
+}
+
+#[test]
+fn the_menu_by_keys() {
+    let mut d = full();
+    d.toggle_menu();
+    let mut go = |keys: &[Key]| {
+        keys.iter().for_each(|&k| _ = d.menu_key(k));
+        d.hover
+    };
+    assert_eq!(go(&[]), Some(Row::App(0)));
+    assert_eq!(go(&[Key::Up, Key::Down, Key::Down]), Some(Row::App(2)));
+    // Beside it, down past the end, and back.
+    assert_eq!(go(&[Key::Right]), Some(Row::Listed(2)));
+    assert_eq!(go(&[Key::PageDown, Key::Down, Key::Down, Key::Down, Key::Down]), Some(Row::Listed(MORE.len() - 1)));
+    assert_eq!(go(&[Key::Left]), Some(Row::App(4)));
+    assert_eq!(go(&[Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down]), Some(Row::Restart));
+    assert_eq!(go(&[Key::Right, Key::Right]), Some(Row::ShutDown));
+    assert_eq!(go(&[Key::Left, Key::Left, Key::Left, Key::Up]), Some(Row::Place(1)));
+    assert_eq!(d.menu_key(Key::Enter), Action::Open(Item::System));
+    assert!(!d.menu_open);
+    d.toggle_menu();
+    d.toggle_menu();
     assert!(!d.menu_open);
 }

@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use lang::{t, text};
 
-use jui::{key, look, ui, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
+use jui::{key, look, ui, Button, Canvas, Event, Field, List, Next, Picked, Popup, Rect, CELL_W};
 
 use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
@@ -108,6 +108,7 @@ pub struct Files<O: Os> {
     previews: Previews,
     pub details: Details,
     pub ask: Option<Ask>,
+    pub popup: Option<Popup>,
     pub job: Option<Job>,
     /// The installed applications that open files, and the names they are of.
     apps: Vec<App>,
@@ -168,6 +169,7 @@ impl<O: Os> Files<O> {
             previews: Previews::default(),
             details: Details::default(),
             ask: None,
+            popup: None,
             job: None,
             apps: Vec::new(),
             menu: Vec::new(),
@@ -756,7 +758,7 @@ impl<O: Os> Files<O> {
             key::BACKSPACE => self.act(Act::Up),
             key::DELETE => self.act(Act::Delete),
             NEW => self.act(Act::NewFolder),
-            RENAME => self.act(Act::Rename),
+            RENAME | key::F2 => self.act(Act::Rename),
             COPY => self.act(Act::Copy),
             CUT => self.act(Act::Cut),
             PASTE => self.act(Act::Paste),
@@ -821,6 +823,28 @@ impl<O: Os> Files<O> {
         }
     }
 
+    /// The right button: what can be done with the thing under it, or here.
+    fn menu(&mut self, x: i32, y: i32) {
+        let area = self.list_area();
+        if !area.contains(x, y) {
+            return;
+        }
+        self.ask = None;
+        let under = self.list.rows(self.entries.len(), area).find(|(_, r)| r.contains(x, y));
+        let mut rows = Vec::new();
+        if let Some((i, _)) = under {
+            self.list.choose(i, self.entries.len(), area);
+            rows.push((key::ENTER, t!("open")));
+            if !self.with().is_empty() {
+                rows.push((key::ctrl('o'), t!("open with...")));
+            }
+            rows.extend([(key::F2, t!("rename")), (key::ctrl('c'), t!("copy")), (key::ctrl('x'), t!("cut"))]);
+        }
+        rows.push((key::ctrl('v'), t!("paste")));
+        rows.push(if under.is_some() { (key::DELETE, t!("delete")) } else { (key::ctrl('n'), t!("new folder")) });
+        self.popup = Some(Popup::new(x, y, self.w, self.h, rows));
+    }
+
     fn end_job(&mut self, done: Result<(), String>) {
         let Some(job) = self.job.take() else { return };
         self.refresh();
@@ -881,7 +905,17 @@ impl<O: Os> jui::App for Files<O> {
             }
             return Next::Same;
         }
+        if let Some(p) = &mut self.popup {
+            if let Picked::Gone(k) = p.event(e) {
+                self.popup = None;
+                if let Some(k) = k {
+                    self.key(k);
+                }
+            }
+            return Next::Redraw;
+        }
         match e {
+            Event::Menu { x, y } => self.menu(x, y),
             Event::Key(k) if self.ask.is_some() => self.ask_key(k),
             Event::Key(k) => self.key(k),
             Event::Click { x, y } => self.click(x, y),
@@ -935,6 +969,7 @@ impl<O: Os> jui::App for Files<O> {
 
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
+        self.popup = None;
         // In the language there is now.
         self.read_places();
         self.details = Details::default();
@@ -950,6 +985,9 @@ impl<O: Os> jui::App for Files<O> {
         if let Some(r) = self.under {
             c.frame(r, self.accent);
             c.frame(Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), self.accent);
+        }
+        if let Some(p) = &self.popup {
+            p.draw(c, self.accent);
         }
     }
 }
@@ -1300,6 +1338,27 @@ mod tests {
     fn a_text_starts_like_this() {
         assert_eq!(first_lines("abcdef\n\n\tx\nlast", 5, 4), ["abcde", "f", "", "    x"]);
         assert!(first_lines("", 5, 4).is_empty());
+    }
+
+    #[test]
+    fn the_right_button_says_what_can_be_done() {
+        let mut f = files();
+        let r = f.list_area();
+        // On the first file: chosen, then deleted, after the question.
+        let i = f.entries.iter().position(|e| e.name == "b.txt").unwrap() as i32;
+        f.event(Event::Menu { x: r.x + 50, y: r.y + i * 26 + 5 });
+        assert_eq!(f.chosen().unwrap().name, "b.txt");
+        f.draw(&mut Canvas::new(&mut vec![0; (W * H) as usize], W, H));
+        keys(&mut f, &[key::UP, key::ENTER]);
+        assert!(f.popup.is_none() && matches!(&f.ask, Some(Ask::Delete(p, ..)) if p == "/arcane/home/b.txt"));
+        keys(&mut f, &[key::ESCAPE, key::F2]);
+        assert!(matches!(f.ask, Some(Ask::Rename(..))));
+        // Under the last one: what can be done here.
+        f.event(Event::Menu { x: r.x + 50, y: r.bottom() - 60 });
+        keys(&mut f, &[key::DOWN, key::DOWN, key::ENTER]);
+        assert!(matches!(f.ask, Some(Ask::NewFolder(_))));
+        f.event(Event::Menu { x: 5, y: 60 });
+        assert!(f.popup.is_none());
     }
 
     #[test]

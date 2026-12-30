@@ -89,7 +89,7 @@ fn show() -> i64 {
                 Event::Release { x, y } => println!("rhello: release {} {}", x, y),
                 Event::Move { x, y } => println!("rhello: move {} {}", x, y),
                 // It never says it is `sizable`, and plays nothing.
-                Event::Size { .. } | Event::Media(_) => {}
+                Event::Size { .. } | Event::Media(_) | Event::Menu { .. } => {}
                 // Before it is dropped, no one says what it is.
                 Event::Over { x, y } => println!("rhello: over {} {} {:?}", x, y, jrt::sys::dropped()),
                 Event::Drop { x, y } => println!("rhello: drop {} {} {:?} {:?}", x, y, jrt::sys::dropped(), jrt::sys::dropped()),

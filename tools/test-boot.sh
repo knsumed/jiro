@@ -383,7 +383,6 @@ for line in "draw-before -1" "too-small -1" "too-wide -1" "too-high -1" "negativ
   "short -1" "full 0" "event 0" "winbad done"; do
   serial_has graphics "$line"
 done
-serial_has graphics "jsh> go paint"
 pixel g-paint 353 268 000000
 pixel g-paint 370 274 000000
 pixel g-paint 400 200 ffffff

@@ -10,13 +10,6 @@ fn right(cv: &mut Canvas, x: i32, y: i32, s: &str, colour: u32) {
     glass::words(cv, x - glass::width(s), y, s, colour);
 }
 
-/// Of the pop-ups: a sheet over the page.
-fn sheet(cv: &mut Canvas, r: Rect) {
-    glass::round(cv, Rect::new(r.x - 1, r.y + 1, r.w + 2, r.h + 2), 12, 0, 70);
-    glass::round(cv, r, 11, mac::CARD_EDGE, 255);
-    glass::round(cv, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 10, mac::CARD, 255);
-}
-
 fn rule(cv: &mut Canvas, r: Rect, y: i32) {
     cv.line_h(r.x + 12, r.y + y, r.w - 24, mac::RULE);
 }
@@ -58,7 +51,11 @@ fn address(b: &Browser, cv: &mut Canvas, l: &Layout) {
     let start = b.doc().is_none_or(|d| d.address == "about:start");
     if focused {
         // The end shows: that is where one types.
-        let end = glass::text(cv, x, a.y + 6, &glass::fit_left(&b.typed, room - 4), mac::TEXT);
+        let shown = glass::fit_left(&b.typed, room - 4);
+        if b.whole {
+            glass::round(cv, Rect::new(x - 2, a.y + 4, glass::width(&shown) + 4, a.h - 8), 3, mac::deep(b.accent), 255);
+        }
+        let end = glass::text(cv, x, a.y + 6, &shown, mac::TEXT);
         cv.fill(Rect::new(end + 1, a.y + 6, 1, 16), mac::TEXT);
     } else if text.is_empty() {
         glass::text(cv, x, a.y + 6, &glass::fit(t!("Search, or type an address"), room), mac::GREY);
@@ -68,7 +65,7 @@ fn address(b: &Browser, cv: &mut Canvas, l: &Layout) {
 }
 
 fn menu(cv: &mut Canvas, r: Rect) {
-    sheet(cv, r);
+    glass::sheet(cv, r);
     for (k, item) in menu_items().into_iter().enumerate() {
         glass::words(cv, r.x + 16, r.y + POPUP_PAD + k as i32 * MENU_ROW + 6, item, mac::TEXT);
     }
@@ -76,7 +73,7 @@ fn menu(cv: &mut Canvas, r: Rect) {
 
 fn shield(b: &Browser, cv: &mut Canvas, r: Rect, off: bool) {
     let doc = b.doc();
-    sheet(cv, r);
+    glass::sheet(cv, r);
     shield_icon(cv, r.x + 14, r.y + 12, b.accent);
     glass::letters(cv, mac::STRONG.capital(), r.x + 36, r.y + 12, t!("blocker"), mac::TEXT);
     rule(cv, r, 38);
