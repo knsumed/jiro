@@ -595,7 +595,8 @@ pub fn poll() {
         parts.iter().for_each(|r| grown.add(grow(ui, r)));
         for r in grown.iter() {
             let r = grow(ui, r);
-            render(ui, r);
+            let parts = ui.desktop.parts(r, |r| grow(ui, r), |w| ui.assets.glass().is_some_and(|k| k.keeps(w)));
+            parts.into_iter().filter(|p| !p.is_empty()).for_each(|p| render(ui, p));
             copy.add(r);
         }
         ui.last_frame = now;

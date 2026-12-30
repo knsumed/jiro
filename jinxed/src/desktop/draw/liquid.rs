@@ -54,6 +54,10 @@ pub struct Kit {
 struct Room {
     scratch: Scratch,
     kept: [Kept; KEPT],
+    /// Where they are.
+    panes: &'static mut [Color],
+    /// How many times `follow` was called.
+    turn: u32,
     sheets: [Sheet; SHEETS],
     /// Where the sheets are.
     room: &'static mut [Color],
@@ -71,25 +75,45 @@ const SHEETS: usize = 4;
 
 impl Room {
     fn new(scratch: &'static mut [Color], kept: &'static mut [Color]) -> Room {
-        let one = kept.len() / ROOMS;
-        let (kept, room) = kept.split_at_mut(KEPT * one);
-        let mut parts = kept.chunks_mut(one.max(1));
-        let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
-        Room { scratch: Scratch::new(scratch), kept, sheets: [Sheet { r: Rect::EMPTY, at: 0 }; SHEETS], room }
+        let (panes, room) = kept.split_at_mut(kept.len() / ROOMS * (ROOMS - 1));
+        Room { scratch: Scratch::new(scratch), kept: [Kept { at: 0, of: None, now: false, used: 0 }; KEPT], panes, turn: 0, sheets: [Sheet { r: Rect::EMPTY, at: 0 }; SHEETS], room }
     }
 }
 
-/// A clear window without its content, as drawn for this id and frame.
-struct Kept {
-    px: &'static mut [Color],
-    of: Option<(u32, Rect)>,
+/// The first room for `n` pixels between those `taken` (from where, and how
+/// many), or after them.
+fn free(taken: impl Iterator<Item = (usize, usize)> + Clone, n: usize) -> usize {
+    let fits = |&at: &usize| taken.clone().all(|(from, len)| at + n <= from || from + len <= at);
+    core::iter::once(0).chain(taken.clone().map(|(from, len)| from + len)).filter(fits).min().unwrap_or(usize::MAX)
 }
 
-/// How many clear windows are kept: more than that are drawn from what is
-/// under them each time.
-pub const KEPT: usize = 4;
-/// How many times the screen's pixels that takes, with the sheets.
-pub const ROOMS: usize = KEPT + 1;
+/// A clear window without its content, from `at` in `panes`, as drawn from
+/// `of`.
+#[derive(Clone, Copy)]
+struct Kept {
+    at: usize,
+    of: Option<Behind>,
+    /// It is what shows now; else what did in `turn` `used`, and may again:
+    /// Alt+Tab goes back and forth.
+    now: bool,
+    used: u32,
+}
+
+impl Kept {
+    fn shows(&self, w: &Window) -> bool {
+        self.now && self.of.is_some_and(|of| (of.id, of.frame) == (w.id, w.frame))
+    }
+
+    fn taken(&self) -> Option<(usize, usize)> {
+        self.of.map(|of| (self.at, (of.frame.w * of.frame.h) as usize))
+    }
+}
+
+/// How many panes of clear windows are kept, if there is room: others are
+/// drawn from what is under them each time.
+pub const KEPT: usize = 10;
+/// How many times the screen's pixels are for them, and once for the sheets.
+pub const ROOMS: usize = 4 + 1;
 
 impl Kit {
     /// `scratch`: `glass::scratch_len` of the screen; `kept`: `ROOMS` times
@@ -108,11 +132,26 @@ impl Kit {
         glass::pane(c, area, p, &mut self.room.borrow_mut().scratch);
     }
 
-    /// Forgets the panes that are no longer right.
+    /// Finds which of the panes kept show now, and forgets the sheets that are
+    /// no longer right.
     pub fn follow(&self, d: &mut Desktop) {
         let mut room = self.room.borrow_mut();
+        room.turn = room.turn.wrapping_add(1);
+        let turn = room.turn;
         for k in &mut room.kept {
-            k.of = k.of.filter(|&(id, frame)| d.holds(id, frame));
+            let Some(of) = k.of else { continue };
+            let Some(w) = d.get(of.id).filter(|w| w.frame == of.frame) else {
+                k.of = None;
+                continue;
+            };
+            let behind = d.behind(w);
+            k.now = w.shows() && (of == behind || k.now && d.holds(of.id, of.frame));
+            if k.now {
+                (k.of, k.used) = (Some(behind), turn);
+            } else if of.ground != behind.ground {
+                // Never again.
+                k.of = None;
+            }
         }
         for s in room.sheets.iter_mut().filter(|s| !d.sheet_holds(s.r)) {
             s.r = Rect::EMPTY;
@@ -143,12 +182,8 @@ impl Kit {
         if r.intersect(c.clip()) != r {
             return;
         }
-        // The first room between those that are kept, or after them.
-        let taken = |s: &Sheet| (s.r.w * s.r.h) as usize;
-        let free = |&at: &usize| old.iter().all(|s| s.r.is_empty() || at + n <= s.at || s.at + taken(s) <= at);
-        let ends = old.iter().filter(|s| !s.r.is_empty()).map(|s| s.at + taken(s));
-        let Some(at) = core::iter::once(0).chain(ends).filter(free).min() else { return };
-        let Some(px) = room.room.get_mut(at..at + n) else { return };
+        let at = free(old.iter().filter(|s| !s.r.is_empty()).map(|s| (s.at, (s.r.w * s.r.h) as usize)), n);
+        let Some(px) = room.room.get_mut(at..at.saturating_add(n)) else { return };
         for (to, y) in px.chunks_exact_mut(r.w.max(1) as usize).zip(r.y..) {
             to.copy_from_slice(&c.row(y)[r.x as usize..r.right() as usize]);
         }
@@ -157,7 +192,7 @@ impl Kit {
 
     /// Is `w`'s glass, drawn before, still right?
     pub fn keeps(&self, w: &Window) -> bool {
-        self.room.borrow().kept.iter().any(|k| k.of == Some((w.id, w.frame)))
+        self.room.borrow().kept.iter().any(|k| k.shows(w))
     }
 }
 
@@ -183,7 +218,7 @@ pub fn row(c: &mut Canvas, r: Rect) {
 
 /// A window without its content. Returns what is under its lower corners,
 /// for `round` once the content is drawn, if it is not glass all over.
-pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Under> {
+pub fn window(c: &mut Canvas, d: &Desktop, k: &Kit, w: &Window, focused: bool) -> Option<Under> {
     let f = w.frame;
     let mut low = None;
     let dark = if focused { 130 } else { 80 };
@@ -191,14 +226,16 @@ pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Unde
         let jyu = w.kind == Kind::Jyu;
         let radius = if jyu { JYU_R } else { APP_R };
         glass::shadow(c, f, radius, dark);
-        if let Some(kept) = k.room.borrow().kept.iter().find(|k| k.of == Some((w.id, f))) {
-            c.image(f.x, f.y, f.w, f.h, kept.px);
+        let room = k.room.borrow();
+        if let Some((at, n)) = room.kept.iter().find(|k| k.shows(w)).and_then(Kept::taken) {
+            c.image(f.x, f.y, f.w, f.h, &room.panes[at..at + n]);
         }
+        drop(room);
         if !k.keeps(w) {
             let light = if focused { 230 } else { 130 };
             let p = Pane { r: f, radius, bezel: 20, depth: 26, soft: 2, tint: 0x050d26, opacity: 132, light };
             k.pane(c, f, &if jyu { p } else { Pane { soft: 4, tint: 0x0b1530, opacity: 128, ..p } });
-            keep(c, k, w);
+            keep(c, d, k, w);
         }
         if !jyu {
             low = Some(Under::save(c, f, APP_R, [false, false, true, true]));
@@ -253,21 +290,31 @@ pub fn round(c: &mut Canvas, u: Under, w: &Window, focused: bool) {
 }
 
 /// `w` as it is now is right until something under it changes, if all of it
-/// was drawn. Never in the place of another that is kept: that one may be
-/// about to be used.
-fn keep(c: &Canvas, k: &Kit, w: &Window) {
+/// was drawn. In the place of those that no longer show, the oldest first;
+/// never of one that does: that one may be about to be used.
+fn keep(c: &Canvas, d: &Desktop, k: &Kit, w: &Window) {
     let f = w.frame;
     let seen = f.intersect(c.bounds());
-    let mut room = k.room.borrow_mut();
-    let Some(kept) = room.kept.iter_mut().find(|k| k.of.is_none()) else { return };
-    if seen.intersect(c.clip()) != seen || kept.px.len() < (f.w as i64 * f.h as i64) as usize {
+    let n = (f.w as i64 * f.h as i64) as usize;
+    let room = &mut *k.room.borrow_mut();
+    if seen.intersect(c.clip()) != seen || room.panes.len() < n {
         return;
     }
+    let (kept, at) = loop {
+        let at = free(room.kept.iter().filter_map(Kept::taken), n);
+        let none = room.kept.iter().position(|k| k.of.is_none());
+        if let Some(i) = none.filter(|_| at <= room.panes.len() - n) {
+            break (&mut room.kept[i], at);
+        }
+        let old = room.kept.iter_mut().filter(|k| k.of.is_some() && !k.now).max_by_key(|k| room.turn.wrapping_sub(k.used));
+        let Some(old) = old else { return };
+        old.of = None;
+    };
     for y in seen.y..seen.bottom() {
-        let at = ((y - f.y) * f.w + seen.x - f.x) as usize;
-        kept.px[at..at + seen.w as usize].copy_from_slice(&c.row(y)[seen.x as usize..seen.right() as usize]);
+        let to = at + ((y - f.y) * f.w + seen.x - f.x) as usize;
+        room.panes[to..to + seen.w as usize].copy_from_slice(&c.row(y)[seen.x as usize..seen.right() as usize]);
     }
-    kept.of = Some((w.id, f));
+    *kept = Kept { at, of: Some(d.behind(w)), now: true, used: room.turn };
 }
 
 /// The bar along the top, then the dock.
