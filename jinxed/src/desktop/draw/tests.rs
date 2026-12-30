@@ -5,9 +5,6 @@ use crate::desktop::tests::full as desk;
 fn d0() -> Desktop {
     desk()
 }
-fn arcane_button() -> Rect {
-    d0().layout().arcane
-}
 #[allow(dead_code)]
 fn taskbar() -> Rect {
     d0().layout().bar
