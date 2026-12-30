@@ -52,7 +52,7 @@ pub use prefs::{set_hardware, Hardware};
 pub(crate) use size::driven;
 
 /// Redraws at most this often (pointer moves are drawn at once).
-const FRAME_MS: u64 = 20;
+pub(crate) const FRAME_MS: u64 = 16;
 const CLOCK_MS: u64 = 1000;
 /// jyu's window content: the cells, with a margin and a status line.
 const PAD_X: i32 = 12;
@@ -576,7 +576,7 @@ pub fn poll() {
     let mut copy = Rect::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
         if let Some(k) = ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
-            ui.pending = ui.desktop.grow(ui.pending, &notes::panes(&ui.desktop), |w| k.keeps(w));
+            ui.pending = ui.desktop.grow(ui.pending, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r));
         }
         render(ui, ui.pending);
         copy = ui.pending;
@@ -1517,6 +1517,7 @@ pub fn shortcut(k: Key) -> bool {
     }
     match (k, &mut ui) {
         (Key::Escape, Some(ui)) if ui.desktop.carries() => carry::end(ui),
+        (Key::Escape, Some(ui)) if !ui.text && (ui.desktop.menu_open || ui.desktop.popup.is_some()) => ui.desktop.dismiss(),
         (Key::PrintScreen, Some(_)) => drop(shot::take()),
         (Key::AltTab(n), Some(ui)) if !ui.text && !overview::is_open() => {
             ui.desktop.next_window(n as usize);

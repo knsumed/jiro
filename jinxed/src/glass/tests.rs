@@ -127,3 +127,20 @@ fn icons() {
     assert!(Icon::read(b"PNG", room()).is_none());
     assert!(Icon::read(&[b"icon", &file[4..]].concat(), room()).is_none());
 }
+
+#[test]
+fn a_line_at_once_is_as_pixel_by_pixel() {
+    let px: Vec<Color> = (0..7 * 5u32).map(|i| i.wrapping_mul(0x9E3779B1) & 0xFFFFFF).collect();
+    let f = Frost { px: &px, w: 7, h: 5 };
+    for y in 0..20 {
+        let mut line = [0; 7];
+        f.line(y * 16 + 8, &mut line);
+        for from in 0..28 {
+            let mut out = vec![0; 28 - from];
+            spread(&line, from as i32, &mut out, |o, v| *o = v);
+            for (k, &v) in out.iter().enumerate() {
+                assert_eq!(v, f.at((from + k) as i32 * 16 + 8, y * 16 + 8), "{},{y}", from + k);
+            }
+        }
+    }
+}

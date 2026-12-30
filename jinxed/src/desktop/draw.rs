@@ -199,10 +199,12 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         (if rounded { r.inset(WINDOW_R) } else { r }).intersect(clip) == clip
     };
     let hidden = shown().enumerate().filter(|(_, w)| hides(w)).last().map(|(i, _)| i);
-    if hidden.is_none() {
+    // The same under a menu's glass that is kept.
+    let menu_hides = d.menu_open && glass.is_some_and(|k| k.lays(d.menu().0)) && d.menu().0.intersect(clip) == clip;
+    if hidden.is_none() && !menu_hides {
         wallpaper(c, a);
     }
-    for w in shown().skip(hidden.unwrap_or(0)) {
+    for w in shown().skip(if menu_hides { usize::MAX } else { hidden.unwrap_or(0) }) {
         if w.area().intersect(clip).is_empty() {
             continue;
         }

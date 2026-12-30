@@ -3,8 +3,8 @@
 //!
 //! Inside jinxed nothing is preempted: a task gives the CPU away only when it
 //! yields, sleeps, waits, or ends (cooperative). A program in ring 3 gets a
-//! 10 ms slice: the timer then moves it to the back of the queue, so a loop
-//! that never calls jinxed can't freeze arcane. jsh goes before the programs
+//! slice (4 ms on the first CPU, 10 on others): the timer then moves it to
+//! the back of the queue, so a loop that never calls jinxed can't freeze arcane. jsh goes before the programs
 //! when it has something to do, and the programs that waited for something
 //! before those that did not.
 //!

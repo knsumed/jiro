@@ -30,7 +30,7 @@ const MAX_CLIENTS: usize = 8;
 const APART_CLIENTS: usize = 4;
 /// Frame callbacks are answered at most this often: as often as the
 /// desktop is drawn (`ui`'s FRAME_MS).
-const FRAME_MS: u64 = 20;
+const FRAME_MS: u64 = ui::FRAME_MS;
 /// The keymaps (XKB text, made by tools/make-keymaps.sh): the part all
 /// layouts share, then the layout's symbols. By `keymap::LAYOUTS`.
 const KEYS: &str = "/arcane/system/xkb/keys.xkb";

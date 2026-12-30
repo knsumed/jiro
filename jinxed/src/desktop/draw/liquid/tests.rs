@@ -18,7 +18,7 @@ pub(crate) fn assets() -> Assets {
     let px = leak(n);
     crate::image::cover(&full, i.w, i.h, px, w() as u32, h() as u32);
     let mut a = Assets::load();
-    a.kit = Some(Kit::new(icons, leak(glass::scratch_len(w(), h())), leak(KEPT * n)));
+    a.kit = Some(Kit::new(icons, leak(glass::scratch_len(w(), h())), leak(ROOMS * n)));
     a.backdrop = Some(Backdrop { login: false, accent: 0, smooth: true, px });
     a
 }
@@ -51,7 +51,7 @@ impl Screen {
         let (damage, cells) = (d.take_damage(), d.take_cells());
         let k = self.a.kit.as_ref().unwrap();
         k.follow(d);
-        let clip = d.grow(damage.union(cells), &[], |w| k.keeps(w));
+        let clip = d.grow(damage.union(cells), &[], |w| k.keeps(w), |r| k.lays(r));
         let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
         c.set_clip(clip);
         draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
@@ -108,8 +108,8 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
         seed ^= seed << 5;
         (seed % n as u32) as i32
     };
-    for step in 0..260 {
-        let what = next(9);
+    for step in 0..400 {
+        let what = next(12);
         match what {
             0 => {
                 s.n += 1;
@@ -133,6 +133,13 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
                 d.pointer(r.x + 9, r.y + 9, !right, right, step);
                 d.pointer(r.x + 9, r.y + 9, false, false, step);
             }
+            // Over the rows of what is open.
+            6..=8 => {
+                let r = d.popup.map(|p| p.rect).or(d.menu_open.then(|| d.menu().0)).unwrap_or(d.layout().bar);
+                for _ in 0..3 {
+                    d.pointer(r.x + next(r.w), r.y + next(r.h), false, false, step);
+                }
+            }
             _ => {
                 // A window by its title, anywhere, then off to somewhere.
                 let id = all[next(all.len() as i32) as usize];
@@ -145,7 +152,7 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
             }
         }
         s.follow(&mut d);
-        if step % 4 == 0 {
+        if step % 3 == 0 {
             s.same(&mut d, &format!("step {step}, {what}"));
             // `whole` keeps jyu's glass of its own drawing, the same one.
         }
@@ -164,8 +171,34 @@ fn typing_in_jyu_draws_only_the_text() {
     let k = s.a.kit.as_ref().unwrap();
     k.follow(&mut d);
     assert!(k.keeps(&w));
-    assert_eq!(d.grow(cells, &[], |w| k.keeps(w)), cells);
-    assert_eq!(d.grow(cells, &[], |_| false), w.frame);
+    assert_eq!(d.grow(cells, &[], |w| k.keeps(w), |r| k.lays(r)), cells);
+    assert_eq!(d.grow(cells, &[], |_| false, |_| false), w.frame);
+    set_glass(false);
+}
+
+#[test]
+fn a_menu_under_the_pointer_draws_only_its_rows() {
+    let (mut d, mut s) = start();
+    s.follow(&mut d);
+    let r = d.layout().arcane;
+    d.pointer(r.x + 9, r.y + 9, true, false, 1);
+    d.pointer(r.x + 9, r.y + 9, false, false, 1);
+    s.follow(&mut d);
+    let k = s.a.kit.as_ref().unwrap();
+    let (menu, bar) = (d.menu(), d.layout().bar);
+    assert!(k.lays(menu.0) && k.lays(bar));
+    let row = menu.app_row(1);
+    d.pointer(row.x + 40, row.y + 5, false, false, 2);
+    assert!(d.take_damage().is_empty());
+    let changed = d.take_cells();
+    k.follow(&mut d);
+    assert!(k.lays(menu.0));
+    let clip = d.grow(changed, &[], |w| k.keeps(w), |r| k.lays(r));
+    assert!(clip.h < 80, "{clip:?}");
+    // What changes behind it does away with its glass.
+    d.content_changed(d.focused().unwrap(), Rect::new(0, 0, 600, 300));
+    k.follow(&mut d);
+    assert!(!k.lays(menu.0) && k.lays(bar));
     set_glass(false);
 }
 

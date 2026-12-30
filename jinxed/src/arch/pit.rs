@@ -1,8 +1,9 @@
-//! The 8253/8254 timer (PIT), channel 0: an interrupt every 10 ms.
+//! The 8253/8254 timer (PIT), channel 0: an interrupt every 4 ms
+//! (a frame of a 60 Hz screen is 16 ms).
 
 use super::outb;
 
-pub const HZ: u64 = 100;
+pub const HZ: u64 = 250;
 const INPUT_HZ: u64 = 1_193_182;
 
 pub fn init() {

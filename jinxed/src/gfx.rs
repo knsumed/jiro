@@ -15,26 +15,52 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
     (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
+/// Red and blue of a pixel, or of two in an u64: 8 bits in every 16.
+const RB: u32 = 0x00FF_00FF;
+
+/// The sums of products in `t`'s two halves over 255, rounded.
+#[inline(always)]
+fn over_255(t: u32) -> u32 {
+    let t = t + 0x0080_0080;
+    (t + (t >> 8 & RB)) >> 8 & RB
+}
+
 /// `bg` covered by `fg` at `a`/255.
+#[inline(always)]
 pub fn blend(bg: Color, fg: Color, a: u8) -> Color {
-    let a = a as u32;
-    let mix = |shift: u32| {
-        let b = (bg >> shift) & 0xFF;
-        let f = (fg >> shift) & 0xFF;
-        ((b * (255 - a) + f * a + 127) / 255) << shift
-    };
-    mix(16) | mix(8) | mix(0)
+    let (a, k) = (a as u32, 255 - a as u32);
+    over_255((bg & RB) * k + (fg & RB) * a) | over_255((bg >> 8 & 0xFF) * k + (fg >> 8 & 0xFF) * a) << 8
+}
+
+/// Two halves of up to 9 bits each: more than 255 is 255.
+#[inline(always)]
+fn at_most_255(v: u32) -> u32 {
+    let past = v & 0x0100_0100;
+    (v | (past - (past >> 8))) & RB
+}
+
+/// `d` at `k`/255, and `s` added to it.
+#[inline(always)]
+pub fn scale_add(d: Color, k: u32, s: Color) -> Color {
+    at_most_255(over_255((d & RB) * k) + (s & RB)) | at_most_255(over_255((d >> 8 & 0xFF) * k) + (s >> 8 & 0xFF)) << 8
+}
+
+/// `c` with `add` (-255 to 255) more of every colour.
+#[inline(always)]
+pub fn lighten(c: Color, add: i32) -> Color {
+    let n = add.unsigned_abs() * 0x0001_0001;
+    let c = if add < 0 { !c } else { c };
+    let c = at_most_255((c & RB) + n) | at_most_255((c >> 8 & RB & 0xFF) + (n & 0xFFFF)) << 8;
+    if add < 0 { !c & 0xFF_FFFF } else { c }
 }
 
 /// Premultiplied `s` (0xAARRGGBB) over `d`.
+#[inline(always)]
 pub fn over(s: u32, d: Color) -> Color {
-    let a = s >> 24;
-    if a == 255 {
-        return s & 0x00FF_FFFF;
+    match s >> 24 {
+        255 => s & 0x00FF_FFFF,
+        a => scale_add(d, 255 - a, s),
     }
-    let k = 255 - a;
-    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
-    ch(16) | ch(8) | ch(0)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,6 +243,11 @@ impl<'a> Font<'a> {
         let mut room = [0; GLYPH];
         let mut out = [0; GLYPH];
         let glyph = self.glyph(c.ch(), &mut room);
+        // Most have nothing of their own.
+        if glyph.a.len() == GLYPH && ![screen::TAIL, screen::BOLD, screen::ITALIC, screen::UNDERLINE, screen::STRIKE].into_iter().any(|f| c.has(f)) {
+            out.copy_from_slice(glyph.a);
+            return out;
+        }
         let (w, bold) = (CELL_W as usize, c.has(screen::BOLD));
         if !c.has(screen::TAIL) && glyph.a.len() == GLYPH {
             for (y, line) in out.chunks_exact_mut(w).enumerate() {
@@ -291,6 +322,12 @@ impl<'a> Canvas<'a> {
         &mut self.px[(y * self.stride) as usize..(y * self.stride + self.w) as usize]
     }
 
+    /// Line `y` as the one above it, from `x` to `to`: as `row_mut`.
+    pub fn as_above(&mut self, y: i32, x: i32, to: i32) {
+        let above = ((y - 1) * self.stride) as usize;
+        self.px.copy_within(above + x as usize..above + to as usize, above + self.stride as usize + x as usize);
+    }
+
     fn at(&mut self, x: i32, y: i32) -> &mut Color {
         &mut self.px[(y * self.stride + x) as usize]
     }
@@ -314,8 +351,7 @@ impl<'a> Canvas<'a> {
     pub fn fill_alpha(&mut self, r: Rect, c: Color, a: u8) {
         let r = r.intersect(self.clip);
         for y in r.y..r.bottom() {
-            for x in r.x..r.right() {
-                let p = self.at(x, y);
+            for p in &mut self.row_mut(y)[r.x as usize..r.right() as usize] {
                 *p = blend(*p, c, a);
             }
         }
@@ -342,8 +378,7 @@ impl<'a> Canvas<'a> {
                 let k = ((y - r.y) * r.w + x - r.x) as usize * 4;
                 let Some(&[b, g, red, a]) = px.get(k..k + 4) else { return };
                 let out = self.at(x, y);
-                let ch = |v: u8, shift: u32| (v as u32 + ((*out >> shift & 0xFF) * (255 - a as u32) + 127) / 255).min(255) << shift;
-                *out = ch(red, 16) | ch(g, 8) | ch(b, 0);
+                *out = over(u32::from_le_bytes([b, g, red, a]), *out);
             }
         }
     }
@@ -513,13 +548,12 @@ impl<'a> Canvas<'a> {
             let at = (py * self.stride + r.x) as usize;
             for (out, &p) in self.px[at..at + r.w as usize].iter_mut().zip(&px[from..from + r.w as usize]) {
                 let through = p >> 24;
-                *out = match through {
-                    0 => p,
-                    _ => {
-                        let ch = |k: u32| ((p >> k & 0xFF) + ((*out >> k & 0xFF) * through + 127) / 255).min(255) << k;
-                        ch(16) | ch(8) | ch(0)
-                    }
-                };
+                match (through, p) {
+                    (0, _) => *out = p,
+                    // Glass and nothing on it.
+                    (_, 0xFF00_0000) => {}
+                    _ => *out = scale_add(*out, through, p),
+                }
             }
         }
     }

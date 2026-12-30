@@ -1,5 +1,5 @@
 //! Clocks that send a signal (`timer_create`). As jinxed's others, they ring
-//! at its 10 ms ticks.
+//! at its 4 ms ticks.
 
 use core::ptr::addr_of_mut;
 

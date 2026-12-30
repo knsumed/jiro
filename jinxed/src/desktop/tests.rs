@@ -1088,3 +1088,14 @@ fn something_dragged_goes_where_it_is_let_go_of() {
     assert_eq!(d.pointer(a.x + 9, a.y + 5, true, false, 8), Action::None);
     assert_eq!(d.pointer(a.x + 9, a.y + 5, false, false, 9), Action::Move { id: from, x: 9, y: 5 });
 }
+
+#[test]
+fn escape_closes_what_is_open() {
+    let mut d = Desktop::new();
+    d.set_menu(true);
+    d.set_popup(Some(Popup::new(Target::Bar, &[Choice::Edit], None)));
+    d.dismiss();
+    assert!(d.menu_open && d.popup.is_none());
+    d.dismiss();
+    assert!(!d.menu_open);
+}

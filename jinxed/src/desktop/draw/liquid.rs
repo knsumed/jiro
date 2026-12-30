@@ -54,14 +54,29 @@ pub struct Kit {
 struct Room {
     scratch: Scratch,
     kept: [Kept; KEPT],
+    sheets: [Sheet; SHEETS],
+    /// Where the sheets are, one after the other, and how much is used.
+    room: &'static mut [Color],
+    used: usize,
 }
+
+/// The dock's or a menu's glass without what is on it, from `at` in `room`.
+#[derive(Clone, Copy)]
+struct Sheet {
+    r: Rect,
+    at: usize,
+}
+
+/// As many as are open at a time: the dock, a menu, a popup, one to spare.
+const SHEETS: usize = 4;
 
 impl Room {
     fn new(scratch: &'static mut [Color], kept: &'static mut [Color]) -> Room {
-        let one = kept.len() / KEPT;
+        let one = kept.len() / ROOMS;
+        let (kept, room) = kept.split_at_mut(KEPT * one);
         let mut parts = kept.chunks_mut(one.max(1));
         let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
-        Room { scratch: Scratch::new(scratch), kept }
+        Room { scratch: Scratch::new(scratch), kept, sheets: [Sheet { r: Rect::EMPTY, at: 0 }; SHEETS], room, used: 0 }
     }
 }
 
@@ -74,9 +89,11 @@ struct Kept {
 /// How many clear windows are kept: more than that are drawn from what is
 /// under them each time.
 pub const KEPT: usize = 4;
+/// How many times the screen's pixels that takes, with the sheets.
+pub const ROOMS: usize = KEPT + 1;
 
 impl Kit {
-    /// `scratch`: `glass::scratch_len` of the screen; `kept`: `KEPT` times
+    /// `scratch`: `glass::scratch_len` of the screen; `kept`: `ROOMS` times
     /// the screen's pixels.
     pub fn new(icons: [Icon; ICON_NAMES.len()], scratch: &'static mut [Color], kept: &'static mut [Color]) -> Kit {
         Kit { icons, room: RefCell::new(Room::new(scratch, kept)) }
@@ -94,10 +111,47 @@ impl Kit {
 
     /// Forgets the panes that are no longer right.
     pub fn follow(&self, d: &mut Desktop) {
-        for k in &mut self.room.borrow_mut().kept {
+        let mut room = self.room.borrow_mut();
+        for k in &mut room.kept {
             k.of = k.of.filter(|&(id, frame)| d.holds(id, frame));
         }
+        for s in room.sheets.iter_mut().filter(|s| !d.sheet_holds(s.r)) {
+            s.r = Rect::EMPTY;
+        }
+        if room.sheets.iter().all(|s| s.r.is_empty()) {
+            room.used = 0;
+        }
         d.fresh();
+    }
+
+    /// Is the glass of the sheet at `r`, drawn before, still right?
+    pub fn lays(&self, r: Rect) -> bool {
+        !r.is_empty() && self.room.borrow().sheets.iter().any(|s| s.r == r)
+    }
+
+    /// The glass `p` of a sheet, whole: as it was kept, or drawn, and kept if
+    /// all of it was drawn.
+    fn sheet(&self, c: &mut Canvas, p: &Pane) {
+        let (r, n) = (p.r, (p.r.w.max(0) as i64 * p.r.h.max(0) as i64) as usize);
+        if self.lays(r) {
+            let room = self.room.borrow();
+            if let Some(s) = room.sheets.iter().find(|s| s.r == r) {
+                c.image(r.x, r.y, r.w, r.h, &room.room[s.at..s.at + n]);
+            }
+            return;
+        }
+        self.pane(c, r, p);
+        let room = &mut *self.room.borrow_mut();
+        let Some(s) = room.sheets.iter_mut().find(|s| s.r.is_empty()) else { return };
+        if r.intersect(c.clip()) != r {
+            return;
+        }
+        let Some(px) = room.room.get_mut(room.used..room.used + n) else { return };
+        for (to, y) in px.chunks_exact_mut(r.w.max(1) as usize).zip(r.y..) {
+            to.copy_from_slice(&c.row(y)[r.x as usize..r.right() as usize]);
+        }
+        *s = Sheet { r, at: room.used };
+        room.used += n;
     }
 
     /// Is `w`'s glass, drawn before, still right?
@@ -109,7 +163,7 @@ impl Kit {
 /// Glass with text on it, and its shadow: menus, the edit box, the login.
 pub fn sheet(c: &mut Canvas, k: &Kit, r: Rect, radius: i32) {
     glass::shadow(c, r, radius, 110);
-    k.pane(c, r, &Pane { r, radius, bezel: radius, depth: radius, soft: 5, tint: NIGHT, opacity: 172, light: 200 });
+    k.sheet(c, &Pane { r, radius, bezel: radius, depth: radius, soft: 5, tint: NIGHT, opacity: 172, light: 200 });
 }
 
 /// The greys of notes and of labels: lighter on glass.
@@ -267,7 +321,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
 fn dock(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, l: &Layout) {
     let r = l.bar;
     glass::shadow(c, r, DOCK_R, 100);
-    k.pane(c, r, &Pane { r, radius: DOCK_R, bezel: 24, depth: 28, soft: 1, tint: WHITE, opacity: 30, light: 243 });
+    k.sheet(c, &Pane { r, radius: DOCK_R, bezel: 24, depth: 28, soft: 1, tint: WHITE, opacity: 30, light: 243 });
     let focused = d.focused();
     let pinned = d.bar.pinned().len();
     for (i, &s) in d.slots().as_slice().iter().enumerate() {

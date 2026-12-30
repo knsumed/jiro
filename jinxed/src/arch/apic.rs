@@ -165,7 +165,7 @@ pub fn start(vector: u8, hz: u32, p: &Platform) -> bool {
     true
 }
 
-/// How far its timer counts in 10 ms, which is a turn too.
+/// How far its timer counts in 10 ms, which is a turn on the other CPUs.
 fn in_10_ms(r: Regs) -> u32 {
     r.wr(TIMER, MASKED | NOTHING);
     r.wr(INITIAL, u32::MAX);

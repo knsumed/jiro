@@ -346,3 +346,20 @@ fn cell_of(s: &str) -> Cell {
     screen::Screen::sizable(&mut cells).write_str(s);
     cells[0]
 }
+
+#[test]
+fn mixing_two_colours_at_once_is_as_one_by_one() {
+    let each = |f: &dyn Fn(i32, i32) -> i32, a: Color, b: Color| {
+        [16, 8, 0].map(|s| (f((a >> s & 0xFF) as i32, (b >> s & 0xFF) as i32) as u32) << s).iter().sum::<u32>()
+    };
+    for i in 0..=255u32 {
+        for a in 0..=255 {
+            let (bg, fg) = (i << 16 | (255 - i) << 8 | i * 7 % 256, a << 16 | i << 8 | (a * 31 + i) % 256);
+            let k = a as i32;
+            assert_eq!(blend(bg | 0xAB00_0000, fg | 0xCD00_0000, a as u8), each(&|b, f| (b * (255 - k) + f * k + 127) / 255, bg, fg));
+            assert_eq!(scale_add(bg | 0xAB00_0000, a, fg | 0xCD00_0000), each(&|d, s| (s + (d * k + 127) / 255).min(255), bg, fg));
+            assert_eq!(lighten(bg, k), each(&|b, _| (b + k).min(255), bg, 0));
+            assert_eq!(lighten(bg, -k), each(&|b, _| (b - k).max(0), bg, 0));
+        }
+    }
+}

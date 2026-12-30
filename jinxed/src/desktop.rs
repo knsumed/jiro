@@ -687,6 +687,10 @@ pub struct Desktop {
     /// Glass: the windows (a bit for each slot) with something new under
     /// their pane.
     stale: u32,
+    /// Glass: where something changed that may be under a sheet, and what
+    /// changed on sheets (which one, and where) with nothing under them.
+    beneath: Rect,
+    on_sheets: [(Rect, Rect); 4],
     /// The taskbar's settings.
     pub bar: Config,
     /// A hiding taskbar the pointer brought out.
@@ -731,6 +735,8 @@ impl Desktop {
             damage: Rect::EMPTY,
             cells: Rect::EMPTY,
             stale: 0,
+            beneath: Rect::EMPTY,
+            on_sheets: [(Rect::EMPTY, Rect::EMPTY); 4],
             bar: Config::new(),
             revealed: false,
             popup: None,
@@ -757,7 +763,8 @@ impl Desktop {
             self.damage(self.layout().top);
         }
         if glass() {
-            self.spread(0, self.damage);
+            let all = self.spread(0, self.damage);
+            self.beneath = self.beneath.union(all);
         }
         core::mem::replace(&mut self.damage, Rect::EMPTY)
     }
@@ -765,7 +772,8 @@ impl Desktop {
     /// Glass: `r` changed under the windows from `from` up (in the order
     /// they are drawn). A pane shows more than what is right behind it, so
     /// all of one over a change changes, and then the panes over that one.
-    fn spread(&mut self, from: usize, mut r: Rect) {
+    /// Returns where something changed.
+    fn spread(&mut self, from: usize, mut r: Rect) -> Rect {
         for &slot in &self.order[..self.count][from.min(self.count)..] {
             let Some(w) = &self.windows[slot] else { continue };
             if w.shows() && !w.pane().intersect(r).is_empty() {
@@ -773,6 +781,20 @@ impl Desktop {
                 self.stale |= 1 << slot;
             }
         }
+        r
+    }
+
+    /// Glass: as `holds`, for a sheet (the dock, a menu) that was at `r`.
+    pub fn sheet_holds(&self, r: Rect) -> bool {
+        self.beneath.intersect(r).is_empty() && self.on_sheets.iter().all(|&(on, what)| on == r || what.intersect(r).is_empty())
+    }
+
+    /// `r` changed on the sheet at `sheet` (and what sticks out of it).
+    fn change_on(&mut self, sheet: Rect, r: Rect) {
+        let free = self.on_sheets.iter_mut().find(|s| s.1.is_empty() || s.0 == sheet).filter(|_| glass());
+        let Some(s) = free else { return self.damage(r) };
+        *s = (sheet, s.1.union(r));
+        self.damage_over(r);
     }
 
     /// Glass: may what was kept of window `id`'s pane at `frame` still be
@@ -784,6 +806,8 @@ impl Desktop {
     /// Glass: whoever keeps panes knows which are no longer right.
     pub fn fresh(&mut self) {
         self.stale = 0;
+        self.beneath = Rect::EMPTY;
+        self.on_sheets = [(Rect::EMPTY, Rect::EMPTY); 4];
     }
 
     /// Glass: what changed on windows since the last call, and nothing
@@ -793,9 +817,9 @@ impl Desktop {
     }
 
     /// Glass: `r`, larger until each pane it touches is whole in it: a pane
-    /// is drawn from all that is under it. Not a window's that is `kept`; also
-    /// those `over` the desktop.
-    pub fn grow(&self, r: Rect, over: &[Rect], kept: impl Fn(&Window) -> bool) -> Rect {
+    /// is drawn from all that is under it. Not a window's that is `kept`, nor
+    /// a sheet's that is `laid`; also those `over` the desktop.
+    pub fn grow(&self, r: Rect, over: &[Rect], kept: impl Fn(&Window) -> bool, laid: impl Fn(Rect) -> bool) -> Rect {
         let l = self.layout();
         let mut panes = [Rect::EMPTY; MAX_WINDOWS + 6];
         panes[0] = l.top;
@@ -809,6 +833,9 @@ impl Desktop {
         panes[4] = self.popup.map_or(Rect::EMPTY, |p| p.rect);
         if self.editing {
             panes[5] = self.edit_box().0;
+        }
+        for p in panes[..6].iter_mut().filter(|p| laid(**p)) {
+            *p = Rect::EMPTY;
         }
         for (p, w) in panes[6..].iter_mut().zip(self.windows()) {
             if w.shows() && !kept(w) {
@@ -1323,7 +1350,8 @@ impl Desktop {
                 if glass() {
                     self.cells = self.cells.union(r);
                     let at = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| w.id == id));
-                    self.spread(at.map_or(0, |at| at + 1), r);
+                    let all = self.spread(at.map_or(0, |at| at + 1), r);
+                    self.beneath = self.beneath.union(all);
                 } else {
                     self.damage(r);
                 }
@@ -1447,6 +1475,15 @@ impl Desktop {
         }
     }
 
+    /// The open menu closes, the last one first.
+    pub fn dismiss(&mut self) {
+        if self.popup.is_some() {
+            self.set_popup(None);
+        } else {
+            self.set_menu(false);
+        }
+    }
+
     /// The name by the launcher under the pointer comes or goes.
     fn damage_tip(&mut self) {
         if let Some(i) = self.hover_launcher.filter(|_| glass()) {
@@ -1508,7 +1545,7 @@ impl Desktop {
         let at = self.launcher_at(&l, x, y);
         if at != self.hover_launcher {
             for i in [self.hover_launcher, at].into_iter().flatten() {
-                self.damage(l.hover_area(i));
+                self.change_on(l.bar, l.hover_area(i));
             }
             self.hover_launcher = at;
         }
@@ -1517,7 +1554,7 @@ impl Desktop {
             let hover = m.row_at(x, y);
             if hover != self.hover {
                 for r in [self.hover, hover].into_iter().flatten() {
-                    self.damage(m.row_rect(r));
+                    self.change_on(m.0, m.row_rect(r));
                 }
                 self.hover = hover;
             }
@@ -1526,7 +1563,7 @@ impl Desktop {
             let hover = p.row_at(x, y);
             if hover != p.hover {
                 for i in [p.hover, hover].into_iter().flatten() {
-                    self.damage(p.row(i));
+                    self.change_on(p.rect, p.row(i));
                 }
                 p.hover = hover;
                 self.popup = Some(p);

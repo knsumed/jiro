@@ -9,7 +9,7 @@ use core::ptr::addr_of_mut;
 use jinxed::account;
 use jinxed::appearance::{self, Front, Look, Wall, PICTURES};
 use jinxed::desktop::dither;
-use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, KEPT, PICTURE};
+use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, ROOMS, PICTURE};
 use jinxed::desktop::draw::Backdrop;
 use jinxed::desktop::{Kind, Owner};
 use jinxed::fs::Path;
@@ -168,7 +168,7 @@ fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
 
 /// The pixels the glass look works in, on a screen of `w` x `h`.
 fn glass_len(w: i32, h: i32) -> usize {
-    glass::scratch_len(w, h) + KEPT * (w * h) as usize
+    glass::scratch_len(w, h) + ROOMS * (w * h) as usize
 }
 
 /// All that is as large as the screen, for one of another size: taken before
