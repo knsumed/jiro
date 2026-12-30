@@ -12,7 +12,7 @@ use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, BIN, BIN_LIST, HOME, STICKS};
 use crate::mime::{self, App};
 use crate::previews::{Previews, Small};
-use crate::work::{is_in, Job, Verb};
+use crate::work::{is_in, things, Job, Verb};
 use crate::{draw, Os};
 
 /// How often the folder is read again: a program may have saved there.
@@ -42,6 +42,8 @@ pub struct Entry {
     pub folder: bool,
     /// Read when the row first shows (None inside: it has none).
     pub size: Option<Option<u32>>,
+    /// One of several chosen ones.
+    pub marked: bool,
 }
 
 impl Entry {
@@ -74,8 +76,9 @@ pub enum Ask {
     NewFolder(Field),
     /// Path `.1` gets another name.
     Rename(Field, String),
-    /// Delete path `.0` (a folder if `.1`); the outlined button is yes if `.2`.
-    Delete(String, bool, bool),
+    /// Delete the paths `.0` (one folder if `.1`); the outlined button is yes
+    /// if `.2`.
+    Delete(Vec<String>, bool, bool),
     /// Delete all that is in the bin; the outlined button is yes if so.
     Empty(bool),
     Run(String, bool),
@@ -113,6 +116,8 @@ pub struct Files<O: Os> {
     pub places: Vec<(String, String)>,
     pub entries: Vec<Entry>,
     pub list: List,
+    /// The other end of what Shift chooses.
+    anchor: usize,
     /// Icons side by side, and not rows.
     pub grid: bool,
     /// The rows' order; true if backwards.
@@ -125,7 +130,7 @@ pub struct Files<O: Os> {
     /// The installed applications that open files, and the names they are of.
     apps: Vec<App>,
     menu: Vec<String>,
-    /// The path to move with the next paste.
+    /// The paths to move with the next paste, as in the clipboard.
     cut: Option<String>,
     /// What just happened; true if it went wrong.
     pub message: (String, bool),
@@ -142,8 +147,8 @@ pub struct Files<O: Os> {
 
 fn read(os: &mut impl Os, folder: &str, (by, backwards): (Column, bool)) -> Option<Vec<Entry>> {
     let entry = |n: &String| match n.strip_suffix('/') {
-        Some(n) => Entry { name: String::from(n), folder: true, size: Some(None) },
-        None => Entry { name: n.clone(), folder: false, size: None },
+        Some(n) => Entry { name: String::from(n), folder: true, size: Some(None), marked: false },
+        None => Entry { name: n.clone(), folder: false, size: None, marked: false },
     };
     let mut all: Vec<Entry> = os.list(folder)?.iter().map(entry).collect();
     if by == Column::Size {
@@ -189,6 +194,7 @@ impl<O: Os> Files<O> {
             places: Vec::new(),
             entries: Vec::new(),
             list: List::new(26),
+            anchor: 0,
             grid: false,
             order: (Column::Name, false),
             previews: Previews::default(),
@@ -385,6 +391,46 @@ impl<O: Os> Files<O> {
         Some(join(&self.folder, &self.chosen()?.name))
     }
 
+    fn many(&self) -> bool {
+        self.entries.iter().any(|e| e.marked)
+    }
+
+    /// Whether row `i` is what the buttons are for, or one of them.
+    pub fn is_chosen(&self, i: usize) -> bool {
+        if self.many() { self.entries[i].marked } else { i == self.list.at }
+    }
+
+    /// The paths of all that is chosen.
+    fn paths(&self) -> Vec<String> {
+        if !self.many() {
+            return self.path().into_iter().collect();
+        }
+        self.entries.iter().filter(|e| e.marked).map(|e| join(&self.folder, &e.name)).collect()
+    }
+
+    /// Only the row chosen last.
+    fn only(&mut self) {
+        self.entries.iter_mut().for_each(|e| e.marked = false);
+        self.anchor = self.list.at;
+    }
+
+    /// Chooses each row for which `on` says so.
+    fn mark(&mut self, on: impl Fn(usize, bool) -> bool) {
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            e.marked = on(i, e.marked);
+        }
+        match self.entries.iter().filter(|e| e.marked).count() {
+            0 | 1 => self.message.0.clear(),
+            n => self.say(text!("{} chosen", n)),
+        }
+    }
+
+    /// From where Shift went down to the row chosen last.
+    fn mark_range(&mut self) {
+        let (a, b) = (self.anchor.min(self.list.at), self.anchor.max(self.list.at));
+        self.mark(|i, _| (a..=b).contains(&i));
+    }
+
     fn say(&mut self, text: String) {
         self.message = (text, false);
     }
@@ -409,6 +455,7 @@ impl<O: Os> Files<O> {
         if back && old != folder {
             self.back.push(old);
         }
+        self.anchor = self.list.at;
         self.read_places();
         self.typed.0.clear();
         self.read_at = self.os.time_ms();
@@ -501,6 +548,10 @@ impl<O: Os> Files<O> {
         if let Some(name) = old.get(self.list.at).map(|e| e.name.clone()) {
             self.choose(&name);
         }
+        let mut marked: Vec<&str> = old.iter().filter(|e| e.marked).map(|e| e.name.as_str()).collect();
+        marked.sort_unstable();
+        self.entries.iter_mut().for_each(|e| e.marked = marked.binary_search(&e.name.as_str()).is_ok());
+        self.anchor = self.list.at;
         let (count, area) = (self.entries.len(), self.list_area());
         self.list.wheel(0, count, area);
         self.list.at = self.list.at.min(count.saturating_sub(1));
@@ -585,25 +636,27 @@ impl<O: Os> Files<O> {
                 }
                 self.ask = Some(Ask::With(p, apps, 0));
             }
-            (Act::Rename, Some(p)) if self.in_bin() => self.put_back(&p),
+            (Act::Rename, Some(_)) if self.in_bin() => self.put_back(),
+            (Act::Rename, _) if self.many() => self.fail(String::from(t!("one name at a time"))),
             (Act::Rename, Some(p)) => {
                 let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
             }
-            (Act::Cut, Some(p)) if kinds::is_arcanes(&p) => self.fail(text!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
-            (Act::Copy | Act::Cut, Some(p)) => {
-                let name = String::from(split(&p).1);
-                if !self.os.clip_set(&p) {
-                    return self.fail(text!("{} could not be copied", name));
+            (Act::Copy | Act::Cut | Act::Delete, Some(_)) => {
+                let all = self.paths();
+                if let Some(p) = all.iter().find(|p| a != Act::Copy && kinds::is_arcanes(p)) {
+                    return self.fail(text!("{}: {}", split(p).1, jrt::sys::error_text(-9)));
                 }
-                self.say(text!("{}: open a folder and paste", name));
-                self.cut = (a == Act::Cut).then_some(p);
-            }
-            (Act::Delete, Some(p)) if kinds::is_arcanes(&p) => self.fail(text!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
-            (Act::Delete, Some(p)) => {
-                if !self.throw(&p) {
-                    self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false));
+                if a == Act::Delete {
+                    return self.throw_all(all);
                 }
+                // A path a line.
+                let clip = all.join("\n");
+                if all.iter().any(|p| p.contains('\n')) || !self.os.clip_set(&clip) {
+                    return self.fail(text!("{} could not be copied", things(&all)));
+                }
+                self.say(text!("{}: open a folder and paste", things(&all)));
+                self.cut = (a == Act::Cut).then_some(clip);
             }
             _ => {}
         }
@@ -625,26 +678,48 @@ impl<O: Os> Files<O> {
         }
         // If this cannot be kept, it is put back in the home folder.
         let _ = self.os.append(BIN_LIST, format!("{new}\t{folder}\n").as_bytes());
-        self.changed(Ok(()), name, text!("{} is in the bin", name));
         true
     }
 
-    /// From the bin to the folder it was in, or home if that is gone.
-    fn put_back(&mut self, path: &str) {
+    /// What cannot go in the bin is asked about.
+    fn throw_all(&mut self, mut all: Vec<String>) {
+        let one = things(&all);
+        let count = all.len();
+        all.retain(|p| !self.throw(p));
+        if all.len() < count {
+            self.refresh();
+            self.say(if count == 1 { text!("in the bin: {}", one) } else { text!("in the bin: {}", text!("{} things", count - all.len())) });
+        }
+        if !all.is_empty() {
+            let folder = all.len() == 1 && self.os.list(&all[0]).is_some();
+            self.ask = Some(Ask::Delete(all, folder, false));
+        }
+    }
+
+    /// From the bin to the folders they were in, or home if that is gone.
+    fn put_back(&mut self) {
         const LAST: u32 = 256 << 10;
-        let name = split(path).1;
+        let all = self.paths();
         let size = self.os.size(BIN_LIST).unwrap_or(0);
         let list = self.os.read_at(BIN_LIST, size.saturating_sub(LAST), LAST as usize).unwrap_or_default();
         let list = String::from_utf8_lossy(&list);
-        // The last line of a name is the one: it was free in the bin then.
-        let was = list.lines().rev().find_map(|l| l.strip_prefix(name)?.strip_prefix('\t')).unwrap_or(HOME);
-        let fits = was.starts_with('/') && !is_in(was, BIN) && same_disk(was, BIN);
-        let (folder, taken) = match self.os.list(was).filter(|_| fits) {
-            Some(taken) => (was, taken),
-            None => (HOME, self.os.list(HOME).unwrap_or_default()),
-        };
-        let done = self.os.rename(path, &join(folder, &free_name(name, &taken)));
-        self.changed(done, name, text!("{} is back in {}", name, folder));
+        let mut last = HOME;
+        for path in &all {
+            let name = split(path).1;
+            // The last line of a name is the one: it was free in the bin then.
+            let was = list.lines().rev().find_map(|l| l.strip_prefix(name)?.strip_prefix('\t')).unwrap_or(HOME);
+            let fits = was.starts_with('/') && !is_in(was, BIN) && same_disk(was, BIN);
+            let (folder, taken) = match self.os.list(was).filter(|_| fits) {
+                Some(taken) => (was, taken),
+                None => (HOME, self.os.list(HOME).unwrap_or_default()),
+            };
+            if let Err(e) = self.os.rename(path, &join(folder, &free_name(name, &taken))) {
+                return self.changed(Err(e), name, String::new());
+            }
+            last = folder;
+        }
+        self.refresh();
+        self.say(if all.len() == 1 { text!("back in {}: {}", last, things(&all)) } else { text!("put back: {}", things(&all)) });
     }
 
     /// A text goes by its first bytes if its name says nothing.
@@ -742,32 +817,39 @@ impl<O: Os> Files<O> {
         }
     }
 
-    /// The path in the clipboard is copied here (from this window or
+    /// What the paths in the clipboard name is copied here (from this window or
     /// another), or moved if it was cut here.
     fn paste(&mut self) {
         let clip = self.os.clip_get().unwrap_or_default();
-        let from = clip.trim_end_matches(['\n', '/']);
-        if !from.starts_with('/') || from[1..].split('/').any(|n| ["", ".", ".."].contains(&n)) {
+        let clip = clip.trim_end_matches('\n');
+        let all: Vec<String> = clip.split('\n').map(|p| String::from(p.trim_end_matches('/'))).collect();
+        if all.iter().any(|p| !p.starts_with('/') || p[1..].split('/').any(|n| ["", ".", ".."].contains(&n))) {
             return self.fail(String::from(t!("no file to paste: copy one first")));
         }
-        let move_it = self.cut.as_deref() == Some(from);
-        self.bring(from, &self.folder.clone(), move_it);
+        let move_it = self.cut.as_deref() == Some(clip);
+        self.bring(&all, &self.folder.clone(), move_it);
     }
 
-    /// `from` is copied or moved to the folder `to`.
-    fn bring(&mut self, from: &str, to: &str, move_it: bool) {
-        let name = String::from(split(from).1);
-        if move_it && split(from).0 == to {
+    /// All of one folder is copied or moved to the folder `to`.
+    fn bring(&mut self, all: &[String], to: &str, move_it: bool) {
+        let name = things(all);
+        if move_it && all.iter().any(|p| split(p).0 == to) {
             return self.fail(text!("{} is already here", name));
         }
-        if move_it && same_disk(from, to) {
-            let taken = self.os.list(to).unwrap_or_default();
-            let new = free_name(&name, &taken);
-            let done = self.os.rename(from, &join(to, &new));
+        if move_it && all.iter().all(|p| same_disk(p, to)) {
             self.cut = None;
-            return self.changed(done, &new, text!("moved {}", name));
+            let mut new = String::new();
+            for from in all {
+                let taken = self.os.list(to).unwrap_or_default();
+                new = free_name(split(from).1, &taken);
+                if let Err(e) = self.os.rename(from, &join(to, &new)) {
+                    self.refresh();
+                    return self.changed(Err(e), split(from).1, String::new());
+                }
+            }
+            return self.changed(Ok(()), &new, text!("moved {}", name));
         }
-        match Job::copy(&mut self.os, from, to, move_it) {
+        match Job::copy(&mut self.os, all, to, move_it) {
             Ok(job) => {
                 self.cut = None;
                 self.job = Some(job);
@@ -853,7 +935,13 @@ impl<O: Os> Files<O> {
         const PASTE: u32 = key::ctrl('v');
         const WITH: u32 = key::ctrl('o');
         const GRID: u32 = key::ctrl('g');
+        const ALL: u32 = key::ctrl('a');
         if self.list.key(k, self.entries.len(), self.list_area()) {
+            if self.os.held().0 {
+                self.mark_range();
+            } else {
+                self.only();
+            }
             return;
         }
         match k {
@@ -866,6 +954,7 @@ impl<O: Os> Files<O> {
             CUT => self.act(Act::Cut),
             PASTE => self.act(Act::Paste),
             WITH => self.act(Act::OpenWith),
+            ALL => self.mark(|_, _| true),
             GRID => self.act(if self.grid { Act::List } else { Act::Grid }),
             _ => {
                 if let Some(c) = char::from_u32(k).filter(|c| !c.is_control()) {
@@ -877,6 +966,7 @@ impl<O: Os> Files<O> {
 
     /// A letter chooses the first name that starts with what was typed.
     fn find(&mut self, c: char) {
+        self.only();
         let now = self.os.time_ms();
         if now - self.typed.1 > TYPING_MS {
             self.typed.0.clear();
@@ -885,6 +975,7 @@ impl<O: Os> Files<O> {
         self.typed.1 = now;
         if let Some(i) = self.entries.iter().position(|e| e.name.to_lowercase().starts_with(&self.typed.0)) {
             self.list.choose(i, self.entries.len(), self.list_area());
+            self.anchor = i;
         }
     }
 
@@ -920,10 +1011,23 @@ impl<O: Os> Files<O> {
             self.order = (by, self.order == (by, false));
             self.refresh();
         } else if self.list_area().contains(x, y) {
-            let now = self.os.time_ms();
+            let (now, before, (shift, ctrl)) = (self.os.time_ms(), self.list.at, self.os.held());
             match self.list.click(x, y, now, self.entries.len(), self.list_area()) {
+                Some(_) if shift => self.mark_range(),
+                Some((at, _)) if ctrl => {
+                    // The one chosen before stays.
+                    let first = !self.many();
+                    self.mark(|i, on| (on || first && i == before) != (i == at));
+                    self.anchor = at;
+                }
                 Some((_, true)) => self.act(Act::Open),
-                Some(_) => self.held = Some((x, y)),
+                Some((at, _)) => {
+                    // Several are dragged by one of them.
+                    if !self.entries[at].marked {
+                        self.only();
+                    }
+                    self.held = Some((x, y));
+                }
                 None => {}
             }
         }
@@ -940,6 +1044,9 @@ impl<O: Os> Files<O> {
         let mut rows = Vec::new();
         if let Some((i, _)) = under {
             self.list.choose(i, self.entries.len(), area);
+            if !self.entries[i].marked {
+                self.only();
+            }
             rows.push((key::ENTER, t!("open")));
             if !self.with().is_empty() {
                 rows.push((key::ctrl('o'), t!("open with...")));
@@ -990,8 +1097,8 @@ impl<O: Os> Files<O> {
         match &self.ask {
             Some(Ask::NewFolder(_)) => String::from(t!("new folder")),
             Some(Ask::Rename(..)) => String::from(t!("new name")),
-            Some(Ask::Delete(p, true, _)) => text!("delete the folder {} and all that is in it?", split(p).1),
-            Some(Ask::Delete(p, false, _)) => text!("delete {}? it does not come back", split(p).1),
+            Some(Ask::Delete(p, true, _)) => text!("delete the folder {} and all that is in it?", things(p)),
+            Some(Ask::Delete(p, false, _)) => text!("delete {}? it does not come back", things(p)),
             Some(Ask::Empty(_)) => String::from(t!("delete all that is in the bin? it does not come back")),
             Some(Ask::Run(p, _)) => text!("run the program {}?", split(p).1),
             Some(Ask::With(p, apps, i)) => text!("open {} with {}?", split(p).1, apps[*i].name),
@@ -1033,8 +1140,12 @@ impl<O: Os> jui::App for Files<O> {
             Event::Click { x, y } => self.click(x, y),
             Event::Drag { x, y } if self.held.is_some() => self.drag(x, y),
             Event::Release { .. } => {
-                self.held = None;
-                return Next::Same;
+                // One of several, and not dragged: that one alone.
+                if self.held.take().is_none() || !self.many() {
+                    return Next::Same;
+                }
+                self.message.0.clear();
+                self.only();
             }
             Event::Over { x, y } => {
                 let under = self.target(x, y).map(|t| t.0);
@@ -1053,8 +1164,17 @@ impl<O: Os> jui::App for Files<O> {
         self.under = None;
         if let Some((_, to)) = self.target(x, y).filter(|(_, to)| self.job.is_none() && *to != path && split(&path).0 != to) {
             self.ask = None;
-            if to != BIN || kinds::is_arcanes(&path) || !self.throw(&path) {
-                self.bring(&path, &to, same_disk(&path, &to));
+            // One of several of this window: all of them come.
+            let mut all = self.paths();
+            if !all.contains(&path) {
+                all = Vec::from([path]);
+            }
+            all.retain(|p| *p != to);
+            if to == BIN && all.iter().all(|p| same_disk(p, BIN) && !kinds::is_arcanes(p)) {
+                self.throw_all(all);
+            } else {
+                let move_it = all.iter().all(|p| same_disk(p, &to));
+                self.bring(&all, &to, move_it);
             }
         }
         Next::Redraw
@@ -1133,7 +1253,7 @@ mod tests {
             let mut f = files();
             f.choose("b.txt");
             let p = || String::from("/arcane/home/b.txt");
-            for ask in [None, Some(Ask::NewFolder(Field::new(""))), Some(Ask::Rename(Field::new("a"), p())), Some(Ask::Delete(p(), true, false)), Some(Ask::Empty(false)), Some(Ask::Run(p(), true))] {
+            for ask in [None, Some(Ask::NewFolder(Field::new(""))), Some(Ask::Rename(Field::new("a"), p())), Some(Ask::Delete(vec![p()], true, false)), Some(Ask::Empty(false)), Some(Ask::Run(p(), true))] {
                 f.ask = ask;
                 let all = f.buttons();
                 for (i, (r, a, label, _)) in all.iter().enumerate() {
@@ -1369,6 +1489,78 @@ mod tests {
         assert!(f.columns()[2].2.ends_with('^') && !f.columns()[0].2.ends_with('^'));
         f.act(Act::Grid);
         assert!(f.columns().iter().all(|c| c.0.is_empty()));
+    }
+
+    #[test]
+    fn several_at_once() {
+        let mut f = files();
+        let row = |f: &Files<Fake>, name: &str| {
+            let i = f.entries.iter().position(|e| e.name == name).unwrap();
+            let r = f.list.rows(f.entries.len(), f.list_area()).nth(i).unwrap().1;
+            (r.x + 20, r.y + 5)
+        };
+        let click = |f: &mut Files<Fake>, name: &str, held| {
+            let (x, y) = row(f, name);
+            f.os.held = held;
+            f.event(Event::Click { x, y });
+            f.event(Event::Release { x, y });
+            f.os.held = (false, false);
+        };
+        let chosen = |f: &Files<Fake>| f.paths().iter().map(|p| String::from(split(p).1)).collect::<Vec<_>>();
+        click(&mut f, "b.txt", (false, false));
+        click(&mut f, "README", (false, true));
+        click(&mut f, "x.bin", (false, true));
+        click(&mut f, "x.bin", (false, true));
+        assert_eq!(chosen(&f), ["b.txt", "README"]);
+        assert_eq!(f.message.0, "2 chosen");
+        f.draw(&mut Canvas::new(&mut vec![0; (W * H) as usize], W, H));
+        keys(&mut f, &[key::F2]);
+        assert!(f.ask.is_none() && f.message.1);
+        // Copied and moved together.
+        keys(&mut f, &[key::ctrl('c')]);
+        assert_eq!(f.os.clip, "/arcane/home/b.txt\n/arcane/home/README");
+        f.go("/arcane/usb/usb0", true);
+        keys(&mut f, &[key::ctrl('v')]);
+        work(&mut f);
+        assert_eq!(names(&f), ["b.txt", "bad.jx", "README"]);
+        keys(&mut f, &[key::HOME]);
+        f.os.held.0 = true;
+        keys(&mut f, &[key::DOWN]);
+        f.os.held.0 = false;
+        assert_eq!(chosen(&f), ["b.txt", "bad.jx"]);
+        keys(&mut f, &[key::ctrl('x')]);
+        f.go("/arcane/home/documents", true);
+        keys(&mut f, &[key::ctrl('v')]);
+        work(&mut f);
+        assert_eq!(names(&f), ["b.txt", "bad.jx"]);
+        assert!(!f.os.has("/arcane/usb/usb0/b.txt") && f.os.has("/arcane/usb/usb0/README"));
+        // Dragged by one of them, to a folder; an arrow or a click ends it.
+        f.go(HOME, true);
+        click(&mut f, "b.txt", (false, false));
+        click(&mut f, "song.wav", (true, false));
+        assert_eq!(chosen(&f), ["b.txt", "game.jx", "pic.png", "README", "song.wav"]);
+        let (x, y) = row(&f, "Zoo");
+        f.dropped("/arcane/home/pic.png".into(), x, y);
+        assert!(f.os.has("/arcane/home/Zoo/README") && f.os.has("/arcane/home/Zoo/b.txt") && !f.os.has("/arcane/home/song.wav"));
+        open(&mut f, "Zoo");
+        keys(&mut f, &[key::ctrl('a')]);
+        assert_eq!(f.paths().len(), 5);
+        click(&mut f, "README", (false, false));
+        assert_eq!(chosen(&f), ["README"]);
+        // In the bin and back.
+        keys(&mut f, &[key::ctrl('a'), key::DELETE]);
+        assert!(f.entries.is_empty() && f.ask.is_none());
+        f.go(BIN, true);
+        keys(&mut f, &[key::ctrl('a'), key::F2]);
+        assert!(f.entries.is_empty() && f.os.has("/arcane/home/Zoo/README"));
+        // On a stick, one question for all.
+        f.os.append("/arcane/usb/usb0/more", b"1").unwrap();
+        f.go("/arcane/usb/usb0", true);
+        keys(&mut f, &[key::ctrl('a'), key::DELETE]);
+        assert_eq!(f.strip_text(), "delete 2 things? it does not come back");
+        press(&mut f, Act::Yes);
+        work(&mut f);
+        assert!(f.entries.is_empty());
     }
 
     #[test]

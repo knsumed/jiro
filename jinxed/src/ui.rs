@@ -1003,6 +1003,10 @@ fn act(ui: &mut Ui, action: Action) {
                 _ => event::RELEASE,
             };
             if let Some(app) = app_of_window(ui, id) {
+                let held = event::held(jinxed::keyboard::shift(), jinxed::keyboard::ctrl());
+                if let Some(held) = held.filter(|_| kind == event::CLICK) {
+                    app.events.push(held);
+                }
                 // A lost release leaves the program drawing, or dragging.
                 if kind == event::RELEASE {
                     app.events.push_sure(event::at(kind, x, y));

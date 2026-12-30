@@ -119,7 +119,7 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
         let e = &f.entries[i];
         let y = r.y + 5;
         let bar = Rect::new(area.x + 7, r.y, edge - area.x - 9, r.h);
-        let chosen = i == f.list.at;
+        let chosen = f.is_chosen(i);
         if chosen {
             ui::round(c, bar, 6, mac::deep(f.accent), 255);
         } else if i % 2 == 0 {

@@ -53,27 +53,33 @@ pub struct Job {
 }
 
 impl Job {
-    /// Copies (or moves, to another disk) `from` into `folder`, under a name
-    /// that is free there.
-    pub fn copy(os: &mut dyn Os, from: &str, folder: &str, move_it: bool) -> Result<Job, &'static str> {
-        let taken = os.list(folder).ok_or(t!("this folder is no longer there"))?;
-        let is_folder = os.list(from).is_some();
-        if !is_folder && os.size(from).is_none() {
-            return Err(t!("what you copied is no longer there"));
+    /// Copies (or moves, to another disk) all of `from` into `folder`, under
+    /// names that are free there.
+    pub fn copy(os: &mut dyn Os, all: &[String], folder: &str, move_it: bool) -> Result<Job, &'static str> {
+        let mut taken = os.list(folder).ok_or(t!("this folder is no longer there"))?;
+        let mut todo = Vec::new();
+        for from in all {
+            let is_folder = os.list(from).is_some();
+            if !is_folder && os.size(from).is_none() {
+                return Err(t!("what you copied is no longer there"));
+            }
+            // It would copy its own copy for ever.
+            if is_folder && is_in(folder, from) {
+                return Err(t!("a folder cannot go into itself"));
+            }
+            let name = free_name(split(from).1, &taken);
+            let (from, to) = (from.clone(), join(folder, &name));
+            todo.push(if is_folder { Step::CopyFolder(from, to) } else { Step::Copy(from, to, 0) });
+            taken.push(name);
         }
-        // It would copy its own copy for ever.
-        if is_folder && is_in(folder, from) {
-            return Err(t!("a folder cannot go into itself"));
-        }
-        let name = free_name(split(from).1, &taken);
-        let (from, to) = (String::from(from), join(folder, &name));
-        let todo = alloc::vec![if is_folder { Step::CopyFolder(from, to) } else { Step::Copy(from, to, 0) }];
+        todo.reverse();
+        let name = if all.len() == 1 { taken.pop().unwrap_or_default() } else { things(all) };
         Ok(Job { verb: if move_it { Verb::Move } else { Verb::Copy }, name, bytes: 0, todo, copied: Vec::new(), left: false })
     }
 
-    pub fn delete(path: &str) -> Job {
-        let name = String::from(split(path).1);
-        Job { verb: Verb::Delete, name, bytes: 0, todo: alloc::vec![Step::Clear(String::from(path))], copied: Vec::new(), left: false }
+    pub fn delete(all: &[String]) -> Job {
+        let todo = all.iter().rev().cloned().map(Step::Clear).collect();
+        Job { verb: Verb::Delete, name: things(all), bytes: 0, todo, copied: Vec::new(), left: false }
     }
 
     pub fn empty(os: &mut dyn Os) -> Job {
@@ -157,6 +163,14 @@ impl Job {
     }
 }
 
+/// The name of what is at the only path, or how many there are.
+pub fn things(all: &[String]) -> String {
+    match all {
+        [one] => String::from(split(one).1),
+        _ => text!("{} things", all.len()),
+    }
+}
+
 /// Whether `path` is `folder` or in it (as on a stick, whatever the case).
 pub fn is_in(path: &str, folder: &str) -> bool {
     let (path, folder) = (path.to_lowercase(), folder.to_lowercase());
@@ -178,14 +192,14 @@ mod tests {
         let mut os = Fake::with(&["/h/a/", "/h/a/b/", "/h/a/empty.txt=", "/h/a/b/x.txt=hello", "/h/c/"]);
         let big = vec![7u8; CHUNK + 5];
         os.append("/h/a/big", &big).unwrap();
-        let job = Job::copy(&mut os, "/h/a", "/h/c", false).unwrap();
+        let job = Job::copy(&mut os, &["/h/a".into()], "/h/c", false).unwrap();
         run(job, &mut os).unwrap();
         assert_eq!(os.text("/h/c/a/b/x.txt"), "hello");
         assert_eq!(os.size("/h/c/a/empty.txt"), Some(0));
         assert_eq!(os.read_at("/h/c/a/big", 0, CHUNK * 2).unwrap(), big);
         assert_eq!(os.text("/h/a/b/x.txt"), "hello");
         // Again: beside the first, not over it.
-        let job = Job::copy(&mut os, "/h/a", "/h/c", false).unwrap();
+        let job = Job::copy(&mut os, &["/h/a".into()], "/h/c", false).unwrap();
         assert_eq!(job.name, "a 2");
         run(job, &mut os).unwrap();
         assert!(os.has("/h/c/a 2/b/x.txt"));
@@ -195,23 +209,23 @@ mod tests {
     fn a_folder_does_not_go_into_itself() {
         let mut os = Fake::with(&["/h/a/", "/h/a/b/", "/h/ab/"]);
         for to in ["/h/a", "/h/a/b", "/h/A/b"] {
-            assert!(Job::copy(&mut os, "/h/a", to, true).is_err(), "{to}");
+            assert!(Job::copy(&mut os, &["/h/a".into()], to, true).is_err(), "{to}");
         }
-        assert!(Job::copy(&mut os, "/h/a", "/h/ab", true).is_ok());
-        assert!(Job::copy(&mut os, "/h/gone", "/h/ab", true).is_err());
+        assert!(Job::copy(&mut os, &["/h/a".into()], "/h/ab", true).is_ok());
+        assert!(Job::copy(&mut os, &["/h/gone".into()], "/h/ab", true).is_err());
     }
 
     #[test]
     fn a_full_disk_loses_nothing() {
         let mut os = Fake::with(&["/h/a/", "/h/a/1.txt=first", "/h/a/2.txt=second", "/s/"]);
         os.room = 6;
-        let job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
+        let job = Job::copy(&mut os, &["/h/a".into()], "/s", true).unwrap();
         assert_eq!(run(job, &mut os), Err("2.txt: the disk is full".into()));
         assert!(os.has("/h/a/1.txt") && os.has("/h/a/2.txt"), "nothing moved is deleted");
         assert!(os.has("/s/a/1.txt") && !os.has("/s/a/2.txt"), "and no half file is left");
         // With room it moves.
         os.room = 1000;
-        let job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
+        let job = Job::copy(&mut os, &["/h/a".into()], "/s", true).unwrap();
         run(job, &mut os).unwrap();
         assert!(!os.has("/h/a") && os.text("/s/a 2/2.txt") == "second");
     }
@@ -219,7 +233,7 @@ mod tests {
     #[test]
     fn a_move_leaves_what_came_meanwhile() {
         let mut os = Fake::with(&["/h/a/", "/h/a/1=one", "/h/a/2=two", "/s/"]);
-        let mut job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
+        let mut job = Job::copy(&mut os, &["/h/a".into()], "/s", true).unwrap();
         while !os.has("/s/a/2") {
             job.step(&mut os).unwrap();
         }
@@ -232,9 +246,9 @@ mod tests {
     #[test]
     fn deletes_what_is_in_a_folder_first() {
         let mut os = Fake::with(&["/h/", "/h/a/", "/h/a/b/", "/h/a/b/c/", "/h/a/b/x=1", "/h/a/y=2", "/h/z=3"]);
-        run(Job::delete("/h/a"), &mut os).unwrap();
+        run(Job::delete(&["/h/a".into()]), &mut os).unwrap();
         assert!(!os.has("/h/a") && os.has("/h/z"));
-        run(Job::delete("/h/z"), &mut os).unwrap();
+        run(Job::delete(&["/h/z".into()]), &mut os).unwrap();
         assert_eq!(os.list("/h").unwrap().len(), 0);
     }
 
@@ -242,7 +256,7 @@ mod tests {
     fn stopping_leaves_no_half_file() {
         let mut os = Fake::with(&["/h/", "/s/"]);
         os.append("/h/big", &vec![1; CHUNK * 3]).unwrap();
-        let mut job = Job::copy(&mut os, "/h/big", "/s", true).unwrap();
+        let mut job = Job::copy(&mut os, &["/h/big".into()], "/s", true).unwrap();
         assert_eq!(job.step(&mut os), Ok(true));
         assert!(os.has("/s/big"));
         job.stop(&mut os);

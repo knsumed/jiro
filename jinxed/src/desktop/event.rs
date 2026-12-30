@@ -15,6 +15,7 @@
 //! | 10   | over    | `x << 16 \| y`: something dragged is there; -1, -1: it left |
 //! | 11   | drop    | `x << 16 \| y`: it was let go of there: `dropped()` tells its path |
 //! | 12   | menu    | `x << 16 \| y`: the right button went down there  |
+//! | 13   | held    | with the next event, a click: 1 Shift is down, 2 Ctrl |
 //! | 32   | words   | 0: the language changed (jrt reads the new one)   |
 //!
 //! x and y are in the window's content, 16 bits each; for release they
@@ -39,6 +40,7 @@ pub const MEDIA: u64 = 9;
 pub const OVER: u64 = 10;
 pub const DROP: u64 = 11;
 pub const MENU: u64 = 12;
+pub const HELD: u64 = 13;
 pub const WORDS: u64 = 32;
 
 /// The codes keys have for programs: characters as themselves, then
@@ -101,6 +103,12 @@ pub fn media(k: Key) -> Option<u64> {
 /// A pointer event of `kind` at content `x, y`.
 pub fn at(kind: u64, x: i32, y: i32) -> u64 {
     kind << 32 | (x as u16 as u64) << 16 | y as u16 as u64
+}
+
+/// What goes before a click if Shift or Ctrl is down. Not a mark in the click:
+/// programs that do not know of it would take that for no click.
+pub fn held(shift: bool, ctrl: bool) -> Option<u64> {
+    (shift || ctrl).then_some(HELD << 32 | shift as u64 | (ctrl as u64) << 1)
 }
 
 pub fn wheel(dz: i32) -> u64 {

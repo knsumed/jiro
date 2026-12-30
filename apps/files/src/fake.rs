@@ -14,6 +14,8 @@ pub struct Fake {
     /// The programs started, with what they were given.
     pub started: Vec<(String, String)>,
     pub now: u64,
+    /// Shift, Ctrl.
+    pub held: (bool, bool),
     /// What was dragged from the window, and who opens it.
     pub dragged: Vec<(String, String)>,
 }
@@ -139,6 +141,10 @@ impl Os for Fake {
     fn drag(&mut self, path: &str, openers: &str, _: &[u32]) -> bool {
         self.dragged.push((path.into(), openers.into()));
         true
+    }
+
+    fn held(&self) -> (bool, bool) {
+        self.held
     }
 
     fn time_ms(&mut self) -> u64 {

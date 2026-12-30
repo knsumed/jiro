@@ -222,7 +222,7 @@ fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
     }
     for (i, r) in f.list.rows(f.entries.len(), area) {
         let e = &f.entries[i];
-        let chosen = i == f.list.at;
+        let chosen = f.is_chosen(i);
         let spot = Rect::new(r.x + (r.w - ICON - 8) / 2, r.y + 2, ICON + 8, ICON + 8);
         if chosen && glass {
             ui::round(c, spot, 9, 0xffffff, 44);
@@ -345,7 +345,7 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     for (i, r) in f.list.rows(f.entries.len(), area) {
         let e = &f.entries[i];
         let y = r.y + 5;
-        let chosen = i == f.list.at;
+        let chosen = f.is_chosen(i);
         if chosen {
             c.fill(r, f.accent);
         }

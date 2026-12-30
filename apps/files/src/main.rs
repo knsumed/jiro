@@ -52,6 +52,8 @@ pub trait Os {
     fn launch(&mut self, program: &str, args: &str) -> bool;
     /// `jrt::sys::drag`.
     fn drag(&mut self, path: &str, openers: &str, picture: &[u32]) -> bool;
+    /// Whether Shift and Ctrl were down for the key or click just told.
+    fn held(&self) -> (bool, bool);
     fn time_ms(&mut self) -> u64;
 }
 
@@ -94,6 +96,9 @@ impl Os for Jinxed {
     }
     fn drag(&mut self, path: &str, openers: &str, picture: &[u32]) -> bool {
         jrt::sys::drag(path, openers, picture)
+    }
+    fn held(&self) -> (bool, bool) {
+        (jrt::window::shift(), jrt::window::ctrl())
     }
     fn time_ms(&mut self) -> u64 {
         jrt::sys::time_ms()

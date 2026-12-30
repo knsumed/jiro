@@ -294,6 +294,7 @@ fn event_encodings() {
     assert_eq!(event::wheel(-3), 5 << 32 | 0xFFFF_FFFD);
     assert_eq!(event::close(), 3 << 32);
     assert_eq!(event::kind(event::wheel(-3)), event::WHEEL);
+    assert_eq!((event::held(false, false), event::held(true, false), event::held(false, true)), (None, Some(13 << 32 | 1), Some(13 << 32 | 2)));
 }
 
 #[test]

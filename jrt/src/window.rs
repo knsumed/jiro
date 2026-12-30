@@ -74,8 +74,8 @@ pub enum Media {
     Stop,
 }
 
-/// Shift was down with the last `Event::Key`, if that was an arrow, Home,
-/// End, Page Up or Page Down: they select then.
+/// Shift was down with the last event, if that was a click, or the key of an
+/// arrow, Home, End, Page Up or Page Down: they select then.
 pub fn shift() -> bool {
     SHIFT_DOWN.load(Ordering::Relaxed)
 }
@@ -93,6 +93,8 @@ const WORDS: u64 = 32;
 /// jinxed's marks in the event for them.
 const SHIFT: u64 = 1 << 63;
 const CTRL: u64 = 1 << 62;
+/// Before a click: 1 if Shift is down, 2 if Ctrl.
+const HELD: u64 = 13;
 
 /// An event as jinxed gives it (`kind << 32 | data`); `None` for 0 and for
 /// kinds this jrt does not know.
@@ -161,10 +163,15 @@ pub fn size() -> (u32, u32) {
 
 /// The next event; `Event::None` when there is none.
 pub fn event() -> Event {
+    let mut held = 0;
     loop {
         let e = unsafe { call(EVENT, 0, 0, 0) };
         if e == 0 || e == crate::sys::FAIL {
             return Event::None;
+        }
+        if e >> 32 == HELD {
+            held = e;
+            continue;
         }
         if e >> 32 == WORDS {
             crate::speak();
@@ -175,8 +182,8 @@ pub fn event() -> Event {
         match decode(e) {
             Event::None => continue,
             ev => {
-                SHIFT_DOWN.store(e & SHIFT != 0, Ordering::Relaxed);
-                CTRL_DOWN.store(e & CTRL != 0, Ordering::Relaxed);
+                SHIFT_DOWN.store(e & SHIFT != 0 || held & 1 != 0, Ordering::Relaxed);
+                CTRL_DOWN.store(e & CTRL != 0 || held & 2 != 0, Ordering::Relaxed);
                 return ev;
             }
         }
