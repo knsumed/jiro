@@ -54,6 +54,59 @@ pub fn lighten(c: Color, add: i32) -> Color {
     if add < 0 { !c & 0xFF_FFFF } else { c }
 }
 
+/// Two pixels beside each other, and their red and blue, and their green.
+pub type Two = u64;
+pub const RB2: Two = 0x00FF_00FF_00FF_00FF;
+pub const G2: Two = 0x0000_FF00_0000_FF00;
+
+#[inline(always)]
+pub fn two(px: &[Color; 2]) -> Two {
+    px[0] as Two | (px[1] as Two) << 32
+}
+
+#[inline(always)]
+pub fn apart(v: Two) -> [Color; 2] {
+    [v as Color, (v >> 32) as Color]
+}
+
+/// Of two pixels: as `scale_add`.
+#[inline(always)]
+fn scale_add_2(d: Two, k: Two, s: Two) -> Two {
+    let part = |d: Two, s: Two| {
+        let t = d * k + 0x0080_0080_0080_0080;
+        let v = ((t + (t >> 8 & RB2)) >> 8 & RB2) + s;
+        let past = v & 0x0100_0100_0100_0100;
+        (v | (past - (past >> 8))) & RB2
+    };
+    part(d & RB2, s & RB2) | part((d & G2) >> 8, (s & G2) >> 8) << 8
+}
+
+// The loops below, and glass.rs's, are where drawing takes its time. A
+// machine that emulates the processor goes slowly from one page of code to
+// another: they are on pages of their own (linker.ld).
+
+/// `px`, whose top byte is how much shows through (0: nothing), on `out`.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
+fn lay(out: &mut [Color], px: &[Color]) {
+    let one = |out: &mut Color, p: Color| *out = if p >> 24 == 0 { p } else { scale_add(*out, p >> 24, p) };
+    let ((out, last), (px, one_more)) = (out.as_chunks_mut::<2>(), px.as_chunks::<2>());
+    for (out, px) in out.iter_mut().zip(px) {
+        let through = px[0] >> 24;
+        if *px == [0xFF00_0000; 2] {
+            // Glass and nothing on it.
+        } else if through == px[1] >> 24 && through > 0 {
+            *out = apart(scale_add_2(two(out), through as Two, two(px)));
+        } else {
+            one(&mut out[0], px[0]);
+            one(&mut out[1], px[1]);
+        }
+    }
+    for (out, &p) in last.iter_mut().zip(one_more) {
+        one(out, p);
+    }
+}
+
 /// Premultiplied `s` (0xAARRGGBB) over `d`.
 #[inline(always)]
 pub fn over(s: u32, d: Color) -> Color {
@@ -384,7 +437,22 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// `r` covered by `c` at `a`/255 (shadows).
+    /// Line `y` from `x` to before `to`, covered by black at `a`/255.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
+    pub fn darken(&mut self, y: i32, x: i32, to: i32, a: u8) {
+        let k = 255 - a as u32;
+        let (px, last) = self.row_mut(y)[x as usize..to as usize].as_chunks_mut::<2>();
+        for p in px {
+            *p = apart(scale_add_2(two(p), k as Two, 0));
+        }
+        for p in last {
+            *p = scale_add(*p, k, 0);
+        }
+    }
+
+    /// `r` covered by `c` at `a`/255.
+    #[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
     pub fn fill_alpha(&mut self, r: Rect, c: Color, a: u8) {
         let r = r.intersect(self.clip);
         for y in r.y..r.bottom() {
@@ -487,6 +555,7 @@ impl<'a> Canvas<'a> {
 
     /// `m` drawn `scale` times larger. `scanlines`: every third row of the
     /// result is left out, as in the mockup's large text.
+    #[cfg_attr(target_os = "none", link_section = ".text.page_gfx")]
     fn mask_scaled(&mut self, x: i32, y: i32, m: &Mask, c: Color, opacity: u8, scale: i32, scanlines: bool) {
         let area = Rect::new(x, y, m.w as i32 * scale, m.h as i32 * scale).intersect(self.clip);
         for py in area.y..area.bottom() {
@@ -583,15 +652,7 @@ impl<'a> Canvas<'a> {
         for py in r.y..r.bottom() {
             let from = ((py - y) * w + (r.x - x)) as usize;
             let at = (py * self.stride + r.x) as usize;
-            for (out, &p) in self.px[at..at + r.w as usize].iter_mut().zip(&px[from..from + r.w as usize]) {
-                let through = p >> 24;
-                match (through, p) {
-                    (0, _) => *out = p,
-                    // Glass and nothing on it.
-                    (_, 0xFF00_0000) => {}
-                    _ => *out = scale_add(*out, through, p),
-                }
-            }
+            lay(&mut self.px[at..at + r.w as usize], &px[from..from + r.w as usize]);
         }
     }
 

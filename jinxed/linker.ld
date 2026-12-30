@@ -10,7 +10,12 @@ SECTIONS {
     /* First a jump over the header (jmp +22), "JINXED", where it is linked, and
        "OWNSTACK": arcane-boot for UEFI (jinxed_head) starts no jinxed made for
        elsewhere, or that wants a stack from it. */
-    .text : { SHORT(0x16EB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) QUAD(0x4B434154534E574F) KEEP(*(.text.start)) *(.text .text.*) }
+    .text : { SHORT(0x16EB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) QUAD(0x4B434154534E574F) KEEP(*(.text.start))
+        /* The drawing loops: each of these fits in a page (src/gfx.rs). */
+        . = ALIGN(0x1000); *(.text.page_glass)
+        . = ALIGN(0x1000); *(.text.page_spread)
+        . = ALIGN(0x1000); *(.text.page_gfx)
+        *(.text .text.*) }
     /* Each on pages of its own: main.rs lets jinxed run the first, write only
        the last. */
     .rodata : ALIGN(0x1000) { __text_end = .; *(.rodata .rodata.*) }

@@ -6,7 +6,7 @@
 //! A pane reads only what is under itself: to draw a part of it, all of
 //! what is under it must be in the canvas (`Desktop::grow` sees to that).
 
-use crate::gfx::{blend, isqrt, lighten, over, scale_add, Canvas, Color, Rect};
+use crate::gfx::{apart, blend, isqrt, lighten, over, scale_add, two, Canvas, Color, Rect, Two, G2, RB2};
 
 /// The frosted copy of what is behind has one pixel for `CELL` x `CELL`.
 const CELL: i32 = 4;
@@ -130,21 +130,6 @@ fn mix(a: Color, b: Color, t: u32) -> Color {
     rb | g
 }
 
-/// Two pixels beside each other, and their red and blue, and their green.
-type Two = u64;
-const RB2: Two = 0x00FF_00FF_00FF_00FF;
-const G2: Two = 0x0000_FF00_0000_FF00;
-
-#[inline(always)]
-fn two(px: &[Color; 2]) -> Two {
-    px[0] as Two | (px[1] as Two) << 32
-}
-
-#[inline(always)]
-fn apart(v: Two) -> [Color; 2] {
-    [v as Color, (v >> 32) as Color]
-}
-
 /// Where a point of the area, in 1/16 pixels, is among `n` cells: between
 /// which two, and how near the second (of 16).
 #[inline(always)]
@@ -170,6 +155,8 @@ impl Frost<'_> {
     }
 
     /// The cells' colours along the area's line `y` (1/16 pixels).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.page_glass")]
     fn line(&self, y: i32, out: &mut [Color]) {
         let (y0, y1, f) = place(y, self.h);
         let row = |y: usize| &self.px[y * self.w as usize..][..self.w as usize];
@@ -187,7 +174,8 @@ impl Frost<'_> {
 
 /// `line`'s colours for the area's pixels from `x` on, each given to `put`
 /// with what is in `out`: as `Frost::at`, a pixel after the other.
-#[inline(always)]
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_spread")]
 fn spread(line: &[Color], x: i32, out: &mut [Color], put: impl Fn(&mut Color, Color)) {
     const HALF: i32 = CELL / 2;
     // Before the first cell's middle, and past the last one's.
@@ -237,6 +225,29 @@ fn spread(line: &[Color], x: i32, out: &mut [Color], put: impl Fn(&mut Color, Co
     }
 }
 
+/// `lines`' pixels from `x` on, averaged into cells: none but those `seen`.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.page_glass")]
+fn mean(cells: &mut [Color], lines: [&[Color]; CELL as usize], x: i32, seen: Rect) {
+    for (x, out) in (x..).step_by(CELL as usize).zip(cells) {
+        // Two pixels at a time: red and blue of both, and green.
+        let (mut rb, mut g) = (0u64, 0u64);
+        for line in lines {
+            let px: [Color; CELL as usize] = match line.get(x.max(0) as usize..).and_then(|l| l.first_chunk()) {
+                Some(px) if x >= seen.x && x + CELL <= seen.right() => *px,
+                _ => core::array::from_fn(|k| line[(x + k as i32).clamp(seen.x, seen.right() - 1) as usize]),
+            };
+            for px in [two(&[px[0], px[1]]), two(&[px[2], px[3]])] {
+                rb += px & RB2;
+                g += px >> 8 & RB2;
+            }
+        }
+        let (rb, g) = ((rb + (rb >> 32)) as u32, (g + (g >> 32)) as u32);
+        // Of CELL * CELL pixels.
+        *out = rb >> 4 & 0xFF00FF | (g >> 4 & 0xFF) << 8;
+    }
+}
+
 /// Averages what is under `area` into cells, softens, saturates and tints
 /// them. `None` if the scratch is too small.
 fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<(Frost<'a>, &'a mut [Color])> {
@@ -253,24 +264,7 @@ fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<(Fr
     for cy in 0..h {
         let row = &mut small[(cy * w) as usize..((cy + 1) * w) as usize];
         let lines: [&[Color]; CELL as usize] = core::array::from_fn(|y| c.row((area.y + cy * CELL + y as i32).clamp(seen.y, seen.bottom() - 1)));
-        for (cx, out) in row.iter_mut().enumerate() {
-            let x = area.x + cx as i32 * CELL;
-            // Two pixels at a time: red and blue of both, and green.
-            let (mut rb, mut g) = (0u64, 0u64);
-            for line in lines {
-                let px: [Color; CELL as usize] = match line.get(x.max(0) as usize..).and_then(|l| l.first_chunk()) {
-                    Some(px) if x >= seen.x && x + CELL <= seen.right() => *px,
-                    _ => core::array::from_fn(|k| line[(x + k as i32).clamp(seen.x, seen.right() - 1) as usize]),
-                };
-                for px in [two(&[px[0], px[1]]), two(&[px[2], px[3]])] {
-                    rb += px & RB2;
-                    g += px >> 8 & RB2;
-                }
-            }
-            let (rb, g) = ((rb + (rb >> 32)) as u32, (g + (g >> 32)) as u32);
-            // Of CELL * CELL pixels.
-            *out = rb >> 4 & 0xFF00FF | (g >> 4 & 0xFF) << 8;
-        }
+        mean(row, lines, area.x, seen);
     }
     // 1 2 1 along the rows, then along the columns.
     #[inline(always)]
@@ -280,6 +274,8 @@ fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<(Fr
         rb | g
     }
     /// `to`: a line from those before, at and after it, two cells at a time.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.page_glass")]
     fn soft_line(to: &mut [Color], a: &[Color], b: &[Color], c: &[Color]) {
         let n = to.len();
         let ((to, last), (a2, _), (b2, _), (c2, _)) = (to.as_chunks_mut::<2>(), a.as_chunks::<2>(), b.as_chunks::<2>(), c.as_chunks::<2>());
@@ -486,15 +482,28 @@ pub fn shadow(c: &mut Canvas, r: Rect, radius: i32, dark: i32) {
             continue;
         }
         let (from, to) = if mid.is_empty() { (all.right(), all.right()) } else { (mid.x, mid.right()) };
-        for x in (all.x..from).chain(to..all.right()) {
+        // The left and the right are each other's mirror.
+        let mirror = 2 * r.x + r.w - 1;
+        let (left, right) = (all.x..from, to..all.right());
+        let row = c.row_mut(y);
+        let (start, end) = (mirror + 1 - right.end, mirror + 1 - right.start);
+        let corner = match (left.is_empty(), right.is_empty()) {
+            (true, _) => start..end,
+            (_, true) => left.clone(),
+            _ => left.start.min(start)..left.end.max(end),
+        };
+        for x in corner {
             if shape.at(x, y).0 > -8 {
                 let a = at(low.at(x, y).0);
-                let out = &mut c.row_mut(y)[x as usize];
-                *out = blend(*out, 0, a);
+                for (x, there) in [(x, &left), (mirror - x, &right)] {
+                    if there.contains(&x) {
+                        row[x as usize] = blend(row[x as usize], 0, a);
+                    }
+                }
             }
         }
-        if y < r.y || y >= r.bottom() {
-            c.fill_alpha(Rect::new(from, y, to - from, 1), 0, at(low.at((from + to) / 2, y).0));
+        if (y < r.y || y >= r.bottom()) && from < to {
+            c.darken(y, from, to, at(low.at((from + to) / 2, y).0));
         }
     }
 }

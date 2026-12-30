@@ -384,3 +384,40 @@ fn a_region_holds_all_that_was_added() {
         assert!(r.iter().any(|q| q.intersect(*p) == *p), "{p:?}");
     }
 }
+
+#[test]
+fn an_image_over_is_as_pixel_by_pixel() {
+    // Glass with nothing on it, but for a few pixels of each kind.
+    let px: Vec<u32> = (0..61 * 9u32).map(|i| match i % 37 {
+        5 => 0x0012_3456,
+        6 | 30 => 0x8010_2030,
+        _ => 0xFF00_0000,
+    }).collect();
+    let back: Vec<Color> = (0..80 * 12u32).map(|i| i.wrapping_mul(0x9E37_79B1) & 0xFF_FFFF).collect();
+    for x in -9..9 {
+        let mut out = back.clone();
+        Canvas::new(&mut out, 80, 12).image_over(x, 1, 61, 9, &px);
+        for (i, &o) in out.iter().enumerate() {
+            let (at, y) = (i as i32 % 80 - x, i as i32 / 80 - 1);
+            let want = if (0..61).contains(&at) && (0..9).contains(&y) {
+                let p = px[(y * 61 + at) as usize];
+                if p >> 24 == 0 { p } else { scale_add(back[i], p >> 24, p) }
+            } else {
+                back[i]
+            };
+            assert_eq!(o, want, "{x}: {i}");
+        }
+    }
+}
+
+#[test]
+fn darker_two_at_a_time() {
+    let from: Vec<Color> = (0..99u32).map(|i| i.wrapping_mul(0x9E37_79B1) & 0xFF_FFFF).collect();
+    for a in 0..=255 {
+        let mut px = from.clone();
+        Canvas::new(&mut px, 99, 1).darken(0, 3, 98, a);
+        for (i, &p) in px.iter().enumerate() {
+            assert_eq!(p, if (3..98).contains(&i) { blend(from[i], 0, a) } else { from[i] });
+        }
+    }
+}
