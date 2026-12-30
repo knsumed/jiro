@@ -151,6 +151,7 @@ impl Jyu {
                 let Some(scancode) = irq::next_scancode() else { break };
                 let key = self.fg.feed(scancode, self.locked.is_some());
                 if self.locked.is_none() && key.is_some_and(ui::shortcut) {
+                    crate::compositor::let_go(scancode);
                     continue;
                 }
                 // A Wayland window with the keys gets them as they come.
@@ -355,6 +356,7 @@ impl Fg {
         while let Some(scancode) = irq::next_scancode() {
             let key = self.feed(scancode, false);
             if key.is_some_and(ui::shortcut) {
+                crate::compositor::let_go(scancode);
                 continue;
             }
             let theirs = crate::compositor::scancode(scancode);
@@ -510,6 +512,7 @@ impl Fg {
             while let Some(scancode) = irq::next_scancode() {
                 let key = self.feed(scancode, false);
                 if key.is_some_and(ui::shortcut) {
+                    crate::compositor::let_go(scancode);
                     continue;
                 }
                 let theirs = crate::compositor::scancode(scancode);

@@ -1808,13 +1808,13 @@ fi
 if [ -f build/linux-tests/wltest ]; then
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img wayland \
-    $(keys "cd linux" "run wltest") pause3 a shift-b pause1 $(mouse 300,250 click shot:wl-window 502,134 click pause2 640,400) \
+    $(keys "cd linux" "run wltest") pause3 a shift-b pause1 meta_l pause1 meta_l pause1 $(mouse 300,250 click shot:wl-window 502,134 click pause2 640,400) \
     $(keys "run /arcane/system/wayland/weston-simple-shm") pause3 shot:wl-shm esc pause2 \
     $(keys "run /arcane/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
     $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
     $(keys "run sockets" "tasks")
   for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (44385 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
-    "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
+    "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: key 125 up" "wl: pointer in" \
     "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
     "sockets: guards ok (closed while sending: refused)" "sockets: packets ok" "sockets: edges ok" "sockets: late entries ok" "sockets: select ok"; do
     serial_has wayland "$line"

@@ -619,7 +619,8 @@ fn across(v: u16, size: i32) -> i32 {
 }
 
 /// The buttons but the left one, `now` the ones down: for Linux programs'
-/// windows; the right one for arcane's too. One let go of is told to the window it was pressed in.
+/// windows; the right one for arcane's too. One let go of is told to the
+/// window it was pressed in.
 fn other_buttons(ui: &mut Ui, now: u8) {
     for n in 1..5u8 {
         let bit = 1 << n;
@@ -1589,6 +1590,9 @@ pub fn shortcut(k: Key) -> bool {
             let action = ui.desktop.menu_key(k);
             act(ui, action);
         }
+        (_, Some(ui)) if !ui.text && sched::now_ms() < ui.for_search.1 => {
+            ui.for_search.0.push(event::key(k, jinxed::keyboard::shift(), jinxed::keyboard::ctrl()));
+        }
         (_, Some(ui)) if control::is_open() => control::key(ui, k),
         (_, Some(ui)) if !ui.text => {
             return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
@@ -1818,10 +1822,6 @@ pub fn key(k: Key) -> bool {
     }
     if ui.text {
         return false;
-    }
-    if sched::now_ms() < ui.for_search.1 {
-        ui.for_search.0.push(event::key(k, jinxed::keyboard::shift(), jinxed::keyboard::ctrl()));
-        return true;
     }
     ui.late_front.busy();
     look_front(ui);
