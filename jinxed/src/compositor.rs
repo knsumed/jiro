@@ -556,6 +556,14 @@ pub fn focus(win: Option<u32>) {
     }
 }
 
+/// The scancode of a shortcut, that no window gets: Super alone is one as it is
+/// let go of, and a client saw it go down.
+pub fn let_go(b: u8) {
+    if b & 0x80 != 0 {
+        scancode(b);
+    }
+}
+
 /// A scancode from the keyboard: true if it is a client's (its window has
 /// the keys), false if it goes on to arcane.
 pub fn scancode(b: u8) -> bool {

@@ -14,6 +14,7 @@
 //! | 9    | media   | a player's key: 1 play or hold, 2 next, 3 previous, 4 stop |
 //! | 10   | over    | `x << 16 \| y`: something dragged is there; -1, -1: it left |
 //! | 11   | drop    | `x << 16 \| y`: it was let go of there: `dropped()` tells its path |
+//! | 12   | menu    | `x << 16 \| y`: the right button went down there  |
 //! | 32   | words   | 0: the language changed (jrt reads the new one)   |
 //!
 //! x and y are in the window's content, 16 bits each; for release they
@@ -21,7 +22,8 @@
 //! move are always inside, so never negative).
 //!
 //! A key that moves (arrows, Home, End, Page Up and Down) with Shift down
-//! has `SHIFT` too: programs with text select with it.
+//! has `SHIFT` too: programs with text select with it; with Ctrl down,
+//! `CTRL`: they go by words.
 
 use crate::keyboard::Key;
 
@@ -36,12 +38,15 @@ pub const SIZE: u64 = 8;
 pub const MEDIA: u64 = 9;
 pub const OVER: u64 = 10;
 pub const DROP: u64 = 11;
+pub const MENU: u64 = 12;
 pub const WORDS: u64 = 32;
 
 /// The codes keys have for programs: characters as themselves, then
 /// Backspace 8, Tab 9, Enter 10, Escape 27, Delete 127, Ctrl and a letter
 /// 1 to 26 (so Ctrl+H, I, J are Backspace, Tab, Enter, as in terminals),
-/// and the keys with no character from 0x100.
+/// and the keys with no character from 0x100. F1 to F12 are 0xDF01 to
+/// 0xDF0C, that no character has: a program that does not know them does not
+/// write them.
 pub fn key_code(k: Key) -> u64 {
     match k {
         Key::Char(c) => c as u64,
@@ -63,19 +68,22 @@ pub fn key_code(k: Key) -> u64 {
         Key::End => 0x105,
         Key::PageUp => 0x106,
         Key::PageDown => 0x107,
-        // Programs in windows have no use for these yet; then the desktop's own.
-        Key::F(_) | Key::Insert => 0,
-        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Desk(_) | Key::VolumeUp | Key::VolumeDown | Key::Mute | Key::Brighter | Key::Darker => 0,
+        Key::F(n) => 0xDF00 + n as u64,
+        // Programs in windows have no use for it yet; then the desktop's own.
+        Key::Insert => 0,
+        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Menu | Key::Desk(_) | Key::VolumeUp | Key::VolumeDown | Key::Mute | Key::Brighter | Key::Darker => 0,
         // Those of players go to the one that plays (`media`).
         Key::Play | Key::Next | Key::Previous | Key::Stop => 0,
     }
 }
 
 pub const SHIFT: u64 = 1 << 63;
+pub const CTRL: u64 = 1 << 62;
 
-pub fn key(k: Key, shift: bool) -> u64 {
+pub fn key(k: Key, shift: bool, ctrl: bool) -> u64 {
     let code = key_code(k);
-    KEY << 32 | code | if shift && (0x100..=0x107).contains(&code) { SHIFT } else { 0 }
+    let moves = (0x100..=0x107).contains(&code);
+    KEY << 32 | code | if shift && moves { SHIFT } else { 0 } | if ctrl && moves { CTRL } else { 0 }
 }
 
 /// One of a player's keys; `None` for any other.

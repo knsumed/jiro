@@ -140,13 +140,13 @@ fn open(item: Item) {
     let key = taskbar::file_name(item);
     let Some(args) = openers.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('\t')) else { return };
     match item {
-        Item::Browser => launch(TABI, args),
+        Item::Browser => _ = launch(TABI, args),
         Item::Listed(i) => {
             if let Some((program, _)) = launchers::run(i) {
                 launch(program, args);
             }
         }
-        _ => launch(key, args),
+        _ => _ = launch(key, args),
     }
 }
 

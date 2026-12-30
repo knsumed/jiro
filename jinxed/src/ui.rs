@@ -67,7 +67,9 @@ const MAX_APPS: usize = desktop::MAX_WINDOWS;
 /// A window opened later than this after jsh started its program goes
 /// behind the focused one: a background program cannot take the keys.
 const FOCUS_MS: u64 = 3000;
-/// The browser, run from the menu.
+/// What the menu opens.
+const PAINT: &str = "/arcane/system/programs/paint.jx";
+/// The browser.
 const TABI: &str = "/arcane/system/programs/tabi.jx";
 /// The file manager, from the menu, the taskbar and the menu's places.
 const FILES: &str = "/arcane/system/programs/files.jx";
@@ -99,6 +101,10 @@ struct App {
     pages: u64,
     events: event::Queue,
 }
+
+/// The search was asked for: until its window is there, or this long, what is
+/// typed waits for it.
+const SEARCH_MS: u64 = 3000;
 
 impl App {
     fn pixels(&self) -> &'static mut [Color] {
@@ -176,6 +182,8 @@ struct Ui {
     date: [u8; 10],
     volume: u8,
     apps: [Option<App>; MAX_APPS],
+    /// Keys for the search, and until when they are.
+    for_search: (event::Queue, u64),
     /// Keys for jsh, from the menu and the icons ("cd /arcane/home\nls\n").
     typed: [u8; 64],
     typed_len: usize,
@@ -312,6 +320,7 @@ pub fn init(
         date: now.date(),
         volume: sound::volume(),
         apps: [const { None }; MAX_APPS],
+        for_search: (event::Queue::default(), 0),
         typed: [0; 64],
         typed_len: 0,
         typed_at: 0,
@@ -455,7 +464,7 @@ pub fn poll() {
         let p = match irq::next_mouse_byte() {
             Some(b) => ui.mouse.feed(b, now),
             None => {
-                let Some(p) = irq::next_packet() else { break };
+                let Some(p) = irq::next_packet().or_else(|| ui.mouse.owed()) else { break };
                 Some(p)
             }
         };
@@ -615,7 +624,8 @@ fn across(v: u16, size: i32) -> i32 {
 }
 
 /// The buttons but the left one, `now` the ones down: for Linux programs'
-/// windows. One let go of is told to the window it was pressed in.
+/// windows; the right one for arcane's too. One let go of is told to the
+/// window it was pressed in.
 fn other_buttons(ui: &mut Ui, now: u8) {
     for n in 1..5u8 {
         let bit = 1 << n;
@@ -626,6 +636,11 @@ fn other_buttons(ui: &mut Ui, now: u8) {
         if now & bit == 0 {
             let (x, y) = under.filter(|u| u.0 == ui.others.1).map_or((0, 0), |u| (u.1, u.2));
             compositor::pointer(ui.others.1, Pointer::Button(n, false), x, y);
+        } else if let Some(app) = under.filter(|_| n == 1).and_then(|u| ui.apps.iter_mut().flatten().find(|a| a.win == Some(u.0) && !a.wl)) {
+            let (id, x, y) = under.unwrap_or_default();
+            app.events.push(event::at(event::MENU, x, y));
+            ui.desktop.raise(id);
+            continue;
         } else if let Some((id, x, y)) = under.filter(|u| is_wl(ui, u.0)) {
             ui.others.1 = id;
             ui.desktop.raise(id);
@@ -1029,10 +1044,7 @@ fn act(ui: &mut Ui, action: Action) {
             }
         }
         Action::Open(Item::Jyu) => open_jyu(ui),
-        Action::Open(Item::Paint) => {
-            open_jyu(ui);
-            type_for_jsh(ui, "go paint\n");
-        }
+        Action::Open(Item::Paint) => _ = launch(PAINT, ""),
         Action::Open(Item::Browser) => {
             if crate::process::Files::size(disk::files(), JIFOX).is_some() {
                 // Already running (one profile, so only one): its window.
@@ -1051,19 +1063,18 @@ fn act(ui: &mut Ui, action: Action) {
                 crate::serial::write_str("tabi: not installed\n");
                 return;
             }
-            open_jyu(ui);
-            type_for_jsh(ui, "go tabi\n");
+            launch(TABI, "");
         }
-        Action::Open(Item::Files | Item::Home) => launch(FILES, "/arcane/home"),
-        Action::Open(Item::System) => launch(FILES, "/arcane/system"),
+        Action::Open(Item::Files | Item::Home) => _ = launch(FILES, "/arcane/home"),
+        Action::Open(Item::System) => _ = launch(FILES, "/arcane/system"),
         Action::Open(Item::Settings) => prefs::open(ui, None),
         Action::Settings(section) => prefs::open(ui, Some(section)),
-        Action::Open(Item::Edit) => launch(EDIT, ""),
-        Action::Open(Item::Store) => launch(STORE, ""),
-        Action::Open(Item::Music) => launch(MUSIC, ""),
-        Action::Open(Item::Monitor) => launch(MONITOR, ""),
-        Action::Open(Item::Calc) => launch(CALC, ""),
-        Action::Open(Item::Camera) => launch(CAMERA, ""),
+        Action::Open(Item::Edit) => _ = launch(EDIT, ""),
+        Action::Open(Item::Store) => _ = launch(STORE, ""),
+        Action::Open(Item::Music) => _ = launch(MUSIC, ""),
+        Action::Open(Item::Monitor) => _ = launch(MONITOR, ""),
+        Action::Open(Item::Calc) => _ = launch(CALC, ""),
+        Action::Open(Item::Camera) => _ = launch(CAMERA, ""),
         Action::Open(Item::Listed(i)) => {
             if let Some((program, args)) = launchers::run(i) {
                 launch(program, args);
@@ -1121,26 +1132,31 @@ pub fn open_item(what: &str) -> bool {
     action.map(|a| act(ui, a)).is_some()
 }
 
-/// Super+Space: the search; again, it goes.
-fn find(ui: &mut Ui) {
+/// Super+Space: the search, with `first` typed; again, it goes.
+fn find(ui: &mut Ui, first: Option<char>) {
     let there = ui.desktop.windows().find(|w| w.kind == Kind::Find).map(|w| w.id);
     let had_keys = there.is_some() && there == ui.desktop.focused();
     if let Some(id) = there {
         act(ui, Action::Close(id));
     }
-    if !had_keys {
-        launch(FIND, "");
+    if !had_keys && launch(FIND, "") {
+        ui.for_search = (event::Queue::default(), sched::now_ms() + SEARCH_MS);
+        if let Some(c) = first {
+            ui.for_search.0.push(event::key(Key::Char(c), false, false));
+        }
     }
 }
 
 /// Starts a program from the menu or the taskbar, without jsh: it may be
-/// waiting for another one.
-fn launch(program: &str, args: &str) {
-    if process::launch(program, args).is_none() {
+/// waiting for another one. False if it did not start.
+fn launch(program: &str, args: &str) -> bool {
+    let started = process::launch(program, args).is_some();
+    if !started {
         crate::console::program_write("desktop: cannot start ");
         crate::console::program_write(program);
         crate::console::program_write("\n");
     }
+    started
 }
 
 fn open_jyu(ui: &mut Ui) {
@@ -1205,12 +1221,22 @@ fn listed_kind(task: u32) -> Kind {
     sched::group_of(task).and_then(launchers::of_group).map_or(Kind::App, Kind::Listed)
 }
 
+/// Where the next window's program goes; if there is no place the user is
+/// told, as nothing would show else.
+fn room(ui: &Ui) -> Option<usize> {
+    let slot = ui.apps.iter().position(|a| a.is_none()).filter(|_| ui.desktop.windows().count() < desktop::MAX_WINDOWS);
+    if slot.is_none() {
+        notes::own(key!("too many windows are open"), key!("close one first"), "");
+    }
+    slot
+}
+
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
 /// window's id (made to fit the screen; `wl_show` tells the size).
 pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let ui = ui()?;
     let title = if reserved_title(title) || title.trim().is_empty() { "app" } else { title };
-    let slot = ui.apps.iter().position(|a| a.is_none())?;
+    let slot = room(ui)?;
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
     let (pixels, pages) = pixels_for(w, h)?;
     let added = if comes_in_front(ui, task) {
@@ -1344,7 +1370,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         return false;
     }
     let Some((w, h)) = ui.desktop.app_size(w, h) else { return false };
-    let Some(slot) = ui.apps.iter().position(|a| a.is_none()) else { return false };
+    let Some(slot) = room(ui) else { return false };
     let pages = (w * h * 4) as u64;
     let pages = pages.div_ceil(PAGE);
     let Some(pixels) = process::frames().alloc_contiguous(pages) else { return false };
@@ -1378,7 +1404,8 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     if ui.desktop.focused() != Some(win) && is_question(task) {
         notes::waits(win, title);
     }
-    let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: event::Queue::default() };
+    let typed = if kind == Kind::Find { core::mem::take(&mut ui.for_search).0 } else { event::Queue::default() };
+    let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: typed };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
     sched::wake_jsh();
@@ -1496,7 +1523,7 @@ pub fn secret() -> bool {
 /// The keys that no program gets, whichever window has the focus: the
 /// volume's, the brightness' and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
-/// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the
+/// Print Screen, Alt+Tab, Alt+F4, Super alone, Super+L, those of the desktops, Super+A and the
 /// control centre's, and the pages of jyu's past. True if `k` was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
@@ -1552,12 +1579,33 @@ pub fn shortcut(k: Key) -> bool {
                     let action = ui.desktop.snap(dx, dy);
                     act(ui, action);
                 }
-                Desk::Find => find(ui),
+                Desk::Find => find(ui, None),
+                Desk::Close => {
+                    if let Some(id) = ui.desktop.focused() {
+                        act(ui, Action::Close(id));
+                    }
+                }
                 Desk::Overview => {}
             }
             compositor::focus(ui.desktop.focused());
         }
-        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Desk(_), _) => {}
+        (Key::Menu, Some(ui)) if !ui.text => {
+            control::close(ui);
+            ui.desktop.toggle_menu();
+        }
+        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::Menu | Key::Desk(_), _) => {}
+        // A letter in the menu: what is looked for.
+        (Key::Char(c), Some(ui)) if !ui.text && ui.desktop.menu_open => {
+            ui.desktop.dismiss();
+            find(ui, Some(c));
+        }
+        (_, Some(ui)) if !ui.text && ui.desktop.menu_open => {
+            let action = ui.desktop.menu_key(k);
+            act(ui, action);
+        }
+        (_, Some(ui)) if !ui.text && sched::now_ms() < ui.for_search.1 => {
+            ui.for_search.0.push(event::key(k, jinxed::keyboard::shift(), jinxed::keyboard::ctrl()));
+        }
         (_, Some(ui)) if control::is_open() => control::key(ui, k),
         (_, Some(ui)) if !ui.text => {
             return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
@@ -1807,7 +1855,7 @@ pub fn key(k: Key) -> bool {
     let soon = ui.front.too_soon(sched::now_ms());
     match focused.filter(|id| !is_wl(ui, *id)).and_then(|id| app_of_window(ui, id)) {
         Some(_) if k == Key::Enter && soon => {}
-        Some(app) => app.events.push(event::key(k, jinxed::keyboard::shift())),
+        Some(app) => app.events.push(event::key(k, jinxed::keyboard::shift(), jinxed::keyboard::ctrl())),
         None if k == Key::CtrlC => return false,
         None => {}
     }

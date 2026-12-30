@@ -163,6 +163,8 @@ pub struct Browser {
     pub focus: Focus,
     /// The address row's text while it has the focus.
     pub typed: String,
+    /// All of it is chosen: what is typed takes its place.
+    pub whole: bool,
     /// The text field being typed in (its value without the caret).
     pub field: String,
     pub popup: Option<Popup>,
@@ -188,6 +190,7 @@ impl Browser {
             accent,
             focus: Focus::Page,
             typed: String::new(),
+            whole: false,
             field: String::new(),
             popup: None,
             ddg: true,
@@ -317,7 +320,10 @@ impl Browser {
     /// Opens `address` in the current tab; `new` adds it to the history.
     pub fn open(&mut self, host: &mut dyn Host, address: &str, new: bool) {
         self.popup = None;
-        self.focus = Focus::Page;
+        // On the first page what is typed is looked for at once.
+        self.focus = if address == "about:start" { Focus::Address } else { Focus::Page };
+        self.typed.clear();
+        self.whole = false;
         let doc = self.fetch_doc(host, address, "GET", None);
         let shown = doc.address.clone();
         let scroll = doc.url.as_ref().and_then(|u| u.fragment.as_ref()).and_then(|f| doc.page.anchor(f)).unwrap_or(0);
@@ -786,8 +792,6 @@ impl Browser {
         self.tabs.push(Tab::new());
         self.current = self.tabs.len() - 1;
         self.open(host, "about:start", true);
-        self.focus = Focus::Address;
-        self.typed.clear();
         Action::Redraw
     }
 
@@ -854,6 +858,9 @@ impl Browser {
             if self.focus != Focus::Address {
                 self.focus = Focus::Address;
                 self.typed = self.doc().map(|d| if d.address == "about:start" { String::new() } else { d.address.clone() }).unwrap_or_default();
+                self.whole = !self.typed.is_empty();
+            } else {
+                self.whole = false;
             }
             return Action::Redraw;
         }
@@ -1134,8 +1141,7 @@ impl Browser {
             Focus::Field(_) => &mut self.field,
         };
         if k == CTRL_V {
-            // The page's own address, as a click left it there, makes room.
-            if self.focus == Focus::Address && *text == address {
+            if self.focus == Focus::Address && core::mem::take(&mut self.whole) {
                 text.clear();
             }
             let room = 4000usize.saturating_sub(text.len());
@@ -1158,6 +1164,7 @@ impl Browser {
             self.leave_field();
             self.focus = Focus::Address;
             self.typed.clear();
+            self.whole = false;
             return Action::Redraw;
         }
         if k == ESCAPE {
@@ -1172,8 +1179,18 @@ impl Browser {
         if matches!(k, CTRL_C | CTRL_X | CTRL_V) {
             return self.clipboard(host, k);
         }
+        match k {
+            CTRL_T => return self.new_tab(host),
+            CTRL_W => return self.close_tab(self.current),
+            CTRL_R | F5 => return self.reload(host),
+            _ => {}
+        }
         match self.focus {
-            Focus::Address => match k {
+            Focus::Address if k == CTRL_A => {
+                self.whole = !self.typed.is_empty();
+                Action::Redraw
+            }
+            Focus::Address if !matches!(k, UP | DOWN | PAGE_UP | PAGE_DOWN) => match k {
                 ENTER => {
                     let t = core::mem::take(&mut self.typed);
                     self.focus = Focus::Page;
@@ -1184,9 +1201,15 @@ impl Browser {
                 }
                 BACKSPACE => {
                     self.typed.pop();
+                    if core::mem::take(&mut self.whole) {
+                        self.typed.clear();
+                    }
                     Action::Redraw
                 }
                 c if (0x20..0x100).contains(&c) && c != 0x7f => {
+                    if core::mem::take(&mut self.whole) {
+                        self.typed.clear();
+                    }
                     if let Some(ch) = char::from_u32(c) {
                         if self.typed.len() < 2000 {
                             self.typed.push(ch);
@@ -1226,7 +1249,7 @@ impl Browser {
                 }
                 _ => Action::Nothing,
             },
-            Focus::Page => {
+            Focus::Page | Focus::Address => {
                 let view = self.view_h();
                 match k {
                     UP => self.scroll_by(-STEP),

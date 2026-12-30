@@ -2,7 +2,8 @@
 //! PS/2 TouchPad Interfacing Guide): where the finger is, 80 times a
 //! second, in 6 bytes. jinxed makes of it what a mouse says: one finger moves
 //! the pointer, two turn the wheels, and a tap is a click (with two
-//! fingers, the right button's).
+//! fingers, the right button's). The stick turns the wheels while its middle
+//! button is held, as on a ThinkPad; that button alone clicks.
 
 use super::gestures::Taste;
 use super::{Decoder, Packet};
@@ -19,6 +20,10 @@ const OFF: u8 = 25;
 /// click of a wheel.
 const PIXEL: [i32; 3] = [6, 4, 3];
 const CLICK: i32 = 200;
+/// The same for the stick with its middle button held.
+/// shortcut: chosen without a real stick, tune it on one.
+const STICK_CLICK: i32 = 60;
+const MIDDLE: u8 = 4;
 /// A tap: shorter than this many ms, and within this many units.
 const TAP_MS: u64 = 200;
 const TAP_FAR: i32 = 200;
@@ -46,6 +51,11 @@ pub struct Touchpad {
     /// The pointing stick behind it, its buttons, and the pad's own.
     stick: Decoder,
     stick_buttons: u8,
+    /// Its middle button is down: what the stick moved since the last click
+    /// of a wheel, and whether it turned one.
+    held: Option<(i32, i32, bool)>,
+    /// The middle button clicked: it is still to be let go of.
+    clicked: bool,
     pad_buttons: u8,
 }
 
@@ -62,6 +72,8 @@ impl Touchpad {
             most: 0,
             stick: Decoder::new(0),
             stick_buttons: 0,
+            held: None,
+            clicked: false,
             pad_buttons: 0,
         }
     }
@@ -90,8 +102,18 @@ impl Touchpad {
         if w == 3 {
             // A packet of the stick's, in three of the six.
             let mut p = [b[1], b[4], b[5]].into_iter().filter_map(|b| self.stick.feed(b)).last()?;
-            self.stick_buttons = p.buttons();
-            p.set_buttons(self.stick_buttons | self.pad_buttons);
+            self.stick_buttons = p.buttons() & !MIDDLE;
+            if p.middle {
+                let (x, y, turned) = self.held.get_or_insert((0, 0, false));
+                (*x, *y) = (*x + p.dx as i32, *y + p.dy as i32);
+                (p.dh, p.dz) = ((*x / STICK_CLICK) as i8, (*y / STICK_CLICK) as i8);
+                (*x, *y) = (*x % STICK_CLICK, *y % STICK_CLICK);
+                *turned |= p.dh != 0 || p.dz != 0;
+                (p.dx, p.dy) = (0, 0);
+            } else {
+                self.clicked = self.held.take().is_some_and(|h| !h.2);
+            }
+            p.set_buttons(self.buttons() | if self.clicked { MIDDLE } else { 0 });
             return Some(p);
         }
         if w == 2 {
@@ -143,8 +165,21 @@ impl Touchpad {
         self.at = (x, y);
         let same = buttons == self.pad_buttons;
         self.pad_buttons = buttons;
-        p.set_buttons(buttons | self.stick_buttons);
+        p.set_buttons(self.buttons());
         (!same || p.dx != 0 || p.dy != 0 || p.dz != 0 || p.dh != 0).then_some(p)
+    }
+}
+
+impl Touchpad {
+    fn buttons(&self) -> u8 {
+        self.pad_buttons | self.stick_buttons
+    }
+
+    /// The end of a click that no byte tells of, once there are no more bytes.
+    pub fn owed(&mut self) -> Option<Packet> {
+        let mut p = Packet::default();
+        p.set_buttons(self.buttons());
+        core::mem::take(&mut self.clicked).then_some(p)
     }
 }
 
@@ -223,6 +258,22 @@ mod tests {
         feed(&mut t, &packet(3000, 3000, 60, 5, 0), 100);
         feed(&mut t, &packet(3000, 3000, 60, 5, 0), 112);
         assert_eq!(feed(&mut t, &packet(3040, 3000, 60, 5, 0), 400).unwrap().dx, 10);
+    }
+
+    #[test]
+    fn the_stick_scrolls_with_its_middle_button() {
+        let mut t = Touchpad::new();
+        // A packet of the stick's: the middle button or none, moved up by `up`.
+        let stick = |middle: u8, up: u8| [0x84, 0x08 | middle << 2, 0, 0xC4, 0, up];
+        assert_eq!(feed(&mut t, &stick(1, 40), 0), Some(Packet::default()), "no pointer moves, no button yet");
+        assert_eq!(feed(&mut t, &stick(1, 40), 10), Some(Packet { dz: -1, ..Packet::default() }));
+        assert_eq!(feed(&mut t, &stick(0, 0), 20), Some(Packet::default()), "it scrolled: no click");
+        assert_eq!(t.owed(), None);
+        feed(&mut t, &stick(1, 3), 30);
+        assert_eq!(feed(&mut t, &stick(0, 0), 40).unwrap().buttons(), MIDDLE);
+        assert_eq!(t.owed(), Some(Packet::default()));
+        assert_eq!(t.owed(), None);
+        assert_eq!(feed(&mut t, &stick(0, 5), 50).unwrap().dy, -5);
     }
 
     #[test]

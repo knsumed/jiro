@@ -12,9 +12,10 @@ pub mod event;
 
 use crate::appearance::glass;
 use crate::gfx::{self, Rect, Region};
+use crate::keyboard::Key;
 use crate::launchers;
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
-use lang::t;
+use lang::{t, tr};
 
 /// The screen size jinxed starts with (QEMU's adapter), and the limits.
 pub const W: i32 = 1280;
@@ -82,7 +83,8 @@ pub fn fit_in(w: u32, h: u32, stride: u32, front: u64, back: u64) -> Option<(i32
 
 /// The taskbar's height when nothing else is chosen.
 pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
-pub const MAX_WINDOWS: usize = 8;
+/// (Their launchers and the pinned ones still fit a dock on 800x600.)
+pub const MAX_WINDOWS: usize = 14;
 /// How many desktops the windows are on.
 pub const DESKS: u8 = 4;
 pub const TITLE_MAX: usize = 24;
@@ -882,7 +884,7 @@ impl Desktop {
         let i = self.hover_launcher.filter(|_| glass() && !self.menu_open && self.popup.is_none() && !self.editing)?;
         let slots = self.slots();
         let name = match *slots.as_slice().get(i)? {
-            Slot::App(item) => task_name(item),
+            Slot::App(item) => tr(task_name(item)),
             Slot::Window(id) => self.get(id)?.title.as_str(),
         };
         let l = self.layout();
@@ -1046,7 +1048,8 @@ impl Desktop {
         (0..self.slots().n).find(|&i| l.launcher(i).contains(x, y))
     }
 
-    /// Opens a window whose content is `w` x `h`. `None` if 8 are open.
+    /// Opens a window whose content is `w` x `h`. `None` if
+    /// `MAX_WINDOWS` are open.
     pub fn add(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
         let slot = self.windows.iter().position(|w| w.is_none())?;
         let (fw, fh) = (w + 2, h + title_h() + 3);
@@ -1510,6 +1513,70 @@ impl Desktop {
         }
     }
 
+    /// Super alone: the menu, its first row chosen, or none.
+    pub fn toggle_menu(&mut self) {
+        self.set_popup(None);
+        self.set_menu(!self.menu_open);
+        self.hover = self.menu_open.then_some(Row::App(0));
+    }
+
+    /// A key while the menu is open: the arrows go to the row beside, Enter
+    /// opens it.
+    pub fn menu_key(&mut self, k: Key) -> Action {
+        const FOOT: [Row; 4] = [Row::Lock, Row::Suspend, Row::Restart, Row::ShutDown];
+        let m = self.menu();
+        let Some(row) = self.hover.filter(|_| k != Key::Enter) else {
+            if k != Key::Enter {
+                self.hover = Some(Row::App(0));
+                self.change_on(m.0, m.row_rect(Row::App(0)));
+            }
+            return self.hover.filter(|_| k == Key::Enter).map_or(Action::None, |r| self.open_row(r));
+        };
+        let mut left = [Row::Lock; APPS.len() + PLACES.len() + FOOT.len()];
+        let all = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place)).chain(FOOT);
+        left.iter_mut().zip(all).for_each(|(to, r)| *to = r);
+        let at = left.iter().position(|&r| r == row);
+        let step = |by: isize| match row {
+            Row::Listed(i) => i.checked_add_signed(by).filter(|&i| listed(i).is_some()).map(Row::Listed),
+            _ => at.and_then(|at| left.get(at.checked_add_signed(by)?).copied()),
+        };
+        let r = m.row_rect(row);
+        let beside = |x| m.row_at(x, r.y + r.h / 2);
+        let new = match k {
+            Key::Up => step(-1),
+            Key::Down => step(1),
+            Key::Left if FOOT.contains(&row) => step(-1),
+            Key::Right if FOOT.contains(&row) => step(1),
+            Key::Left => beside(r.x - 2),
+            // (A narrow place's row may be beside no app.)
+            Key::Right => beside(r.right() + 2),
+            _ => None,
+        };
+        if let Some(new) = new.filter(|&n| !m.row_rect(n).is_empty()) {
+            self.hover = Some(new);
+            for row in [row, new] {
+                self.change_on(m.0, m.row_rect(row));
+            }
+        }
+        Action::None
+    }
+
+    /// The menu's row `row` was clicked: the menu goes.
+    fn open_row(&mut self, row: Row) -> Action {
+        let action = match row {
+            Row::App(i) => Action::Open(APPS[i].0),
+            Row::Place(i) => Action::Open(PLACES[i].0),
+            Row::Listed(i) => listed(i).map_or(Action::None, Action::Open),
+            Row::Lock if self.can_lock => Action::Lock,
+            Row::Lock => return Action::None,
+            Row::Suspend => Action::Suspend,
+            Row::Restart => Action::Restart,
+            Row::ShutDown => Action::ShutDown,
+        };
+        self.set_menu(false);
+        action
+    }
+
     /// The open menu closes, the last one first.
     pub fn dismiss(&mut self) {
         if self.popup.is_some() {
@@ -1704,18 +1771,7 @@ impl Desktop {
                 return Action::None;
             }
             if m.0.contains(x, y) {
-                let action = match m.row_at(x, y) {
-                    Some(Row::App(i)) => Action::Open(APPS[i].0),
-                    Some(Row::Place(i)) => Action::Open(PLACES[i].0),
-                    Some(Row::Listed(i)) => listed(i).map_or(Action::None, Action::Open),
-                    Some(Row::Lock) if self.can_lock => Action::Lock,
-                    Some(Row::Suspend) => Action::Suspend,
-                    Some(Row::Restart) => Action::Restart,
-                    Some(Row::ShutDown) => Action::ShutDown,
-                    _ => return Action::None,
-                };
-                self.set_menu(false);
-                return action;
+                return m.row_at(x, y).map_or(Action::None, |r| self.open_row(r));
             }
             self.set_menu(false);
             return Action::None;

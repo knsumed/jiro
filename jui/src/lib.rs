@@ -32,9 +32,11 @@ pub use tabi::paint::{text_width, Canvas, Rect};
 
 mod field;
 mod list;
+mod popup;
 pub mod ui;
-pub use field::Field;
+pub use field::{word_after, word_before, Field};
 pub use list::{List, SCROLLBAR};
+pub use popup::{Picked, Popup};
 
 /// The desktop's colours (jinxed/src/desktop/draw.rs).
 pub mod look {
@@ -111,6 +113,9 @@ pub trait App {
     fn draw(&mut self, c: &mut Canvas);
 }
 
+/// Ctrl+W: as the close button.
+const CLOSE: u32 = key::ctrl('w');
+
 /// Opens the window (`w` x `h`, less on a small screen) and runs the app
 /// that `make` gives for its real size and the accent, until it ends.
 /// Returns the program's exit code.
@@ -143,8 +148,8 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
             let e = jrt::window::event();
             match e {
                 Event::None => break,
-                Event::Close => {
-                    app.event(e);
+                Event::Close | Event::Key(CLOSE) => {
+                    app.event(Event::Close);
                     return 0;
                 }
                 Event::Size { w: nw, h: nh } => {

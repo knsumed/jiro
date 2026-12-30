@@ -30,6 +30,14 @@ impl Pointer {
         }
     }
 
+    /// What is still to be told once there are no more bytes.
+    pub fn owed(&mut self) -> Option<Packet> {
+        match self {
+            Pointer::Touchpad(t) => t.owed(),
+            _ => None,
+        }
+    }
+
     pub fn is_touchpad(&self) -> bool {
         matches!(self, Pointer::Touchpad(_))
     }

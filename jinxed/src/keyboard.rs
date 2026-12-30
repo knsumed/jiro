@@ -34,6 +34,8 @@ pub enum Key {
     Lock,
     /// Super + A: the control centre.
     Control,
+    /// Super alone, pressed and let go of: the menu.
+    Menu,
     /// Super and a key for the desktop's windows.
     Desk(Desk),
     /// Ctrl and any other letter (`a` to `z`), or one of `[ \ ] _ /` and space.
@@ -71,6 +73,8 @@ pub enum Desk {
     Snap(i8, i8),
     /// Super+Space: the search.
     Find,
+    /// Alt+F4: the window with the keys closes.
+    Close,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -152,8 +156,10 @@ pub struct Decoder {
     /// Tabs since the left Alt went down.
     tabs: u8,
     logo: bool,
+    /// It went down, and no other key since.
+    alone: bool,
     /// Print Screen, or the key that turns the sound off, or one of a
-    /// player, or Tab, or Space, is down.
+    /// player, or Tab, or Space, or F4, is down.
     print: bool,
     /// An accent typed before its letter.
     accent: Option<char>,
@@ -172,12 +178,14 @@ impl Decoder {
             alt: false,
             tabs: 0,
             logo: false,
+            alone: false,
             print: false,
             accent: None,
         }
     }
 
-    /// Feeds one byte from the keyboard; returns a key when one was pressed.
+    /// Feeds one byte from the keyboard; returns a key when one was pressed
+    /// (Super alone: when it is let go of).
     pub fn feed(&mut self, scancode: u8) -> Option<Key> {
         if scancode == EXTENDED {
             self.extended = true;
@@ -187,6 +195,12 @@ impl Decoder {
         let released = scancode & RELEASE != 0;
         let code = scancode & !RELEASE;
 
+        let logo = extended && matches!(code, LSUPER | RSUPER);
+        // (Held down, it says so again and again.)
+        self.alone &= released || (logo && self.logo);
+        if logo && !released && !self.logo {
+            self.alone = !(self.ctrl || self.alt || self.altgr || self.shift_left || self.shift_right);
+        }
         // One picture for a key held down: the repeats are not new presses.
         let repeat = self.print;
         // Modifiers track both press and release.
@@ -197,7 +211,7 @@ impl Decoder {
             (true, ALT) => self.altgr = !released,
             (false, ALT) => (self.alt, self.tabs) = (!released, 0),
             (true, LSUPER | RSUPER) => self.logo = !released,
-            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) | (false, TAB | 0x39) => self.print = !released,
+            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) | (false, TAB | 0x39 | 0x3E) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             (false, NUM) if !released => self.num = !self.num,
             _ => {}
@@ -207,7 +221,7 @@ impl Decoder {
         ALT_DOWN.store(self.alt, Ordering::Relaxed);
         CTRL_DOWN.store(self.ctrl, Ordering::Relaxed);
         if released {
-            return None;
+            return (logo && core::mem::take(&mut self.alone)).then_some(Key::Menu);
         }
         self.pressed(extended, code, repeat)
     }
@@ -275,6 +289,7 @@ impl Decoder {
             }
             TAB => return Some(Key::Tab),
             0x1C => return Some(Key::Enter),
+            0x3E if self.alt => return (!repeat).then_some(Key::Desk(Desk::Close)),
             0x3B..=0x44 => return Some(Key::F(code - 0x3A)),
             0x57 | 0x58 => return Some(Key::F(code - 0x57 + 11)),
             0x39 if self.ctrl => return Some(Key::Ctrl(' ')),
@@ -464,6 +479,19 @@ mod tests {
         let desk = [Desk::Show(1), Desk::Send(1), Desk::Overview].map(Key::Desk);
         assert_eq!(press(&mut d, &[0x8F, 0xE0, 0x5B, 0x03, 0x83, 0x2A, 0x03, 0x83, 0xAA, 0x0F, 0x0F, 0x8F, 0xE0, 0xDB]), desk);
         assert_eq!(press(&mut d, &[0x03, 0x0F, 0x0F, 0x8F]), vec![Key::Char('2'), Key::Tab, Key::Tab]);
+        // Alt + F4 held closes one window; F4 alone is a program's.
+        assert_eq!(press(&mut d, &[0x38, 0x3E, 0x3E, 0xBE, 0xB8, 0x3E, 0xBE]), vec![Key::Desk(Desk::Close), Key::F(4)]);
+    }
+
+    #[test]
+    fn super_alone_is_the_menu() {
+        let mut d = Decoder::new();
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0xE0, 0x5B, 0xE0, 0xDB]), vec![Key::Menu], "once, when it is up");
+        assert_eq!(press(&mut d, &[0x1E, 0xE0, 0x5C, 0x9E, 0xE0, 0xDC]), vec![Key::Char('a'), Key::Menu], "a key let go of late");
+        // Not after a key with it, one that does nothing either, nor with Ctrl.
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x03, 0x83, 0xE0, 0xDB]), vec![Key::Desk(Desk::Show(1))]);
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x2A, 0xAA, 0xE0, 0xDB]), vec![]);
+        assert_eq!(press(&mut d, &[0x1D, 0xE0, 0x5B, 0xE0, 0xDB, 0x9D]), vec![]);
     }
 
     #[test]

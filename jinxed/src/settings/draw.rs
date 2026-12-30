@@ -146,7 +146,13 @@ impl Page<'_, '_> {
             for (a, r) in at.iter_mut().zip(rects) {
                 *a = self.at(*r);
             }
-            return controls::segments(self.c, &self.a.label(), &at[..rects.len().min(4)], names, on, enabled);
+            let mut said = [""; 4];
+            for ((s, n), _r) in said.iter_mut().zip(names).zip(rects) {
+                *s = tr(n);
+                #[cfg(test)]
+                assert!(self.a.label().width(s) <= _r.w - 4, "{s:?} does not fit in {} pixels", _r.w);
+            }
+            return controls::segments(self.c, &self.a.label(), &at[..rects.len().min(4)], &said[..names.len().min(4)], on, enabled);
         }
         let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return };
         let all = first.union(*last);
@@ -843,7 +849,7 @@ fn sound(p: &mut Page, v: &View) {
     p.row(ROWS_Y + 80, "mute", false);
     p.toggle(mute_toggle(), v.muted, true);
     p.row(ROWS_Y + 120, "test", false);
-    p.button(test_button(), if p.mac { "play test sound" } else { "> play test sound" }, false);
+    p.button(test_button(), if p.mac { t!("> play test sound").trim_start_matches("> ") } else { "> play test sound" }, false);
     p.row(ROWS_Y + 160, "input", false);
     p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), lang::pick(&lang::desk::NO_INPUT), false);
     p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
@@ -1172,9 +1178,9 @@ fn power(p: &mut Page, v: &View) {
         let _ = battery::describe(&b, &mut text);
         let _ = battery::amounts(&b, &mut more);
     } else {
-        let _ = text.write_str("none");
+        let _ = text.write_str(lang::pick(&lang::desk::NO_INPUT));
     }
-    p.text(CX, y + 4, text.as_str(), if s.battery().is_some() { TEXT_BRIGHT } else { GREY });
+    p.said(CX, y + 4, text.as_str(), if s.battery().is_some() { TEXT_BRIGHT } else { GREY });
     p.text(CX, y + 22, more.as_str(), DIM);
     p.row(y + ROW, "mains", false);
     let (mains, colour) = match s.mains {

@@ -318,6 +318,39 @@ fn tabs_open_switch_and_close() {
 }
 
 #[test]
+fn an_address_is_typed_without_a_click_and_over_the_old_one() {
+    use chrome::keys::*;
+    let (mut b, mut h) = (browser(), Fake::default());
+    h.page("https://a.test/", "<title>A</title>");
+    h.page("https://b.test/", "<title>B</title>");
+    let press = |b: &mut Browser, h: &mut Fake, keys: &str| {
+        for c in keys.chars() {
+            b.key(h, if c == '\n' { ENTER } else { c as u32 });
+        }
+    };
+    b.open(&mut h, "about:start", false);
+    press(&mut b, &mut h, "a.test\n");
+    assert_eq!((b.doc().unwrap().title.as_str(), b.focus), ("A", Focus::Page));
+    // A click on the address chooses it all; a second one puts the cursor in.
+    let a = b.layout().address;
+    b.click(&mut h, a.x + 30, a.y + 5);
+    assert!(b.whole);
+    press(&mut b, &mut h, "b.test");
+    assert_eq!(b.typed, "b.test");
+    b.key(&mut h, CTRL_A);
+    b.key(&mut h, BACKSPACE);
+    assert_eq!(b.typed, "");
+    b.key(&mut h, ESCAPE);
+    b.click(&mut h, a.x + 30, a.y + 5);
+    b.click(&mut h, a.x + 30, a.y + 5);
+    press(&mut b, &mut h, "x\u{8}\n");
+    assert_eq!(b.doc().unwrap().title, "A", "added to, then taken back");
+    assert_eq!((b.key(&mut h, CTRL_T), b.tabs.len()), (Action::Redraw, 2));
+    assert_eq!((b.key(&mut h, CTRL_W), b.tabs.len()), (Action::Redraw, 1));
+    assert_eq!((b.key(&mut h, F5), b.key(&mut h, CTRL_W)), (Action::Redraw, Action::Quit));
+}
+
+#[test]
 fn scrolling_stays_inside_the_page() {
     let mut b = browser();
     let mut h = Fake::default();
