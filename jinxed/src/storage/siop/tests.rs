@@ -31,6 +31,8 @@ struct Model {
     /// Never says anything.
     mute: bool,
     gone: bool,
+    /// Runs one instruction more after a mismatch, as QEMU's does.
+    runs_on: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +116,14 @@ impl Model {
                         self.put(DBC, left);
                         self.regs[DFIFO as usize] = (rest - at_bus) as u8 & 0x7F;
                         self.regs[SSTAT0 as usize] = (at_bus as u8) << 5;
+                        if self.runs_on {
+                            let (a, b) = (self.word(pc), self.word(pc + 4));
+                            assert_eq!(a, STOP);
+                            self.put(DBC, a & 0xFF_FFFF);
+                            self.put(DSP, pc + 8);
+                            self.put(DSPS, b);
+                            return self.say(SCRIPT_SAID, MISMATCH);
+                        }
                         return self.say(0, MISMATCH);
                     }
                 }
@@ -218,6 +228,7 @@ fn model(plans: Vec<Vec<Step>>) -> RefCell<Model> {
         nobody: false,
         mute: false,
         gone: false,
+        runs_on: false,
     })
 }
 
@@ -308,6 +319,27 @@ fn it_is_cut_short() {
     assert_eq!(m.borrow().disk.taken.last().unwrap(), &(COMMAND, vec![3, 0, 0, 0, SENSE_LEN as u8, 0]));
     assert_eq!(c.command(1, 0, &[0; 6], BUF, 0, false), Ok((Some(Outcome::Again), 0)));
     assert_eq!(m.borrow().resets, 1);
+}
+
+/// A phase of data without any, as QEMU's disks have: for a command that has
+/// none (SYNCHRONIZE CACHE), and one that fails.
+#[test]
+fn a_mismatch_and_a_word_of_the_program() {
+    for runs_on in [false, true] {
+        let m = model(vec![
+            plan(10, vec![Give(DATA_IN, vec![])], 0),
+            plan(10, vec![Take(DATA_OUT, 0)], 8),
+            plan(10, vec![Take(DATA_OUT, 0), Take(DATA_OUT, 64)], 0),
+        ]);
+        m.borrow_mut().runs_on = runs_on;
+        let c = siop(&m);
+        assert_eq!(c.command(1, 0, &[0x35; 10], BUF, 0, false), Ok((Some(Outcome::Good), 0)));
+        assert_eq!(c.command(1, 0, &[0x2A; 10], BUF, 64, true), Ok((Some(Outcome::Again), 0)));
+        assert_eq!(m.borrow().resets, 1);
+        // Where it goes on from is known, or it does not go on.
+        let r = c.command(1, 0, &[0x2A; 10], BUF, 64, true);
+        assert_eq!(r, if runs_on { Err(Astray) } else { Ok((Some(Outcome::Good), 64)) });
+    }
 }
 
 #[test]

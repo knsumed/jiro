@@ -353,9 +353,16 @@ impl<R: Regs> spi::Bus for Siop<R> {
             if bus & NOBODY != 0 {
                 return Ok(None);
             }
-            if bus == MISMATCH && dma == 0 {
+            // (With what the program said: it is the mismatch that counts, as
+            // for the BSDs.)
+            if bus == MISMATCH && dma & !SCRIPT_SAID == 0 {
                 // The disk went on to something else in the middle of a move.
                 let moving = r.r32(DSP) == self.at + 8 * (DATA as u32 + 1);
+                if dma != 0 && data.now < data.len {
+                    // QEMU's goes one instruction further, and what moved is
+                    // not known then: the status may come, but no more data.
+                    m.w32(8 * PHASES as u64 + 4, self.at + 8 * WRONG as u32);
+                }
                 if moving && data.now < data.len {
                     data.left(self.not_moved(write))?;
                     self.point(&data, write);

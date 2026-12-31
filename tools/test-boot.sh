@@ -216,6 +216,12 @@ serial_has() {
 # count NAME TEST N OTHER WHAT
 count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
 
+# serial_line NAME TEXT: a whole line, what a program says and not the command typed.
+serial_line() {
+  if grep -qxF -- "$2" "build/$1.serial" 2>/dev/null; then echo "PASS [$1] serial has the line '$2'"
+  else echo "FAIL [$1] serial lacks the line '$2'"; ok=0; fi
+}
+
 # serial_lacks NAME PATTERN
 serial_lacks() {
   if grep -qae "$2" "build/$1.serial"; then echo "FAIL [$1] serial has '$2'"; ok=0
@@ -3641,10 +3647,16 @@ disk_kind() {
   BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/arcane.img "disk-$name-again" \
     $(keys "cat /arcane/home/k.txt" "run same /arcane/home/k.jl /arcane/system/source/jlc.jl" "disk" "smart") pause2
   serial_has "disk-$name" "files, on $on"
-  serial_has "disk-$name-again" "kept on $name"
-  serial_has "disk-$name-again" "same"
+  serial_lacks "disk-$name" "disk error"
+  serial_line "disk-$name-again" "kept on $name"
+  serial_line "disk-$name-again" "same"
   case $name in *4k) serial_has "disk-$name-again" "in blocks of 4096" ;; esac
-  if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(0 if d.count(f) == 2 else 1)' \
+  # What the table says is k.jl, in sectors of its own: without a line there
+  # the content may be on the disk all the same.
+  if python3 -c 'import re, sys
+d, f = (open(p, "rb").read() for p in sys.argv[1:])
+at = {n: int(m[1]) * 512 for n in (b"home/k", b"system/source/jlc") if (m := re.search(rb"[\n\0]file (\d+) %d /arcane/%s\.jl\n" % (len(f), n), d))}
+sys.exit(0 if len(set(at.values())) == 2 and all(d[a:a + len(f)] == f for a in at.values()) else 1)' \
     "build/disk-$name.img" programs/jlc.jl
   then echo "PASS [disk-$name] the copy is on the disk as written"
   else echo "FAIL [disk-$name] the copy is not on the disk as written"; ok=0; fi
@@ -3667,7 +3679,7 @@ once = "off" """)' "build/disk-$name.img" programs/pair.jl > "build/disk-$name.b
   then echo "PASS [disk-$name-gone] a bad sector is an error, and so is a disk that is gone ($errors)"
   else echo "FAIL [disk-$name-gone] not $errors files that cannot be read"; ok=0; fi
   serial_has "disk-$name-gone" "write: disk error"
-  serial_has "disk-$name-gone" "tasks"
+  serial_has "disk-$name-gone" "programs running now"
   for b in "${boots[@]}"; do
     if grep -q "jinxed panic\|^panic:" "build/disk-$name$b.serial"; then echo "FAIL [disk-$name$b] unexpected panic"; ok=0; fi
   done
@@ -3697,7 +3709,7 @@ BOOT_EXTRA="-device sdhci-pci -drive if=none,id=card,format=raw,file=build/card.
   $(keys "ls /arcane/usb" "cat /arcane/system/source/jlc.jl > /arcane/usb/usb1/jlc.jl" "cat /arcane/usb/usb0/pair.jl") mon:eject:-f:card pause1 \
   $(keys "ls /arcane/usb") pause1
 serial_has card "card: sd0 is FAT32, in /arcane/usb/usb0"
-serial_has card "same"
+serial_line card "same"
 serial_has card "card: sd0 is exFAT, in /arcane/usb/usb1"
 serial_has card "cat: not found: /arcane/usb/usb0/pair.jl"
 serial_has card "(empty)"
@@ -3794,7 +3806,7 @@ d[446:462] = struct.pack("<B3xB3xII", 0, 6, 256, len(p) // 4096); d[510:512] = b
 BOOT_EXTRA="-device qemu-xhci -drive if=none,id=st,format=raw,file=build/stick-4k.img -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=st,logical_block_size=4096,physical_block_size=4096" \
   boot build/arcane.img stick-4k $(keys "ls /arcane/usb/usb0" "run same /arcane/usb/usb0/pair.jl /arcane/system/source/pair.jl" "cat /arcane/system/source/jlc.jl > /arcane/usb/usb0/jlc.jl") pause1
 serial_has stick-4k "usb: usb0 partition 1 is FAT16, in /arcane/usb/usb0"
-serial_has stick-4k "same"
+serial_line stick-4k "same"
 dd if=build/stick-4k.img of=build/part-4k.img bs=1M skip=1 status=none
 if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/part-4k.img ::jlc.jl - | cmp -s - programs/jlc.jl && fsck.fat -n build/part-4k.img >/dev/null
 then echo "PASS [stick-4k] it has what was copied, and is sound"

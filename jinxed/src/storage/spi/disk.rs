@@ -16,7 +16,8 @@ pub const FROM_DISK: u32 = 7;
 /// What the disk does next on the bus.
 #[derive(Clone, Debug)]
 pub enum Step {
-    /// Takes, or gives, bytes in a phase.
+    /// Takes, or gives, bytes in a phase; none: it leaves the phase as soon
+    /// as a move begins.
     Take(u32, usize),
     Give(u32, Vec<u8>),
     /// Lets go of the bus; and comes back, as this target.
@@ -55,6 +56,11 @@ impl Disk {
     /// Moves a byte, if the disk is in `phase`.
     pub fn moves(&mut self, phase: u32, byte: &mut u8) -> bool {
         if self.phase() != Some(phase) {
+            return false;
+        }
+        // It only seemed to want some.
+        if matches!(&self.bus[0], Take(_, 0)) || matches!(&self.bus[0], Give(_, v) if v.is_empty()) {
+            self.bus.pop_front();
             return false;
         }
         let over = match &mut self.bus[0] {
