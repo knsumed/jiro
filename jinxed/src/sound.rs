@@ -12,6 +12,7 @@ use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use jinxed::ac97::Ac97;
+use jinxed::ensoniq;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
 use jinxed::mixer::{Player, Streams, MAX_STREAMS, OUT_RATE, PLAYER_FRAMES};
@@ -31,6 +32,7 @@ const RING: usize = 8192;
 enum Card {
     Hda(Azalia),
     Ac97(Ac97<Regs>),
+    AudioPci(ensoniq::Card<Regs>),
 }
 
 static mut CARD: Option<Card> = None;
@@ -124,7 +126,8 @@ fn find(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Card> {
     let kept = frames.keep(true);
     let card = Azalia::init(frames)
         .map(Card::Hda)
-        .or_else(|| pcisound::ac97(frames, ram).map(Card::Ac97));
+        .or_else(|| pcisound::ac97(frames, ram).map(Card::Ac97))
+        .or_else(|| pcisound::ensoniq(frames).map(Card::AudioPci));
     frames.keep(kept);
     card
 }
@@ -146,6 +149,7 @@ pub fn name() -> Option<&'static str> {
     Some(match card()? {
         Card::Hda(_) => "HD Audio",
         Card::Ac97(_) => "AC'97",
+        Card::AudioPci(c) => c.chip.name(),
     })
 }
 
@@ -189,7 +193,7 @@ pub fn hears() -> bool {
         || bluetooth::hears()
         || match card() {
             Some(Card::Hda(c)) => c.hears(),
-            Some(Card::Ac97(_)) => true,
+            Some(Card::Ac97(_) | Card::AudioPci(_)) => true,
             None => false,
         }
 }
@@ -240,6 +244,7 @@ pub fn tick() {
     match card() {
         Some(Card::Hda(c)) => c.tick(own),
         Some(Card::Ac97(c)) => c.tick(own),
+        Some(Card::AudioPci(c)) => c.tick(own),
         None => {}
     }
     // Nothing hears the programs, but they go on, as fast as the clock.
@@ -260,6 +265,7 @@ pub fn tick() {
     match card() {
         Some(Card::Hda(c)) => c.record(own, hear),
         Some(Card::Ac97(c)) => c.record(own, hear),
+        Some(Card::AudioPci(c)) => c.record(own, hear),
         None => {}
     }
     // The microphone was taken out: programs hear nothing, but they go on.

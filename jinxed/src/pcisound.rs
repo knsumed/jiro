@@ -1,6 +1,9 @@
-//! AC'97 on PCI (`jinxed::ac97`): where its registers are, and its memory.
+//! The sound cards on PCI older than HD Audio: where the registers of AC'97
+//! (`jinxed::ac97`) and of the AudioPCI cards (`jinxed::ensoniq`) are, and
+//! their memory.
 
 use jinxed::ac97::{self, Ac97, Kind};
+use jinxed::ensoniq::{self, Card, Chip, Ring};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 
@@ -33,4 +36,20 @@ pub fn ac97(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Ac97<Regs>
     let (base, heard) = (memory()?, memory()?);
     // SAFETY: frames just taken for the card, for ever.
     unsafe { Ac97::new(nam, nabm, kind, base, heard) }
+}
+
+/// The same for an AudioPCI.
+pub fn ensoniq(frames: &mut FrameAllocator) -> Option<Card<Regs>> {
+    let (dev, chip) = pci::devices().find_map(|d| Some((d, Chip::of(d.vendor_device(), d.read(8) as u8)?)))?;
+    let io = dev.io_bar(0)?;
+    // Its 64 ports must be below 0x10000.
+    io.checked_add(0x3F)?;
+    dev.enable_io_and_dma();
+    let mut ring = || {
+        let at = zeroed(frames, ensoniq::BYTES / 4096)?;
+        Some(Ring { at: u32::try_from(at).ok()?, frames: at as *mut [i16; 2] })
+    };
+    let (out, heard) = (ring()?, ring()?);
+    // SAFETY: frames just taken for the card, for ever.
+    unsafe { Card::new(Regs::Io(io), chip, out, heard) }
 }

@@ -186,7 +186,7 @@ pub const ROWS: &[Row] = &[
     ["the battery is nearly empty", "la batterie est presque vide", "la batería está casi vacía", "der Akku ist fast leer"],
     ["{}% left: plug it in, or save your work", "{} % : branchez-le, ou enregistrez", "{} %: enchúfelo o guarde su trabajo", "noch {} %: Netzteil anschließen oder sichern"],
     ["no sound card found", "aucune carte son trouvée", "no se ha encontrado tarjeta de sonido", "keine Soundkarte gefunden"],
-    [" - jinxed knows HD Audio and the AC'97 so far.", " - jinxed connaît HD Audio et AC’97.", " - jinxed conoce HD Audio y AC’97.", " - jinxed kennt HD Audio und AC’97."],
+    [" - Known: HD Audio, AC'97 and AudioPCI.", " - Connus : HD Audio, AC’97 et AudioPCI.", " - Conoce HD Audio, AC’97 y AudioPCI.", " - Bekannt: HD Audio, AC’97 und AudioPCI."],
     ["output 0 of 0", "sortie 0 sur 0", "salida 0 de 0", "Ausgang 0 von 0"],
     ["output 1 of 1", "sortie 1 sur 1", "salida 1 de 1", "Ausgang 1 von 1"],
     ["output device", "sortie", "salida", "Ausgabegerät"],
