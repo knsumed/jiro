@@ -183,7 +183,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             } else if a[1] == 0 {
                 0
             } else {
-                put(lx, root, a[1], &abi::timespec(if matches!(a[0], 5 | 6) || !crate::arch::clock::steady() { 1_000_000_000 / crate::arch::pit::HZ } else { 1 }))
+                // How finely waits end, as Linux without fine timers says.
+                put(lx, root, a[1], &abi::timespec(1_000_000_000 / crate::arch::pit::HZ))
             }
         }
         nr::GETTIMEOFDAY => {
