@@ -34,7 +34,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
-use super::ath9k::{endpoints, End};
+use super::ath9k::{endpoints, interface, End};
 use super::frame::{is_group, LAST_2GHZ};
 use super::mediatek::HIGH;
 use super::realtek::{le32, rate_bits, rest, Pace, MCS0};
@@ -71,9 +71,14 @@ pub fn usb(vendor: u16, product: u16) -> Option<Model> {
 }
 
 /// Its pipes in configuration `desc`: answers in, commands out, frames in,
-/// and frames out.
+/// and frames out. None if it has not all that these chips have, two in and six
+/// out, in an interface of the maker's own, which is not its Bluetooth.
 pub fn ends(desc: &[u8]) -> Option<[End; 4]> {
-    let bulk = |into: bool| endpoints(desc).filter(move |(a, e)| e.every.is_none() && (a & 0x80 != 0) == into).map(|e| e.1);
+    let own = interface(desc, |c| c[0] == 0xFF && c[1..] != [1, 1])?;
+    let bulk = |into: bool| endpoints(own).filter(move |(a, e)| e.every.is_none() && (a & 0x80 != 0) == into).map(|e| e.1);
+    if bulk(true).count() < 2 || bulk(false).count() < 6 {
+        return None;
+    }
     let (mut into, mut out) = (bulk(true), bulk(false));
     let (frames, answers) = (into.next()?, into.next()?);
     Some([answers, out.next()?, frames, out.next()?])

@@ -110,6 +110,26 @@ impl Stick {
         self.regs.get(&r).copied().unwrap_or(0)
     }
 
+    /// Whether the pipes are on, in the place where the chip has that.
+    fn pipes(&self) -> bool {
+        self.reg(if self.model == Model::Mt7601 { 0x238 } else { CFG | 0x9018 }) >> 22 & 3 == 3
+    }
+
+    /// Only the registers that a chip has among the adapter's are asked for
+    /// there, and among its own only two of the same numbers.
+    fn known(&self, r: u32) {
+        let its: &[u32] = match self.model {
+            Model::Mt7601 => &[0x230, 0x234],
+            Model::Mt7612 => &[0x14, 0x1C, 0x64, 0x80, 0x114, 0x118, 0x130, 0x148, 0x14C, 0x230, 0x234, 0x1204, 0x9018],
+        };
+        let known = match r & (CFG | ROM) {
+            0 => r & 3 == 0 && r < 0x1_0000 && (!its.contains(&r) || matches!(r, 0x80 | 0x1204)) && !(self.model == Model::Mt7612 && r == 0x238),
+            CFG => its.contains(&(r & !CFG)),
+            _ => self.model == Model::Mt7612,
+        };
+        assert!(known, "{:?} {r:x}", self.model);
+    }
+
     fn holds(&self, at: u32, b: &[u8]) -> bool {
         b.iter().enumerate().all(|(i, b)| self.ram.get(&(at + i as u32)) == Some(b))
     }
@@ -129,6 +149,7 @@ impl Stick {
     }
 
     fn read(&mut self, r: u32) -> u32 {
+        self.known(r);
         if r & ROM != 0 {
             return le32(&self.rom[(r & 0x1FF) as usize..], 0);
         }
@@ -148,6 +169,7 @@ impl Stick {
     }
 
     fn write(&mut self, r: u32, mut v: u32) {
+        self.known(r);
         if self.model == Model::Mt7601 {
             match r {
                 0x24 if v & 1 << 30 != 0 => {
@@ -252,6 +274,9 @@ impl Stick {
         if self.asked > self.left {
             return false;
         }
+        if !self.pipes() {
+            return false;
+        }
         let v = le32(b, 0);
         let (len, port) = ((v & 0xFFFF) as usize, v >> 27 & 7);
         assert_eq!((port, b[b.len() - 4..].iter().any(|b| *b != 0)), (2, false));
@@ -286,7 +311,7 @@ impl Stick {
         let n = (v & 0xFFFF) as usize;
         assert_eq!(v >> 16, 1 << 3 | 1 << 8 | 2 << 9);
         assert_eq!((b.len(), n % 4), (4 + n + 4, 0));
-        assert_ne!(self.reg(MAC_CONTROL) & SENDS, 0);
+        assert!(self.pipes() && self.reg(MAC_CONTROL) & SENDS != 0);
         let w = &b[4..HEAD];
         let len = u16::from_le_bytes([w[6], w[7]]) as usize;
         let f = &b[HEAD..4 + n];
@@ -320,7 +345,7 @@ impl Stick {
     }
 
     fn hear(&mut self, f: &[u8], channel: u8) {
-        if channel == self.channel && self.reg(MAC_CONTROL) & HEARS != 0 {
+        if channel == self.channel && self.reg(MAC_CONTROL) & HEARS != 0 && self.pipes() {
             let b = self.pack(f);
             self.came.push((b, channel));
         }
@@ -784,13 +809,25 @@ fn garbage_from_the_air() {
 
 #[test]
 fn pipes_of_a_stick() {
-    let mut d = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 8, 0xFF, 0xFF, 0xFF, 0];
-    for a in [0x84u8, 0x85, 8, 4, 5, 6, 7, 9] {
-        d.extend([7, 5, a, 2, 0, 2, 0]);
+    let face = |class: [u8; 3], ends: &[u8]| {
+        let mut b = vec![9, 4, 0, 0, ends.len() as u8, class[0], class[1], class[2], 0];
+        ends.iter().for_each(|a| b.extend([7, 5, *a, 2, 0, 2, 0]));
+        b
+    };
+    let config = |all: &[Vec<u8>]| [&[9, 2, 0, 0, 1, 1, 0, 0x80, 50][..], &all.concat()].concat();
+    let wifi = face([0xFF; 3], &[0x84, 0x85, 8, 4, 5, 6, 7, 9]);
+    let has = |d: &[u8]| ends(d).map(|e| e.map(|e| e.dci));
+    assert_eq!(has(&config(&[wifi.clone()])), Some([11, 16, 9, 8]));
+    // With Bluetooth in front, as that finds itself, or behind.
+    for class in [[0xE0, 1, 1], [0xFF, 1, 1]] {
+        let bt = face(class, &[0x82, 2]);
+        assert_eq!(has(&config(&[bt.clone(), wifi.clone(), bt.clone()])), Some([11, 16, 9, 8]));
+        // Without its Wi-Fi, or with a part of it, it is left to Bluetooth.
+        assert_eq!(has(&config(&[bt.clone()])), None);
+        for n in 0..8 {
+            let d = config(&[bt.clone(), wifi[..9 + 7 * n].to_vec(), bt.clone()]);
+            assert_eq!(has(&d), None);
+        }
     }
-    let len = d.len() as u8;
-    d[2] = len;
-    assert_eq!(ends(&d).unwrap().map(|e| e.dci), [11, 16, 9, 8]);
-    assert!(ends(&d[..18 + 14]).is_none());
     assert_eq!((usb(0x148F, 0x7601), usb(0x0E8D, 0x7612), usb(0x148F, 0x5370)), (Some(Model::Mt7601), Some(Model::Mt7612), None));
 }

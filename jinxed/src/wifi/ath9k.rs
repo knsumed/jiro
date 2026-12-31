@@ -113,6 +113,23 @@ pub(super) fn endpoints(desc: &[u8]) -> impl Iterator<Item = (u8, End)> + '_ {
     })
 }
 
+/// The part of configuration `desc` that is the first interface of a class
+/// that `is` it, without its other settings: Bluetooth may be there too, with
+/// pipes of its own.
+pub(super) fn interface(desc: &[u8], is: impl Fn([u8; 3]) -> bool) -> Option<&[u8]> {
+    let (mut from, mut d) = (None, desc);
+    while let Some(len) = d.first().map(|n| *n as usize).filter(|n| *n >= 2 && *n <= d.len()) {
+        if d[1] == 4 {
+            if from.is_some() {
+                break;
+            }
+            from = d.get(5..8).filter(|c| is([c[0], c[1], c[2]])).map(|_| desc.len() - d.len());
+        }
+        d = &d[len..];
+    }
+    Some(&desc[from?..desc.len() - d.len()])
+}
+
 /// Its pipes in configuration `desc`: answers in, commands out, frames in,
 /// frames out. None if one is not there.
 pub fn ends(desc: &[u8]) -> Option<[End; 4]> {
