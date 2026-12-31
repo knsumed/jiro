@@ -7,6 +7,7 @@ pub mod alc;
 pub mod bge;
 pub mod e1000;
 pub mod i8255x;
+pub mod jme;
 pub mod msk;
 pub mod ne2k;
 pub mod nfe;
