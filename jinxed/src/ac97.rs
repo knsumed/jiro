@@ -1,5 +1,6 @@
-//! The Intel 82801AA AC'97 sound card (QEMU `-device AC97`): sound out and
-//! the microphone, 48 000 frames a second, 16-bit, left and right.
+//! AC'97 sound in the chipset: Intel's (QEMU `-device AC97` is the first of
+//! them) and those that copied it, of SiS, nVidia and AMD. Sound out and the
+//! microphone, 48 000 frames a second, 16-bit, left and right.
 //!
 //! The card plays a ring of 32 buffers of 10 ms each, by itself (DMA). jinxed
 //! fills the next ones from the timer, a few buffers ahead of the one it
@@ -7,13 +8,67 @@
 //! the card stops at the last buffer it was given; the next tick starts it
 //! again. The microphone is the same the other way round, and goes only
 //! while a program listens.
+//!
+//! What the kinds do differently is after OpenBSD's auich.c, whose notice is:
+//!
+//! Copyright (c) 2000,2001 Michael Shalayeff
+//! All rights reserved.
+//!
+//! Redistribution and use in source and binary forms, with or without
+//! modification, are permitted provided that the following conditions
+//! are met:
+//! 1. Redistributions of source code must retain the above copyright
+//! notice, this list of conditions and the following disclaimer.
+//! 2. Redistributions in binary form must reproduce the above copyright
+//! notice, this list of conditions and the following disclaimer in the
+//! documentation and/or other materials provided with the distribution.
+//!
+//! THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+//! IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+//! OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+//! IN NO EVENT SHALL THE AUTHOR OR HIS RELATIVES BE LIABLE FOR ANY DIRECT,
+//! INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+//! (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+//! SERVICES; LOSS OF MIND, USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+//! HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+//! STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+//! IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+//! THE POSSIBILITY OF SUCH DAMAGE.
 
-use crate::arch::{inb, inl, inw, outb, outl, outw};
-use crate::pci;
-use jinxed::memory::frames::FrameAllocator;
+use crate::device::Regs;
 
-pub const VENDOR: u16 = 0x8086;
-pub const DEVICE: u16 = 0x2415;
+#[cfg(test)]
+mod tests;
+
+/// Where a chip's registers are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// In ports, BAR 0 and 1.
+    Ports,
+    /// In memory, BAR 2 and 3, and in ports too (ICH4 to ICH7). The codec
+    /// of some never says that it is ready.
+    Memory,
+    /// SiS's: in ports, and it counts in bytes.
+    Sis,
+}
+
+impl Kind {
+    /// shortcut: not the 440MX (8086:7195), which reads the wrong memory
+    /// unless the caches are kept away from it.
+    pub fn of(id: (u16, u16)) -> Option<Kind> {
+        Some(match id {
+            // ICH, ICH0, ICH2, ICH3, 6300ESB, 6321ESB.
+            (0x8086, 0x2415 | 0x2425 | 0x2445 | 0x2485 | 0x25A6 | 0x2698) => Kind::Ports,
+            (0x8086, 0x24C5 | 0x24D5 | 0x266E | 0x27DE) => Kind::Memory,
+            (0x1039, 0x7012) => Kind::Sis,
+            // nForce 1 to 4, MCP04, MCP51.
+            (0x10DE, 0x01B1 | 0x006A | 0x008A | 0x00DA | 0x00EA | 0x0059 | 0x003A | 0x026B) => Kind::Ports,
+            // AMD-768 and 8111.
+            (0x1022, 0x7445 | 0x746D) => Kind::Ports,
+            _ => return None,
+        })
+    }
+}
 
 const BUFFERS: u8 = 32;
 /// Frames in one buffer: 10 ms.
@@ -21,26 +76,31 @@ const FRAMES: usize = 480;
 const BUFFER_BYTES: u64 = FRAMES as u64 * 4;
 /// Buffers given to the card beyond the one it plays.
 const AHEAD: u8 = 4;
+/// Bytes of one direction: 4 KiB for the list, then the buffers.
+pub const BYTES: u64 = 16 * 4096;
 
 // Mixer registers (BAR 0).
-const RESET: u16 = 0x00;
-const MASTER_VOLUME: u16 = 0x02;
-const PCM_VOLUME: u16 = 0x18;
-const RECORD_SELECT: u16 = 0x1A;
-const RECORD_GAIN: u16 = 0x1C;
+const RESET: u64 = 0x00;
+const MASTER_VOLUME: u64 = 0x02;
+const HEADPHONES: u64 = 0x04;
+const PCM_VOLUME: u64 = 0x18;
+const RECORD_SELECT: u64 = 0x1A;
+const RECORD_GAIN: u64 = 0x1C;
+const POWER: u64 = 0x26;
 // Bus master registers (BAR 1): PCM in, PCM out, then global ones.
-const PI_LIST: u16 = 0x00;
-const PI_CURRENT: u16 = 0x04;
-const PI_LAST: u16 = 0x05;
-const PI_STATUS: u16 = 0x06;
-const PI_CONTROL: u16 = 0x0B;
-const PO_LIST: u16 = 0x10;
-const PO_CURRENT: u16 = 0x14;
-const PO_LAST: u16 = 0x15;
-const PO_STATUS: u16 = 0x16;
-const PO_CONTROL: u16 = 0x1B;
-const GLOBAL_CONTROL: u16 = 0x2C;
-const GLOBAL_STATUS: u16 = 0x30;
+const PI: u64 = 0x00;
+const PO: u64 = 0x10;
+const LIST: u64 = 0x00;
+const CURRENT: u64 = 0x04;
+const LAST: u64 = 0x05;
+/// The other way round on SiS's.
+const STATUS: u64 = 0x06;
+const SIS_STATUS: u64 = 0x08;
+const CONTROL: u64 = 0x0B;
+const GLOBAL_CONTROL: u64 = 0x2C;
+const GLOBAL_STATUS: u64 = 0x30;
+const CODEC_BUSY: u64 = 0x34;
+const SIS_OUTPUT: u64 = 0x4C;
 
 const CONTROL_RUN: u8 = 1;
 const CONTROL_RESET: u8 = 2;
@@ -48,8 +108,16 @@ const STATUS_HALTED: u16 = 1;
 const STATUS_CLEAR: u16 = 0b1_1100;
 const CODEC_READY: u32 = 1 << 8;
 
-pub struct Ac97 {
-    nabm: u16,
+/// How long the codec may take to wake up, and to take a register; and a
+/// ring to reset; in µs.
+const READY_US: u32 = 500_000;
+const CODEC_US: u32 = 1000;
+const RING_US: u32 = 10_000;
+
+pub struct Ac97<R> {
+    nabm: R,
+    /// Where the status of a ring is.
+    status: u64,
     /// Physical (= virtual) address of the buffer list, the buffers after it.
     base: u64,
     /// The next buffer to fill.
@@ -61,110 +129,118 @@ pub struct Ac97 {
 }
 
 /// The list of 32 buffers at `base`, and the buffers after it.
-fn list(base: u64) {
+fn list(base: u64, kind: Kind) {
     let list = base as *mut u32;
+    // Samples, or bytes; no flags.
+    let len = if kind == Kind::Sis { FRAMES * 4 } else { FRAMES * 2 } as u32;
     for i in 0..BUFFERS as usize {
-        // SAFETY: in the 16 pages the card was given.
+        // SAFETY: in the memory `Ac97::new` was given.
         unsafe {
-            *list.add(2 * i) = (base + 4096 + i as u64 * BUFFER_BYTES) as u32;
-            *list.add(2 * i + 1) = (FRAMES * 2) as u32; // samples; no flags
+            list.add(2 * i).write_volatile((base + 4096 + i as u64 * BUFFER_BYTES) as u32);
+            list.add(2 * i + 1).write_volatile(len);
         }
     }
 }
 
-impl Ac97 {
-    /// Finds the card on PCI and sets it up. `None` if there is none, or it
-    /// does not answer.
-    pub fn init(frames: &mut FrameAllocator) -> Option<Ac97> {
-        let dev = pci::find(VENDOR, DEVICE)?;
-        dev.enable_io_and_dma();
-        let (nam, nabm) = (dev.io_bar(0)?, dev.io_bar(1)?);
-        // 4 KiB for the list, then the buffers: 16 pages in a row.
-        let (base, heard) = (frames.alloc_contiguous(16)?, frames.alloc_contiguous(16)?);
-        unsafe {
-            core::ptr::write_bytes(base as *mut u8, 0, 16 * 4096);
-            outl(nabm + GLOBAL_CONTROL, 0b10); // out of cold reset
-            if !(0..1_000_000).any(|_| inl(nabm + GLOBAL_STATUS) & CODEC_READY != 0) {
-                return None;
-            }
-            outw(nam + RESET, 0);
-            outw(nam + MASTER_VOLUME, 0x0000); // 0 dB, not muted
-            outw(nam + PCM_VOLUME, 0x0808); // 0 dB
-            outw(nam + RECORD_SELECT, 0); // the microphone, both sides
-            outw(nam + RECORD_GAIN, 0x0808); // +12 dB (for QEMU, 0 is silence)
-            outb(nabm + PO_CONTROL, CONTROL_RESET);
-            if !(0..1_000_000).any(|_| inb(nabm + PO_CONTROL) & CONTROL_RESET == 0) {
-                return None;
-            }
-            list(base);
-            list(heard);
-            outl(nabm + PO_LIST, base as u32);
+impl<R: Regs> Ac97<R> {
+    /// Sets the card up: the codec's registers are `nam`, the rings' `nabm`.
+    /// `None` if it does not answer.
+    ///
+    /// # Safety
+    /// `base` and `heard` are `BYTES` of zeros each, the card's from now on.
+    pub unsafe fn new(nam: R, nabm: R, kind: Kind, base: u64, heard: u64) -> Option<Ac97<R>> {
+        if kind == Kind::Sis {
+            nabm.w32(SIS_OUTPUT, nabm.r32(SIS_OUTPUT) | 1); // not muted
         }
-        Some(Ac97 { nabm, base, next: 0, heard, read: None })
+        nabm.w32(GLOBAL_CONTROL, 0b10); // out of cold reset
+        if !nabm.until(READY_US, || nabm.r32(GLOBAL_STATUS) & CODEC_READY != 0) && kind != Kind::Memory {
+            return None;
+        }
+        let codec = |at, v| {
+            // Reading it takes the codec, writing to the codec gives it back.
+            nabm.until(CODEC_US, || nabm.r8(CODEC_BUSY) & 1 == 0);
+            nam.w16(at, v);
+        };
+        codec(RESET, 0);
+        // Its four parts are awake. One that never says so may work.
+        nabm.until(READY_US, || nam.r16(POWER) & 0xF == 0xF);
+        codec(MASTER_VOLUME, 0x0000); // 0 dB, not muted
+        codec(HEADPHONES, 0x0000);
+        codec(PCM_VOLUME, 0x0808); // 0 dB
+        codec(RECORD_SELECT, 0); // the microphone, both sides
+        codec(RECORD_GAIN, 0x0808); // +12 dB (for QEMU, 0 is silence)
+        nabm.w8(PO + CONTROL, CONTROL_RESET);
+        if !nabm.until(RING_US, || nabm.r8(PO + CONTROL) & CONTROL_RESET == 0) {
+            return None;
+        }
+        list(base, kind);
+        list(heard, kind);
+        nabm.w32(PO + LIST, base as u32);
+        let status = if kind == Kind::Sis { SIS_STATUS } else { STATUS };
+        Some(Ac97 { nabm, status, base, next: 0, heard, read: None })
     }
 
     /// Every timer tick: `hear` gets what the microphone heard since the
     /// last one, if a program listens.
     pub fn record(&mut self, listen: bool, mut hear: impl FnMut(&[i16])) {
-        unsafe {
-            if !listen || self.read.is_none() {
-                if listen || self.read.is_some() {
-                    outb(self.nabm + PI_CONTROL, CONTROL_RESET);
-                    (0..100_000).any(|_| inb(self.nabm + PI_CONTROL) & CONTROL_RESET == 0);
-                    self.read = None;
-                }
-                if listen {
-                    outl(self.nabm + PI_LIST, self.heard as u32);
-                    outb(self.nabm + PI_LAST, BUFFERS - 1);
-                    outb(self.nabm + PI_CONTROL, CONTROL_RUN);
-                    self.read = Some(0);
-                }
-                return;
+        let r = self.nabm;
+        if !listen || self.read.is_none() {
+            if listen || self.read.is_some() {
+                r.w8(PI + CONTROL, CONTROL_RESET);
+                r.until(RING_US, || r.r8(PI + CONTROL) & CONTROL_RESET == 0);
+                self.read = None;
             }
-            let halted = inw(self.nabm + PI_STATUS) & STATUS_HALTED != 0;
-            let current = inb(self.nabm + PI_CURRENT) % BUFFERS;
-            let mut next = self.read.unwrap_or(0);
-            while next != current {
-                hear(Ac97::buffer(self.heard, next));
-                next = (next + 1) % BUFFERS;
+            if listen {
+                r.w32(PI + LIST, self.heard as u32);
+                r.w8(PI + LAST, BUFFERS - 1);
+                r.w8(PI + CONTROL, CONTROL_RUN);
+                self.read = Some(0);
             }
-            self.read = Some(next);
-            // Up to the one before what it fills now. If it had no more
-            // room, it starts again.
-            outb(self.nabm + PI_LAST, (current + BUFFERS - 1) % BUFFERS);
-            if halted {
-                outw(self.nabm + PI_STATUS, STATUS_CLEAR);
-                outb(self.nabm + PI_CONTROL, CONTROL_RUN);
-            }
+            return;
         }
-    }
-
-    fn buffer(base: u64, i: u8) -> &'static mut [i16] {
-        let at = base + 4096 + i as u64 * BUFFER_BYTES;
-        // SAFETY: one of our buffers, which the card does not use now.
-        unsafe { core::slice::from_raw_parts_mut(at as *mut i16, FRAMES * 2) }
+        let halted = r.r16(PI + self.status) & STATUS_HALTED != 0;
+        let current = r.r8(PI + CURRENT) % BUFFERS;
+        let mut next = self.read.unwrap_or(0);
+        while next != current {
+            hear(buffer(self.heard, next));
+            next = (next + 1) % BUFFERS;
+        }
+        self.read = Some(next);
+        // Up to the one before what it fills now. If it had no more
+        // room, it starts again.
+        r.w8(PI + LAST, (current + BUFFERS - 1) % BUFFERS);
+        if halted {
+            r.w16(PI + self.status, STATUS_CLEAR);
+            r.w8(PI + CONTROL, CONTROL_RUN);
+        }
     }
 
     /// Fills the buffers the card will play next with `mix`, and keeps it
     /// playing. Called on every timer tick.
     pub fn tick(&mut self, mut mix: impl FnMut(&mut [i16])) {
-        unsafe {
-            let status = inw(self.nabm + PO_STATUS);
-            let current = inb(self.nabm + PO_CURRENT) % BUFFERS;
-            let halted = status & STATUS_HALTED != 0;
-            if halted {
-                // It played all it had (or never started): go on after it.
-                self.next = (current + 1) % BUFFERS;
-            }
-            while (self.next + BUFFERS - current) % BUFFERS <= AHEAD {
-                mix(Ac97::buffer(self.base, self.next));
-                self.next = (self.next + 1) % BUFFERS;
-            }
-            outb(self.nabm + PO_LAST, (self.next + BUFFERS - 1) % BUFFERS);
-            if halted {
-                outw(self.nabm + PO_STATUS, STATUS_CLEAR);
-                outb(self.nabm + PO_CONTROL, CONTROL_RUN);
-            }
+        let r = self.nabm;
+        let status = r.r16(PO + self.status);
+        let current = r.r8(PO + CURRENT) % BUFFERS;
+        let halted = status & STATUS_HALTED != 0;
+        if halted {
+            // It played all it had (or never started): go on after it.
+            self.next = (current + 1) % BUFFERS;
+        }
+        while (self.next + BUFFERS - current) % BUFFERS <= AHEAD {
+            mix(buffer(self.base, self.next));
+            self.next = (self.next + 1) % BUFFERS;
+        }
+        r.w8(PO + LAST, (self.next + BUFFERS - 1) % BUFFERS);
+        if halted {
+            r.w16(PO + self.status, STATUS_CLEAR);
+            r.w8(PO + CONTROL, CONTROL_RUN);
         }
     }
+}
+
+/// Buffer `i` of the ring at `base`.
+fn buffer(base: u64, i: u8) -> &'static mut [i16] {
+    let at = base + 4096 + i as u64 * BUFFER_BYTES;
+    // SAFETY: one of our buffers, which the card does not use now.
+    unsafe { core::slice::from_raw_parts_mut(at as *mut i16, FRAMES * 2) }
 }

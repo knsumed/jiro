@@ -253,7 +253,7 @@ fn sleep(others: u64) -> Result<u64, Why> {
     vinput::init(frames, ram);
     block::detect_again(frames, ram);
     frames.keep(false);
-    sound::woken(frames);
+    sound::woken(frames, ram);
     netdev::woken(frames, ram);
     frames.started_again();
     input::woken();

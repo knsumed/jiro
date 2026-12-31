@@ -5,7 +5,7 @@
 //! second. The card plays 48 000 frames a second, 16-bit, left and right:
 //! each sample lasts 3 frames, on both sides, going in a straight line
 //! towards the next one (so the change of rate adds no high whistle).
-//! Pure code, tested on the host; the driver (`sound.rs`, `ac97.rs` in the jinxed binary) calls `mix`.
+//! Pure code, tested on the host; the driver (`sound.rs` in the jinxed binary) calls `mix`.
 
 pub const MAX_STREAMS: usize = 8;
 /// Samples a second from programs.
