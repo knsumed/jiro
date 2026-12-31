@@ -13,9 +13,14 @@ use crate::usbbus::next_gen;
 const RX: usize = 32;
 const TX: usize = 16;
 const PAGES: usize = (RX + TX) * BUF / PAGE as usize;
-/// Polls (0.1 ms each) after which nothing more is asked of a device that
-/// is being set up: everything else waits meanwhile.
-const SETUP_POLLS: u64 = 10_000;
+/// How long (ms) a device may take to be set up, sleeps and all, before
+/// nothing more is asked of it: everything else waits meanwhile.
+pub(super) const SETUP_MS: u32 = 1000;
+/// The same at boot, for a Realtek chip that is slow to load its settings.
+const BOOT_MS: u32 = 3000;
+/// The same for a look at the cable, twice a second. A chip that starts
+/// again as the cable comes is asked up to 50 things, each within 1 ms.
+const LOOK_MS: u32 = 100;
 /// How long (ms) a device may take no frame while there are some for it.
 const STUCK_MS: u64 = 10_000;
 
@@ -46,9 +51,15 @@ pub struct Net {
     count: u16,
     /// Since when it has taken no frame, with no room for more.
     full: Option<u64>,
-    /// A transfer failed, or it is stuck: not used until it is plugged in
-    /// again.
-    dead: bool,
+    /// Since when it is not used until it is plugged in again: a transfer
+    /// failed, or it is stuck.
+    dead: Option<u64>,
+    /// One of Realtek's: the device's numbers.
+    realtek: Option<(u16, u16)>,
+    /// Something came from it, ever; and since when frames are sent, with
+    /// the cable in.
+    heard: bool,
+    asked: Option<u64>,
 }
 
 impl Net {
@@ -79,8 +90,8 @@ impl Net {
         }
     }
 
-    /// Event `t` of its slot.
-    pub fn handle(&mut self, t: Trb) {
+    /// Event `t` of its slot, at `now` ms.
+    pub fn handle(&mut self, t: Trb, now: u64) {
         if t.param == 0 {
             return;
         }
@@ -88,7 +99,9 @@ impl Net {
         let size = self.shape().1 as u32;
         if t.endpoint() == self.dci_in {
             let Some(r) = self.rx.iter_mut().find(|r| r.0 == t.param && r.1.is_none()) else { return };
-            r.1 = Some(size.saturating_sub(t.status & 0xFF_FFFF));
+            let len = size.saturating_sub(t.status & 0xFF_FFFF);
+            r.1 = Some(len);
+            self.heard |= ok && len > 0;
         } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
@@ -96,7 +109,13 @@ impl Net {
         } else {
             return;
         }
-        self.dead |= !ok;
+        if !ok {
+            self.dies(now);
+        }
+    }
+
+    fn dies(&mut self, now: u64) {
+        self.dead.get_or_insert(now);
     }
 }
 
@@ -128,7 +147,7 @@ impl Wire for Zero<'_> {
     }
 
     fn sleep(&mut self, ms: u32) {
-        delay(ms);
+        self.x.nap(ms);
     }
 }
 
@@ -141,18 +160,43 @@ impl Xhci {
         Chip::find(vendor, product, release)
     }
 
-    /// One of Realtek's of a version that jinxed knows; the others, and one
-    /// that did not start, are left to CDC. It is asked in its first
-    /// configuration, `config`, the maker's own.
-    pub(super) fn realtek(&mut self, id: Option<(u16, u16)>, ep0: &mut Ring, slot: u32, config: u8, buf: u64) -> Option<Chip> {
-        id.filter(|id| realtek::known(id.0, id.1) && !self.realtek_failed)?;
-        self.net_from = self.total;
+    /// One of Realtek's of a version that jinxed knows, started; the others,
+    /// and one that does not start, are left to CDC. It is asked in its first
+    /// configuration, `config`, the maker's own, before its other endpoints
+    /// are set up: so another one can still be chosen.
+    pub(super) fn realtek(&mut self, id: Option<(u16, u16)>, speed: u32, ep0: &mut Ring, slot: u32, config: u8, buf: u64) -> Option<(Chip, Adapter)> {
+        let id = id.filter(|id| realtek::known(id.0, id.1) && self.realtek_failed != Some(*id) && self.net_free())?;
+        self.allow(if self.state.hot { SETUP_MS } else { BOOT_MS });
         if !self.ask(ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
         }
         // The descriptors in the first three quarters of the page stay.
-        let version = realtek::version(&mut Zero { x: self, ep0, slot, buf: buf + 3072 })?;
-        Some(Chip::Realtek(version))
+        let buf = buf + 3072;
+        let chip = Chip::Realtek(realtek::version(&mut Zero { x: self, ep0, slot, buf })?);
+        if let Some(a) = Adapter::start(&mut Zero { x: self, ep0, slot, buf }, chip, speed) {
+            return Some((chip, a));
+        }
+        // Unplugged meanwhile, or does it still answer? Then the next time
+        // it goes by CDC at once.
+        self.allow(LOOK_MS);
+        if realtek::version(&mut Zero { x: self, ep0, slot, buf }).is_some() {
+            say(format_args!("usb: a network adapter did not start: {}; by CDC then\n", chip.name()));
+            self.realtek_failed = Some(id);
+        }
+        None
+    }
+
+    /// From now on, `ask` and `nap` may take `ms` in all.
+    pub(super) fn allow(&mut self, ms: u32) {
+        self.net_until = self.total + 10 * ms as u64;
+    }
+
+    /// A wait that counts as those for answers do.
+    fn nap(&mut self, ms: u32) {
+        if !self.late() {
+            delay(ms);
+            self.total += 10 * ms as u64;
+        }
     }
 
     /// As `control`; one the device refuses leaves endpoint 0 halted, one
@@ -174,13 +218,13 @@ impl Xhci {
     }
 
     fn late(&self) -> bool {
-        self.total.wrapping_sub(self.net_from) > SETUP_POLLS
+        self.total > self.net_until
     }
 
     /// A network device in one of the configurations after the first (the
     /// first is for the maker's own driver in many adapters).
     pub(super) fn find_net(&mut self, ep0: &mut Ring, slot: u32, buf: u64) -> Option<net::Found> {
-        self.net_from = self.total;
+        self.allow(SETUP_MS);
         clear(buf, 18);
         if !self.ask(ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((buf, 18))) {
             return None;
@@ -195,17 +239,18 @@ impl Xhci {
 
     /// There is no network device yet, or one that no longer works.
     pub(super) fn net_free(&self) -> bool {
-        self.net.as_ref().is_none_or(|n| n.dead)
+        self.net.as_ref().is_none_or(|n| n.dead.is_some())
     }
 
     /// Network device `f` in `slot`: configured, told to start, and
-    /// listened to. `chip`: it speaks its maker's way.
+    /// listened to. `chip`: it speaks its maker's way; `ready`: and was
+    /// started already.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, chip: Option<Chip>, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, chip: Option<Chip>, ready: Option<Adapter>, id: Option<(u16, u16)>, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
         if !self.net_free() {
             return None;
         }
-        self.net_from = self.total;
+        self.allow(SETUP_MS);
         let (dci_in, dci_out) = (f.bulk_in.0 as u32 * 2 + 1, f.bulk_out.0 as u32 * 2);
         let (mem_in, mem_out) = (self.state.page_for(frames, slot)?, self.state.page_for(frames, slot)?);
         let mut pages = [0; PAGES];
@@ -214,7 +259,7 @@ impl Xhci {
         }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
-        if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
+        if ready.is_none() && !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
             return None;
         }
         self.bulk_pipes(at, slot, input, 0, &[Pipe::plain(dci_in, f.bulk_in.1, &ring_in), Pipe::plain(dci_out, f.bulk_out.1, &ring_out)])?;
@@ -235,10 +280,8 @@ impl Xhci {
         }
         let mac = if let Some(chip) = chip {
             let mem = self.state.page_for(frames, slot)?;
-            let Some(a) = Adapter::start(&mut Zero { x: self, ep0: &mut ep0, slot, buf: mem }, chip, at.speed) else {
-                let _ = core::fmt::Write::write_fmt(&mut crate::serial::Serial, format_args!("usb: a network adapter did not start: {}\n", chip.name()));
-                // The next time by CDC.
-                self.realtek_failed |= matches!(chip, Chip::Realtek(_));
+            let Some(a) = ready.or_else(|| Adapter::start(&mut Zero { x: self, ep0: &mut ep0, slot, buf: mem }, chip, at.speed)) else {
+                say(format_args!("usb: a network adapter did not start: {}\n", chip.name()));
                 return None;
             };
             let mac = a.mac();
@@ -285,7 +328,10 @@ impl Xhci {
             adapter: started.map(|(a, at)| (a, ep0, at)),
             count: 0,
             full: None,
-            dead: false,
+            dead: None,
+            realtek: id.filter(|_| f.kind == Kind::Realtek),
+            heard: false,
+            asked: None,
         };
         // At boot, once all is looked at: until then events are dropped.
         if self.state.running {
@@ -315,16 +361,20 @@ impl Xhci {
             if self.late() {
                 break;
             }
-            delay(20);
+            self.nap(20);
         }
         None
     }
 }
 
+fn say(what: core::fmt::Arguments) {
+    let _ = core::fmt::Write::write_fmt(&mut crate::serial::Serial, what);
+}
+
 /// The first controller with a network device, and that.
 fn both() -> Option<(&'static mut Xhci, u32)> {
     all().find_map(|x| {
-        let gen = x.net.as_ref().filter(|n| !n.dead)?.gen;
+        let gen = x.net.as_ref().filter(|n| n.dead.is_none())?.gen;
         Some((x, gen))
     })
 }
@@ -332,6 +382,14 @@ fn both() -> Option<(&'static mut Xhci, u32)> {
 /// The network device plugged in now: which one of all since boot, its
 /// address and its driver.
 pub fn card() -> Option<(u32, Mac, &'static str)> {
+    let now = sched::now_ms();
+    for x in all() {
+        let Some(n) = x.net.as_mut().filter(|n| realtek::useless(now, n.heard, n.dead, n.asked)) else { continue };
+        if let Some(id) = n.realtek.take() {
+            say(format_args!("usb: nothing came from {}: plug it in again, then it goes by CDC\n", n.name));
+            x.realtek_failed = Some(id);
+        }
+    }
     let (x, gen) = both()?;
     x.net.as_ref().map(|n| (gen, n.mac, n.name))
 }
@@ -341,12 +399,21 @@ pub fn link() -> bool {
     let Some((x, _)) = both() else { return false };
     let Some((mut a, mut ep0, buf)) = x.net.as_mut().and_then(|n| n.adapter.take()) else { return true };
     let slot = x.net.as_ref().map_or(0, |n| n.slot);
-    x.net_from = x.total;
+    x.allow(LOOK_MS);
+    // The programs wait: no longer for an answer than for one plugged in.
+    let hot = core::mem::replace(&mut x.state.hot, true);
     let up = a.link(&mut Zero { x, ep0: &mut ep0, slot, buf });
+    // One that answers so slowly would take most of the time there is.
+    let up = up.filter(|_| !x.late());
+    x.state.hot = hot;
     // It may have been unplugged meanwhile, but its slot is still its own.
     if let Some(n) = x.net.as_mut().filter(|n| n.slot == slot) {
         n.adapter = Some((a, ep0, buf));
-        n.dead |= up.is_none();
+        match up {
+            None => n.dies(sched::now_ms()),
+            Some(false) => n.asked = None,
+            Some(true) => {}
+        }
     }
     up == Some(true)
 }
@@ -367,7 +434,7 @@ pub fn receive(mut f: impl FnMut(&[u8])) {
     let (many, _) = n.shape();
     for _ in 0..many {
         let i = n.head;
-        let Some(len) = n.rx[i].1.filter(|_| !n.dead) else { return };
+        let Some(len) = n.rx[i].1.filter(|_| n.dead.is_none()) else { return };
         let at = n.rx_buf(i);
         // SAFETY: a buffer of the device's own pages; its transfer ended.
         net::unwrap(n.kind, &mut n.carry, unsafe { core::slice::from_raw_parts(at as *const u8, len as usize) }, &mut f);
@@ -382,7 +449,9 @@ pub fn has_room() -> bool {
         return true;
     }
     let now = sched::now_ms();
-    n.dead |= now - *n.full.get_or_insert(now) > STUCK_MS;
+    if now - *n.full.get_or_insert(now) > STUCK_MS {
+        n.dies(now);
+    }
     false
 }
 
@@ -397,6 +466,7 @@ pub fn send(frame: &[u8]) -> bool {
         return false;
     };
     n.count = n.count.wrapping_add(1);
+    n.asked.get_or_insert(sched::now_ms());
     n.tx[i] = n.ring_out.push(Trb::new(ring::TYPE_NORMAL, buf, len as u32, 1 << 5));
     wr(x.db + 4 * n.slot as u64, n.dci_out);
     true

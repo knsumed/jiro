@@ -412,7 +412,6 @@ fn look(now: u64) {
     if !moved && !roamed && now < *next_look {
         return;
     }
-    *next_look = now + LINK_MS;
     if moved {
         nics()[USB] = there.map(|(k, mac, name)| Nic::new(Card::Usb(k, mac, name)));
     }
@@ -423,6 +422,8 @@ fn look(now: u64) {
     for n in nics().iter_mut().flatten() {
         n.link = n.card.link();
     }
+    // From the end of this one: a slow adapter must not take all the time.
+    *next_look = sched::now_ms() + LINK_MS;
     let in_use = unsafe { &mut *addr_of_mut!(NOW) };
     let next = choose(&links(), *in_use);
     let other = next != *in_use || moved && next == Some(USB) || roamed && next == Some(AIR);

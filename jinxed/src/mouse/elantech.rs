@@ -542,9 +542,9 @@ mod tests {
                     let (p, config, ms) = with(Box::new(Firmware { left, silent, ..firmware(fw, V4.1, V4.2) }));
                     match p {
                         Pointer::Pad(_) => pads += 1,
-                        Pointer::Mouse(_) => assert!(!silent, "{fw:x} {left}"),
+                        Pointer::Mouse(..) => assert!(!silent, "{fw:x} {left}"),
                         Pointer::None => {}
-                        Pointer::Touchpad(_) => panic!(),
+                        Pointer::Touchpad(..) => panic!(),
                     }
                     assert!(config == 0x47 && ms < 1500, "{ms} ms");
                 }

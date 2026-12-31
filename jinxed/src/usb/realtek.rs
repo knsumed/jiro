@@ -127,11 +127,23 @@ const PHY_POWER: u16 = 0xA430;
 type Step = (u32, u32, u32, u32);
 const ALL: u32 = u32::MAX;
 
-/// How long (ms) the chip has to load its settings after power, and its PHY
-/// to start.
-const LOAD_MS: u32 = 1000;
-/// How long for all else.
-const WAIT_MS: u32 = 300;
+/// How long (ms) the chip has to load its settings after power (OpenBSD
+/// gives it 10 s; `Wire` may end this earlier),
+const LOAD_MS: u32 = 2000;
+/// its PHY to start, twice; one that does not is used as it is, so this
+/// leaves time for the rest,
+const PHY_MS: u32 = 300;
+/// and all else.
+const WAIT_MS: u32 = 1000;
+
+/// Whether an adapter should be left to CDC from the next time on, at `now`
+/// ms: nothing was ever `heard` from it, and it is `dead` for a while (one
+/// that was only pulled out is gone by then), or frames were sent for long,
+/// since `asked`. A network may be that silent: then CDC does as well.
+pub fn useless(now: u64, heard: bool, dead: Option<u64>, asked: Option<u64>) -> bool {
+    let since = |t: Option<u64>, ms| t.is_some_and(|t| now.saturating_sub(t) >= ms);
+    !heard && (since(dead, 3000) || since(asked, 30_000))
+}
 
 /// The version of the chip, if it is one that is known here.
 pub fn version(w: &mut impl Wire) -> Option<u16> {
@@ -282,7 +294,7 @@ impl Realtek {
     /// Waits until the PHY says that it is on, or in one of `other` states
     /// that end a start. One that does not is used as it is.
     fn phy_ready(&self, w: &mut impl Wire, other: &[u16]) -> Option<()> {
-        for _ in 0..LOAD_MS / 20 {
+        for _ in 0..PHY_MS / 20 {
             let s = phy_get(w, 0xA420)? & 7;
             if s == 3 || other.contains(&s) {
                 break;
@@ -565,7 +577,7 @@ impl Realtek {
     fn offer(&self, w: &mut impl Wire) -> Option<()> {
         if !self.fast() {
             phy_put(w, PHY_MII, 0x8000)?;
-            for _ in 0..WAIT_MS {
+            for _ in 0..300 {
                 if phy_get(w, PHY_MII)? & 0x8000 == 0 {
                     break;
                 }
@@ -616,11 +628,14 @@ mod tests {
         left: usize,
         asked: usize,
         slept: u32,
+        /// As `Xhci::nap`: nothing is answered after so many ms of sleep.
+        patience: u32,
+        phy_off: bool,
     }
 
     impl Model {
         fn new(version: u16) -> Model {
-            let mut m = Model { regs: vec![0; 0x20000], phy: vec![0; 0x8000], cable: Cable::default(), version, busy: 5, left: 10_000, asked: 0, slept: 0 };
+            let mut m = Model { regs: vec![0; 0x20000], phy: vec![0; 0x8000], cable: Cable::default(), version, busy: 5, left: 10_000, asked: 0, slept: 0, patience: u32::MAX, phy_off: false };
             m.set(PLA | 0xE612, &(version | 0x8001).to_le_bytes());
             m.set(PLA | if version == 0x4C00 { 0xC000 } else { 0xD000 }, &ADDRESS);
             // As its own program leaves it: its queues are its own, and
@@ -686,6 +701,7 @@ mod tests {
 
     impl Wire for Model {
         fn read(&mut self, request: u8, value: u16, index: u16, out: &mut [u8]) -> Option<()> {
+            (self.slept <= self.patience).then_some(())?;
             self.left = self.left.checked_sub(1)?;
             self.asked += 1;
             assert!(request == 5 && value % 4 == 0 && matches!(index, 0 | 0x100) && matches!(out.len(), 4 | 8));
@@ -695,7 +711,7 @@ mod tests {
                 let one = |a: u16| match a {
                     0xA400..=0xA43E if !matches!(a, 0xA420..) => self.cable.read((a - 0xA400) / 2),
                     // The PHY is on after a while.
-                    0xA420 => if self.busy > 2 { 0 } else { 3 },
+                    0xA420 => if self.busy > 2 || self.phy_off { 0 } else { 3 },
                     _ => self.phy[a as usize / 2],
                 };
                 let a = base | value & 0xFFF;
@@ -779,9 +795,12 @@ mod tests {
                 assert_eq!(m.phy[0xA5D4 / 2], if v >= 0x7020 && v != 0x7420 { 0x80 } else { 0 });
                 assert_eq!(a.link(&mut m), Some(false));
                 m.plug(Some((0x41E1, 0x0800)));
+                let n = m.asked;
                 assert_eq!(a.link(&mut m), Some(true));
                 assert!(m.flows(), "{v:x}");
-                // Looking again asks once.
+                // Within the time of one look, 1 ms or less each; looking
+                // again asks once.
+                assert!(m.asked - n <= 50, "{v:x} {}", m.asked - n);
                 let n = m.asked;
                 assert_eq!(a.link(&mut m), Some(true));
                 assert_eq!(m.asked, n + 1);
@@ -847,7 +866,10 @@ mod tests {
             let mut m = Model { busy: u32::MAX, ..Model::new(v) };
             let a = Realtek::start(&mut m, v, SUPER);
             assert!(a.is_none(), "{v:x}");
-            assert!(m.slept < 3500 && m.asked < 3000, "{v:x} {} {}", m.slept, m.asked);
+            assert!(m.slept < 3700 && m.asked < 4000, "{v:x} {} {}", m.slept, m.asked);
+            // The kernel's limit ends it earlier.
+            let mut m = Model { busy: u32::MAX, patience: 1000, ..Model::new(v) };
+            assert!(Realtek::start(&mut m, v, SUPER).is_none() && m.slept <= 1020, "{v:x} {}", m.slept);
             let mut m = Model::new(v);
             m.set(PLA | if v == 0x4C00 { 0xC000 } else { 0xD000 }, &[0xFF; 6]);
             assert!(Realtek::start(&mut m, v, HIGH).is_none());
@@ -861,6 +883,29 @@ mod tests {
             assert_eq!(version(&mut Model::new(v)), None);
         }
         assert_eq!(version(&mut Model { left: 0, ..Model::new(0x5C30) }), None);
+    }
+
+    /// A PHY that never says it is on is no reason to give up, nor does it
+    /// use up the kernel's second.
+    #[test]
+    fn a_silent_phy() {
+        for v in ALL_VERSIONS {
+            let mut m = Model { phy_off: true, patience: 1000, ..Model::new(v) };
+            started(&mut m, HIGH);
+            assert!(m.slept < 800, "{v:x} {}", m.slept);
+        }
+    }
+
+    #[test]
+    fn left_to_cdc() {
+        // It works, or did.
+        assert!(!useless(100_000, true, Some(1), Some(1)));
+        // Pulled out, or just plugged in without a cable.
+        assert!(!useless(100_000, false, None, None) && !useless(12_999, false, Some(10_000), None));
+        assert!(useless(13_000, false, Some(10_000), None));
+        // Frames go, and none comes.
+        assert!(!useless(39_999, false, None, Some(10_000)) && useless(40_000, false, None, Some(10_000)));
+        assert!(!useless(0, false, Some(10), Some(10)));
     }
 
     /// Whatever it sends: only bytes of its transfers come out.

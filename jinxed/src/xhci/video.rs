@@ -114,7 +114,7 @@ impl Xhci {
         }
         let whole = self.state.page_for(frames, slot)?;
         let total = total.min(PAGE as usize) as u16;
-        self.net_from = self.total;
+        self.allow(net::SETUP_MS);
         if !self.ask(ep0, slot, setup(0x80, 6, 0x0200, 0, total), Some((whole, total))) {
             return None;
         }
@@ -132,9 +132,9 @@ impl Xhci {
 
     /// Asks the camera something: on its own, or its microphone's, endpoint 0.
     fn talk_video<R>(&mut self, f: impl FnOnce(&mut Xhci, &mut Ring, u32, u64) -> R) -> Option<R> {
+        self.allow(net::SETUP_MS);
         let v = self.video.as_mut()?;
         let (slot, buf) = (v.slot, v.buf);
-        self.net_from = self.total;
         if let Some(mut ep0) = v.ep0.take() {
             let r = f(self, &mut ep0, slot, buf);
             self.video.as_mut()?.ep0 = Some(ep0);

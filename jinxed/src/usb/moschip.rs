@@ -138,7 +138,8 @@ impl MosChip {
         put(w, PHY_DATA, &v.to_le_bytes())?;
         put(w, PHY_CTL, &[1 | what])?;
         put(w, PHY_STATUS, &[at as u8 | 0x80])?;
-        for _ in 0..100 {
+        // Far less than 1 ms, and the cable is looked at twice a second.
+        for _ in 0..5 {
             if get(w, PHY_STATUS)? & 0x40 != 0 {
                 return Some(());
             }
@@ -176,6 +177,9 @@ mod tests {
         third: bool,
         left: usize,
         asked: usize,
+        slept: u32,
+        /// It never says that its PHY answered.
+        busy: bool,
     }
 
     impl Model {
@@ -184,7 +188,7 @@ mod tests {
             regs[ADDRESS as usize..][..6].copy_from_slice(&MAC);
             regs[CTL as usize] = 0x1D;
             (regs[8], regs[9]) = (0x15, 0x0C);
-            Model { regs, cable: Cable::default(), third, left: 1000, asked: 0 }
+            Model { regs, cable: Cable::default(), third, left: 1000, asked: 0, slept: 0, busy: false }
         }
     }
 
@@ -214,11 +218,13 @@ mod tests {
                     0x41 => [self.regs[10], self.regs[11]] = self.cable.read(at).to_le_bytes(),
                     v => panic!("{v:x}"),
                 }
-                self.regs[PHY_STATUS as usize] = 0x40;
+                self.regs[PHY_STATUS as usize] = if self.busy { 0x80 } else { 0x40 };
             }
             Some(())
         }
-        fn sleep(&mut self, _: u32) {}
+        fn sleep(&mut self, ms: u32) {
+            self.slept += ms;
+        }
     }
 
     #[test]
@@ -236,7 +242,9 @@ mod tests {
             m.cable.other = Some((0x0021, 0));
             assert_eq!(a.link(&mut m), Some(true));
             assert_eq!(m.regs[CTL as usize], 0x9A);
-            m.left = 0;
+            (m.busy, m.slept) = (true, 0);
+            assert!(a.link(&mut m).is_none() && m.slept <= 5);
+            (m.busy, m.left) = (false, 0);
             assert_eq!(a.link(&mut m), None);
         }
     }

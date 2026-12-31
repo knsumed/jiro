@@ -70,9 +70,9 @@ fn put(w: &mut impl Wire, at: u16, v: u32) -> Option<()> {
     w.write(0xA0, 0, at, &v.to_le_bytes())
 }
 
-/// Waits until `bits` are gone: None if they stay.
-fn gone(w: &mut impl Wire, at: u16, bits: u32) -> Option<()> {
-    for _ in 0..100 {
+/// Waits until `bits` are gone: None if they are there `tries` ms.
+fn gone(w: &mut impl Wire, at: u16, bits: u32, tries: u32) -> Option<()> {
+    for _ in 0..tries {
         if get(w, at)? & bits == 0 {
             return Some(());
         }
@@ -91,9 +91,9 @@ impl Smsc {
         let (l, h) = (low.to_le_bytes(), high.to_le_bytes());
         let mac = good([l[0], l[1], l[2], l[3], h[0], h[1]])?;
         put(w, HW_CFG, 8)?;
-        gone(w, HW_CFG, 8)?;
+        gone(w, HW_CFG, 8, 100)?;
         put(w, PM_CTRL, 0x10)?;
-        gone(w, PM_CTRL, 0x10)?;
+        gone(w, PM_CTRL, 0x10, 100)?;
         w.sleep(40);
         put(w, ADDR_LOW, low)?;
         put(w, ADDR_HIGH, high)?;
@@ -141,19 +141,25 @@ impl Smsc {
     /// PHY 1, the chip's own; its register `at` is read or written.
     fn mii(&self, w: &mut impl Wire, at: u16, write: u32) -> Option<()> {
         put(w, MII_ADDR, 1 << 11 | (at as u32) << 6 | write << 1 | 1)?;
-        gone(w, MII_ADDR, 1)
+        self.free(w)
+    }
+
+    /// The way to the PHY is free: that takes far less than 1 ms, and the
+    /// cable is looked at twice a second.
+    fn free(&self, w: &mut impl Wire) -> Option<()> {
+        gone(w, MII_ADDR, 1, 5)
     }
 }
 
 impl Phy for Smsc {
     fn mii_read(&self, w: &mut impl Wire, at: u16) -> Option<u16> {
-        gone(w, MII_ADDR, 1)?;
+        self.free(w)?;
         self.mii(w, at, 0)?;
         Some(get(w, MII_DATA)? as u16)
     }
 
     fn mii_write(&self, w: &mut impl Wire, at: u16, v: u16) -> Option<()> {
-        gone(w, MII_ADDR, 1)?;
+        self.free(w)?;
         put(w, MII_DATA, v as u32)?;
         self.mii(w, at, 1)
     }
@@ -175,12 +181,15 @@ mod tests {
         left: usize,
         asked: usize,
         slept: u32,
+        /// Looks at the way to the PHY until it is free.
+        busy: u32,
+        looks: u32,
     }
 
     impl Model {
         fn new() -> Model {
             let regs = [(ADDR_LOW, LOW), (ADDR_HIGH, HIGH), (MAC_CSR, 0x4_2000), (CHECKSUMS, 0x1_0003), (HW_CFG, 0x622)].into();
-            Model { regs, cable: Cable::default(), left: 1000, asked: 0, slept: 0 }
+            Model { regs, cable: Cable::default(), left: 1000, asked: 0, slept: 0, busy: 1, looks: 0 }
         }
         fn flows(&self, half: bool) -> bool {
             self.regs[&MAC_CSR] == 0x8_000C | if half { 0x80_0000 } else { 0x10_0000 }
@@ -200,7 +209,10 @@ mod tests {
             let ends = match index {
                 HW_CFG => 8,
                 PM_CTRL => 0x10,
-                MII_ADDR => 1,
+                MII_ADDR => {
+                    self.looks += 1;
+                    (self.looks % self.busy == 0) as u32
+                }
                 _ => 0,
             };
             if let Some(v) = self.regs.get_mut(&index) {
@@ -220,6 +232,7 @@ mod tests {
             self.regs.insert(index, v);
             if index == MII_ADDR {
                 assert_eq!((v >> 11, v & 1), (1, 1));
+                self.looks = 0;
                 let at = (v >> 6 & 31) as u16;
                 if v & 2 != 0 {
                     self.cable.write(at, self.regs[&MII_DATA] as u16);
@@ -251,6 +264,20 @@ mod tests {
         assert!(m.flows(true) && m.regs[&AFC_CFG] & 0xF == 0xF);
         m.left = 0;
         assert_eq!(a.link(&mut m), None);
+    }
+
+    /// One that keeps the way to its PHY busy does not hold the PC up.
+    #[test]
+    fn slow_ones() {
+        for busy in 2..200 {
+            let mut m = Model::new();
+            let mut a = Smsc::start(&mut m).unwrap();
+            m.cable.other = Some((0x41E1, 0));
+            (m.busy, m.slept) = (busy, 0);
+            let up = a.link(&mut m);
+            assert!(up.is_none() || busy <= 5, "{busy}");
+            assert!(m.slept <= 40, "{busy}: {} ms", m.slept);
+        }
     }
 
     #[test]
