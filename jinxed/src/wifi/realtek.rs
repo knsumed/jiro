@@ -230,22 +230,22 @@ pub struct Bus {
 }
 
 /// Lets the driver go on, once.
-async fn rest() {
+pub(super) async fn rest() {
     let mut done = false;
     poll_fn(|_| if core::mem::replace(&mut done, true) { Poll::Ready(()) } else { Poll::Pending }).await
 }
 
-fn le32(b: &[u8], word: usize) -> u32 {
+pub(super) fn le32(b: &[u8], word: usize) -> u32 {
     b.get(4 * word..4 * word + 4).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
 }
 
 /// The rates as the chips number them: 1, 2, 5.5 and 11 Mbit/s, then 6 to 54,
 /// then MCS 0 to 7 of 802.11n; here in units of 500 kbit/s.
 const RATES: [u8; 12] = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
-const MCS0: u8 = 12;
+pub(super) const MCS0: u8 = 12;
 
 /// Which of them the access point takes, a bit each.
-fn rate_bits(p: &Peer) -> u32 {
+pub(super) fn rate_bits(p: &Peer) -> u32 {
     let own = &p.rates.r[..(p.rates.len as usize).min(p.rates.r.len())];
     let bits = RATES.iter().enumerate().filter(|(_, r)| own.iter().any(|o| o & 0x7F == **r)).fold(0, |b, (i, _)| b | 1 << i);
     // An access point that lists none that is known takes 1 Mbit/s.
@@ -256,7 +256,7 @@ fn rate_bits(p: &Peer) -> u32 {
 /// The rate for data, where the chip's program does not choose it: up while
 /// frames arrive at once, down when many are sent again (after "AMRR",
 /// M. Lacage and others, 2004).
-struct Pace {
+pub(super) struct Pace {
     ladder: [u8; 14],
     n: usize,
     at: usize,
@@ -270,9 +270,9 @@ struct Pace {
 }
 
 impl Pace {
-    const NEW: Pace = Pace { ladder: [0; 14], n: 1, at: 0, sent: 0, again: 0, good: 0, need: 1, tried: false };
+    pub(super) const NEW: Pace = Pace { ladder: [0; 14], n: 1, at: 0, sent: 0, again: 0, good: 0, need: 1, tried: false };
 
-    fn start(&mut self, bits: u32) {
+    pub(super) fn start(&mut self, bits: u32) {
         *self = Pace { n: 0, ..Pace::NEW };
         // By speed: 6 and 9 Mbit/s are no better than 5.5 and 11.
         for r in [0, 1, 2, 3, 6, 7, 8, 9, 10, 11, MCS0 + 6, MCS0 + 7] {
@@ -288,14 +288,19 @@ impl Pace {
         self.at = self.n.saturating_sub(1).min(4);
     }
 
-    fn rate(&self) -> u8 {
+    pub(super) fn rate(&self) -> u8 {
         self.ladder[self.at]
     }
 
     /// A frame is out: `again` if it was sent more than once.
     fn told(&mut self, again: bool) {
-        self.sent += 1;
-        self.again += again as u32;
+        self.count(1, again as u32);
+    }
+
+    /// So many were sent since, and so many of them again.
+    pub(super) fn count(&mut self, sent: u32, again: u32) {
+        self.sent += sent;
+        self.again += again;
         if self.sent < 20 {
             return;
         }

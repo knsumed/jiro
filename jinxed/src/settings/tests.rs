@@ -577,6 +577,7 @@ fn every_page_fits_in_every_language() {
     for (why, what) in [
         ("no Wi-Fi card found", ""),
         ("the Wi-Fi adapter is starting", ""),
+        ("a switch or key of this PC keeps Wi-Fi off", ""),
         ("a file for the adapter is missing:", " /arcane/system/firmware/htc_9271.fw"),
         ("the Wi-Fi adapter stopped working:", " it did not take its program"),
         ("this Wi-Fi card is not supported yet:", " MediaTek 14c3:7961"),

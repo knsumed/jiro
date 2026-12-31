@@ -24,9 +24,17 @@
 //! other, with answers to wait for, is an `async fn` (`run`) that the driver
 //! polls each time something came or time passed; both only meet in `Bus`.
 
+mod ar9002;
+mod ar9003;
 mod chip;
+mod common;
 mod eeprom;
+mod eeprom9003;
+mod mac;
+pub mod pci;
 mod tables;
+mod tables9002;
+mod tables9003;
 
 use super::frame::{self, is_group};
 use super::station::Peer;
@@ -224,6 +232,25 @@ async fn rest() {
     poll_fn(|_| if core::mem::replace(&mut done, true) { Poll::Ready(()) } else { Poll::Pending }).await
 }
 
+/// Two bytes after a header of 26 keep the rest on multiples of four: they
+/// go. None: it is no frame.
+fn unpad(m: &mut [u8]) -> Option<&mut [u8]> {
+    if m.len() < 2 || m[0] & 0x8C != 0x88 {
+        return Some(m);
+    }
+    let head = 26 + if m[1] & 0x80 != 0 { 4 } else { 0 };
+    if m.len() < head + 2 {
+        return None;
+    }
+    m.copy_within(..head, 2);
+    Some(&mut m[2..])
+}
+
+/// How loud a frame was, in dBm: the chips say how far over the noise.
+fn loud(rssi: i8) -> i8 {
+    if rssi == -128 { -95 } else { (rssi as i32 - 95).clamp(-100, -1) as i8 }
+}
+
 impl Bus {
     pub const fn new() -> Bus {
         Bus {
@@ -392,20 +419,8 @@ impl Bus {
         }
         let (bad, rssi) = (m[10] & 7 != 0, m[12] as i8);
         let end = m.len() - 4;
-        let m = &mut m[40..end];
-        // Two bytes after a header of 26 keep the rest on multiples of four.
-        let m = if m[0] & 0x8C == 0x88 {
-            let head = 26 + if m[1] & 0x80 != 0 { 4 } else { 0 };
-            if m.len() < head + 2 {
-                return;
-            }
-            m.copy_within(..head, 2);
-            &mut m[2..]
-        } else {
-            m
-        };
-        if !bad {
-            f(m, if rssi == -128 { -95 } else { (rssi as i32 - 95).clamp(-100, -1) as i8 }, on);
+        if let Some(m) = unpad(&mut m[40..end]).filter(|_| !bad) {
+            f(m, loud(rssi), on);
         }
     }
 

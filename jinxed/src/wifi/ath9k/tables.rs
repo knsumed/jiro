@@ -16,7 +16,7 @@
 //! OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 /// Registers and their values.
-pub type Table = [(u16, u32)];
+pub type Table = [(u32, u32)];
 
 /// What depends on the band and the width.
 #[rustfmt::skip]

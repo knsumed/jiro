@@ -1,8 +1,8 @@
 //! Wi-Fi for the rest of jinxed, whichever adapter is there: the station
 //! (`jinxed::wifi::station`), the networks the user knows, and what the
 //! settings, jsh and `netdev` ask. The adapters' own drivers only move bytes:
-//! `xhci::wifi` those on USB, `rtw` Realtek's cards, `mtw` MediaTek's, `iwl`
-//! Intel's. One adapter at a time, in that order.
+//! `xhci::wifi` those on USB, `rtw` Realtek's cards, `mtw` MediaTek's, `ath`
+//! Atheros', `iwl` Intel's. One adapter at a time, in that order.
 
 use core::fmt::Write;
 use core::future::Future;
@@ -21,7 +21,7 @@ use lang::key;
 use crate::serial::Echo;
 use crate::usbbus::next_gen;
 use crate::xhci::wifi as usb;
-use crate::{disk, iwl, mtw, pci, rtw, sched};
+use crate::{ath, disk, iwl, mtw, pci, rtw, sched};
 
 const PAGE: u64 = 4096;
 
@@ -46,6 +46,8 @@ pub enum Trouble {
     /// This file for it is not on the disk.
     NoProgram(&'static str),
     Broken(&'static str),
+    /// A switch of the laptop keeps its radio off.
+    Dark,
 }
 
 fn kept() -> Option<&'static mut Kept> {
@@ -66,7 +68,7 @@ fn make() -> Option<()> {
 
 /// Whether there is an adapter with a driver.
 fn there() -> bool {
-    usb::there() || rtw::there() || mtw::there() || iwl::there()
+    usb::there() || rtw::there() || mtw::there() || ath::there() || iwl::there()
 }
 
 /// The adapter is gone, is broken, or starts again.
@@ -239,7 +241,7 @@ pub fn step(mut deliver: impl FnMut(&[u8])) {
     // only kept while it is in its place: read before, written after.
     known();
     // An adapter on USB goes before the card that is in the PC.
-    if usb::there() || rtw::there() || mtw::there() {
+    if usb::there() || rtw::there() || mtw::there() || ath::there() {
         iwl::step(false, &mut |_| {});
     }
     let changed = if usb::there() {
@@ -249,11 +251,16 @@ pub fn step(mut deliver: impl FnMut(&[u8])) {
         if mtw::runs() {
             mtw::stop();
         }
+        if ath::runs() {
+            ath::stop();
+        }
         usb::step(&mut deliver)
     } else if rtw::there() {
         rtw::step(&mut deliver)
     } else if mtw::there() {
         mtw::step(&mut deliver)
+    } else if ath::there() {
+        ath::step(&mut deliver)
     } else {
         iwl::step(true, &mut deliver)
     };
@@ -275,6 +282,8 @@ fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
         rtw::with(&mut ask);
     } else if mtw::there() {
         mtw::with(&mut ask);
+    } else if ath::there() {
+        ath::with(&mut ask);
     } else {
         iwl::with(&mut ask);
     }
@@ -284,7 +293,7 @@ fn with<R>(f: impl FnOnce(&mut Station, &mut dyn Radio) -> R) -> Option<R> {
 /// The card, for `netdev`: which one, and on which network, of all since
 /// boot, and its address.
 pub fn card() -> Option<(u32, Mac)> {
-    let k = kept().filter(|_| usb::runs() || !usb::there() && (rtw::runs() || mtw::runs() || iwl::runs()))?;
+    let k = kept().filter(|_| usb::runs() || !usb::there() && (rtw::runs() || mtw::runs() || ath::runs() || iwl::runs()))?;
     Some((k.gen, k.station.as_ref()?.mac))
 }
 
@@ -341,7 +350,7 @@ pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
 
 /// Why no network can be joined, and what that is about.
 fn lack(what: &mut Buf<64>) -> &'static str {
-    if !usb::there() && !rtw::there() && !mtw::there() {
+    if !usb::there() && !rtw::there() && !mtw::there() && !ath::there() {
         if let Some(why) = iwl::lack(what) {
             return why;
         }
@@ -353,6 +362,7 @@ fn lack(what: &mut Buf<64>) -> &'static str {
                 let _ = write!(what, " {}", path);
                 key!("a file for the adapter is missing:")
             }
+            Trouble::Dark => key!("a switch or key of this PC keeps Wi-Fi off"),
             Trouble::Broken(why) => {
                 let _ = write!(what, " {}", why);
                 key!("the Wi-Fi adapter stopped working:")

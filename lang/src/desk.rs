@@ -218,6 +218,7 @@ pub const ROWS: &[Row] = &[
     ["the connection was lost", "la connexion est perdue", "se perdió la conexión", "die Verbindung ging verloren"],
     ["it is not near", "il n’est pas à portée", "no está cerca", "es ist nicht in der Nähe"],
     ["no Wi-Fi card found", "pas de carte Wi-Fi", "no hay tarjeta wifi", "keine WLAN-Karte gefunden"],
+    ["a switch or key of this PC keeps Wi-Fi off", "un interrupteur ou une touche de ce PC coupe le Wi-Fi", "un interruptor o una tecla de este PC tiene apagado el wifi", "ein Schalter oder eine Taste dieses PCs hält das WLAN aus"],
     ["the Wi-Fi adapter is starting", "l’adaptateur Wi-Fi démarre", "el adaptador wifi está arrancando", "der WLAN-Adapter startet"],
     ["a file for the adapter is missing:", "il manque un fichier à l’adaptateur :", "al adaptador le falta un archivo:", "dem Adapter fehlt eine Datei:"],
     ["the Wi-Fi adapter stopped working:", "l’adaptateur Wi-Fi ne marche plus :", "el adaptador wifi dejó de funcionar:", "der WLAN-Adapter geht nicht mehr:"],
