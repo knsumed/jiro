@@ -25,13 +25,16 @@
 //! polls each time something came or time passed; both only meet in `Bus`.
 
 mod ar9002;
+mod ar9003;
 mod chip;
 mod common;
 mod eeprom;
+mod eeprom9003;
 mod mac;
 pub mod pci;
 mod tables;
 mod tables9002;
+mod tables9003;
 
 use super::frame::{self, is_group};
 use super::station::Peer;

@@ -4,11 +4,13 @@
 use super::super::super::frame::tests::{RSN_WPA2, RSN_WPA3};
 use super::super::super::station::tests::{Via, World, AP, OWN, TEXT};
 use super::super::super::station::{Block, Radio, State};
-use super::super::ar9002::{Chip, Kind};
+use super::super::ar9002::Kind;
 use super::super::eeprom::{Eeprom, Layout, BOTH, SMALL, TWO};
+use super::super::tables9003::EEPROMS;
 use super::*;
 use std::boxed::Box;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Waker};
@@ -38,6 +40,8 @@ pub enum Trick {
 pub struct Model {
     regs: Vec<u32>,
     rom: Vec<u16>,
+    /// What is burnt into the chip.
+    burnt: Vec<u32>,
     number: u32,
     mem: u64,
     pub trick: Trick,
@@ -54,6 +58,10 @@ pub struct Model {
     end: Option<u32>,
     into_on: bool,
     came: usize,
+    /// From the AR9300 on: the buffers for frames in, urgent ones first, and
+    /// how many it told of.
+    fifo: [VecDeque<u32>; 2],
+    told: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -65,9 +73,65 @@ impl Model {
         self.seed.rotate_left(13)
     }
 
+    /// Whether it is from the AR9300 on.
+    fn new(&self) -> bool {
+        self.number >> 16 >= 0x1C
+    }
+
+    /// Whether it may write to the PC's memory.
+    fn uses(&self) -> bool {
+        self.into_on && (!self.new() || self.fifo.iter().any(|q| !q.is_empty()))
+    }
+
+    /// Registers that those have only.
+    fn read_new(&mut self, r: u32) -> Option<u32> {
+        if !self.new() {
+            return None;
+        }
+        let chain = (r >> 12).wrapping_sub(9);
+        let garbage = self.trick == Trick::Garbage;
+        Some(match r {
+            0x2000..0x4000 => {
+                self.regs[0x4084 / 4] = self.rom[(r as usize - 0x2000) / 4] as u32;
+                0
+            }
+            0x1_4000..0x1_5000 => {
+                self.regs[0x1_5F1C / 4] = self.burnt[(r as usize - 0x1_4000) / 4];
+                0
+            }
+            0x1_5F18 => 4,
+            // What the transmitter's halves gave, for 6 of its gains.
+            0xA5F0 | 0xA68C | 0xB68C | 0xC68C | 0x9B00..0x9C00 | 0xAB00..0xAC00 | 0xBB00..0xBC00 if garbage => self.random(),
+            0xA5F0 | 0xA68C | 0xB68C | 0xC68C => 6 << 1,
+            0x9B00..0x9B60 | 0xAB00..0xAB60 | 0xBB00..0xBB60 => {
+                let (gain, part) = ((r & 0xFF) / 12, (r & 0xFF) % 12 / 4);
+                let v = |i: u32| {
+                    let k = 4 * part + i;
+                    let v = if k % 3 == 1 { 1100 + (chain * 131 + gain * 57 + k * 97) % 700 } else { ((chain * 71 + gain * 113 + k * 211) % 120).wrapping_sub(60) };
+                    v & 0xFFF
+                };
+                if self.regs[0xA370 / 4] & 8 != 0 { v(2) >> 8 | v(3) << 4 } else { v(0) | v(1) << 12 | v(2) << 24 }
+            }
+            0x98C0 | 0xA8C0 | 0xB8C0 => 25000 - 3000 * chain,
+            0x98C4 | 0xA8C4 | 0xB8C4 => 24000 + 500 * chain,
+            0x98C8 | 0xA8C8 | 0xB8C8 => if chain == 1 { -700i32 as u32 } else { 900 + chain },
+            // Those that the others measure with.
+            0x9C10..0x9C24 | 0xAC10..0xAC24 => self.regs[r as usize / 4],
+            // Whether a signal is strong for the detector.
+            0x1_600C | 0x1_640C | 0x1_680C => {
+                let v = self.regs[r as usize / 4] & !4;
+                v | ((v >> 19 & 63) + (v >> 9 & 63) > 37) as u32 * 4
+            }
+            _ => return None,
+        })
+    }
+
     fn read(&mut self, r: u32) -> u32 {
         if self.trick == Trick::Gone {
             return !0;
+        }
+        if let Some(v) = self.read_new(r) {
+            return v;
         }
         match r {
             0x4020 => self.number,
@@ -93,13 +157,33 @@ impl Model {
     fn write(&mut self, r: u32, v: u32) {
         let v = match r {
             0x9860 | 0xA2C4 if self.trick != Trick::Noisy => v & !3,
+            0xA640 | 0xA5C4 if self.new() => v & !1,
+            0x14 if self.new() => v & !0x1000 | (v & 0x800) << 1,
+            0x74 | 0x78 => {
+                let q = (r == 0x78) as usize;
+                assert!(self.new() && self.into_on && !self.fifo[q].contains(&v));
+                self.fifo[q].push_back(v);
+                assert!(self.fifo[q].len() <= [16, 128][q]);
+                v
+            }
+            0x800 if self.new() => {
+                self.send_new(v);
+                v
+            }
+            8 if self.new() => {
+                self.into_on = v & 0x20 == 0;
+                0
+            }
             0x4020 | 0x7044 | 0x9C20 => return,
             0x7000 if v & 1 != 0 => {
                 // All it knew is gone, so all has to be told again.
                 self.resets += 1;
+                self.fifo = Default::default();
+                self.told = 0;
                 (self.out, self.last, self.into, self.end, self.into_on) = (None, None, None, None, false);
                 self.regs[..0x4000 / 4].fill(0);
-                self.regs[0x8000 / 4..].fill(0);
+                self.regs[0x8000 / 4..0x1_4000 / 4].fill(0);
+                self.regs[0x1_6000 / 4..].fill(0);
                 v
             }
             0x800 => {
@@ -152,6 +236,11 @@ impl Model {
         let v = self.regs[0x9874 / 4] & 0x3FFF_FFFF;
         (1..=165).find(|&c| {
             let f = mhz(c);
+            if self.new() {
+                let one = matches!(self.number >> 16, 0x24 | 0x2C);
+                let n = if one { (f / 30) << 17 | f % 30 * 0x2_0000 / 30 } else if c < 14 { f * 0x1_0000 / 15 } else { f * 0x4000 / 15 };
+                return matches!(c, 1..=13 | 36..) && self.regs[0x1_6098 / 4] == 3 << 30 | n << 2 && (self.regs[0xA340 / 4] != 0) == (c < 14);
+            }
             v == match c {
                 1..=13 => 3 << 28 | f * 0x10000 / 15,
                 36.. if f % 20 == 0 => 3 << 26 | (f * 3 / 60) << 17,
@@ -160,6 +249,48 @@ impl Model {
             }
         })
         .unwrap_or(0)
+    }
+
+    /// A descriptor of the newer kind.
+    fn send_new(&mut self, at: u32) {
+        if self.trick == Trick::Stuck {
+            self.out = Some(at);
+            return;
+        }
+        let d: [u32; 24] = core::array::from_fn(|i| self.get(at, i as u32));
+        let words = if self.number >> 16 == 0x24 || self.number >> 16 == 0x1C { 0x17 } else { 0x18 };
+        assert_eq!(d[0], 0x168C_C000 | words);
+        let sum = d[..10].iter().map(|&v| v as u64).sum::<u64>() as u32;
+        assert_eq!(d[10], (sum & 0xFFFF) + (sum >> 16) & 0xFFFF);
+        let again = [0, d[2], d[11], d[3] >> 16 | d[12], d[13], d[14], 0, 0, 0, 0, 0, 0];
+        assert!(d[13] >> 15 & 1 == 1 && d[18] >> 2 & 7 != 0 && d[19] == 1 << 29);
+        self.goes(again);
+        let garbage = self.trick == Trick::Garbage;
+        let (start, end) = (self.regs[0x830 / 4], self.regs[0x834 / 4]);
+        let told = start + self.told;
+        self.told = (self.told + 36) % (end - start);
+        assert_eq!(self.get(told, 8), 0, "told too often");
+        let info = if garbage && self.random() % 2 == 0 { self.random() } else { 0x168C_8000 };
+        let (one, two) = if garbage { (self.random(), self.random()) } else { (1, 0) };
+        [(0, info), (3, one), (8, two | 1)].into_iter().for_each(|(i, v)| self.put(told, i, v));
+    }
+
+    /// The same frame, from what both kinds say of it.
+    fn goes(&mut self, d: [u32; 12]) {
+        let (len, whole) = ((d[2] & 0xFFF) as usize - 4, (d[3] & 0xFFF) as usize);
+        let mut f = self.bytes(d[1], whole.next_multiple_of(4))[..whole].to_vec();
+        if f[0] & 0x8C == 0x88 {
+            assert_eq!(f.drain(26..28).collect::<Vec<u8>>(), [0, 0]);
+        }
+        assert_eq!(f.len(), len);
+        assert_eq!(d[3] >> 24 & 1, (f[4] & 1) as u32, "who answers");
+        assert!(d[4] >> 16 & 0xF != 0);
+        let rate = d[5] as u8;
+        assert!(rate & 0x80 != 0 || CODES.iter().any(|c| c.1 == rate || c.1 | 4 == rate));
+        self.rates.push(rate);
+        // The duration is the chip's; the station knows nothing of it.
+        f[2..4].fill(0);
+        self.sent.push(f);
     }
 
     fn send(&mut self) {
@@ -172,26 +303,36 @@ impl Model {
             }
             let d: [u32; 12] = core::array::from_fn(|i| self.get(at, i as u32));
             assert_eq!(self.get(at, 23) & 1, 0, "sent twice");
-            let (len, whole) = ((d[2] & 0xFFF) as usize - 4, (d[3] & 0xFFF) as usize);
-            let mut f = self.bytes(d[1], whole.next_multiple_of(4))[..whole].to_vec();
-            if f[0] & 0x8C == 0x88 {
-                assert_eq!(f.drain(26..28).collect::<Vec<u8>>(), [0, 0]);
-            }
-            assert_eq!(f.len(), len);
-            assert_eq!(d[3] >> 24 & 1, (f[4] & 1) as u32, "who answers");
-            assert!(d[4] >> 16 & 0xF != 0);
-            let rate = d[5] as u8;
-            assert!(rate & 0x80 != 0 || CODES.iter().any(|c| c.1 == rate || c.1 | 4 == rate));
-            self.rates.push(rate);
-            // The duration is the chip's; the station knows nothing of it.
-            f[2..4].fill(0);
-            self.sent.push(f);
+            self.goes(d);
             let garbage = self.trick == Trick::Garbage;
             let (one, two) = if garbage { (self.random(), self.random()) } else { (1, 0) };
             self.put(at, 15, one);
             self.put(at, 23, two | 1);
             self.last = Some(at);
             next = Some(self.get(at, 0)).filter(|&l| l != 0);
+        }
+    }
+
+    fn hear_new(&mut self, f: &[u8]) {
+        self.came += 1;
+        let q = (self.came % 16 != 0) as usize;
+        let garbage = self.trick == Trick::Garbage && self.random() % 2 == 0;
+        let split = self.trick == Trick::Splits;
+        for i in 0..1 + split as usize {
+            let Some(at) = self.fifo[q].pop_front() else { return };
+            assert!((0..12).all(|i| self.get(at, i) == 0));
+            let mut b = f.to_vec();
+            if b[0] & 0x8C == 0x88 {
+                b.splice(26..26, [0, 0]);
+            }
+            b.extend([1, 2, 3, 4]);
+            assert!(b.len() <= self.regs[0x60 / 4] as usize && self.regs[0x60 / 4] == 4096 - 48);
+            self.bytes(at + 48, b.len().next_multiple_of(4))[..b.len()].copy_from_slice(&b);
+            let part = if split && i == 0 { 0x1000 } else { 0 };
+            for (i, v) in [(0, 0x168C_0000), (1, 0x0B << 24), (2, b.len() as u32 | part), (5, 45 << 24), (11, 3)] {
+                let v = if garbage { self.random() | (i == 11) as u32 } else { v };
+                self.put(at, i, v);
+            }
         }
     }
 
@@ -204,6 +345,9 @@ impl Model {
         let own = self.regs[0x8008 / 4].to_le_bytes() == f[16..20];
         if f[0] == 0x80 && filter & 0x10 == 0 && !(filter & 0x200 != 0 && own) {
             return;
+        }
+        if self.new() {
+            return self.hear_new(f);
         }
         let Some(at) = self.into.or_else(|| self.end.map(|e| self.get(e, 0)).filter(|&l| l != 0)) else { return };
         let mut b = f.to_vec();
@@ -263,8 +407,9 @@ fn wire(rom: Vec<u16>, number: u32) -> Wire {
     let v = Box::leak(vec![0u64; (MEM as usize + 4096) / 8].into_boxed_slice());
     let mem = (v.as_ptr() as u64).next_multiple_of(4096);
     Wire(Box::leak(Box::new(RefCell::new(Model {
-        regs: vec![0; WINDOW as usize / 4],
+        regs: vec![0; 0x2_1000 / 4],
         rom,
+        burnt: vec![0; 1024],
         number,
         mem,
         trick: Trick::None,
@@ -278,6 +423,8 @@ fn wire(rom: Vec<u16>, number: u32) -> Wire {
         end: None,
         into_on: false,
         came: 0,
+        fifo: Default::default(),
+        told: 0,
     }))))
 }
 
@@ -390,6 +537,61 @@ fn whole<T>(f: impl Future<Output = T>) -> T {
     }
 }
 
+/// A piece as a maker's program writes it, and its bytes in the EEPROM or
+/// in the chip: backwards from `at`.
+fn piece(code: u8, template: u8, data: &[u8]) -> Vec<u8> {
+    let (n, sum) = (data.len(), data.iter().fold(0u16, |s, &v| s.wrapping_add(v as u16)));
+    [&[code << 5 | template, (n >> 4) as u8, (n << 4) as u8 | 1, 1], data, &sum.to_le_bytes()].concat()
+}
+
+/// The EEPROM of a newer card: one of the makers' examples, changed so.
+fn rom_new(kind: usize, change: &[(usize, u8)]) -> Vec<u8> {
+    let (template, mut b) = EEPROMS[kind];
+    let old = b;
+    b[2..8].copy_from_slice(&OWN);
+    change.iter().for_each(|&(i, v)| b[i] = v);
+    let (mut data, mut at) = (vec![], 0);
+    for i in 0..b.len() {
+        if b[i] != old[i] || i - at == 255 {
+            data.extend([(i - at) as u8, 1, b[i]]);
+            at = i + 1;
+        }
+    }
+    piece(3, template, &data)
+}
+
+fn wire_new(number: u32, pieces: &[u8], chip: bool) -> Wire {
+    let w = wire(vec![0xFFFF; 8192], number);
+    for (i, &v) in pieces.iter().enumerate() {
+        let mut m = w.0.borrow_mut();
+        let at = if chip { 0x3FF } else { 0xFFF } - i;
+        if chip {
+            m.burnt[at / 4] |= (v as u32) << (8 * (at % 4));
+        } else {
+            let bits = 8 * (at % 2);
+            m.rom[at / 2] = m.rom[at / 2] & !(0xFF << bits) | (v as u16) << bits;
+        }
+    }
+    w
+}
+
+/// The newer ones: what they are, the example their EEPROM is like, what is
+/// not as there (antennas, bands, tables), and whether it is in the chip.
+type New = (u16, u32, usize, &'static [(usize, u8)], bool);
+const NEWS: [New; 7] = [
+    (0x0030, 0x001C_03FF, 0, &[(32, 0x77), (33, 3), (43, 0)], false),
+    (0x0033, 0x001C_04FF, 1, &[(32, 0x33), (33, 3)], true),
+    (0x0032, 0x0024_01FF, 0, &[(32, 0x11), (33, 2), (48, 0)], false),
+    (0x0037, 0x0024_01FF, 0, &[(32, 0x11), (33, 2), (48, 0x11)], true),
+    (0x0034, 0x0028_02FF, 0, &[(32, 0x33), (33, 3), (48, 0)], true),
+    (0x0034, 0x0028_03FF, 0, &[(32, 0x33), (33, 3), (48, 0)], false),
+    (0x0036, 0x002C_01FF, 0, &[(32, 0x11), (33, 2), (48, 0)], true),
+];
+
+fn new((_, number, kind, change, chip): New) -> Wire {
+    wire_new(number, &rom_new(kind, change), chip)
+}
+
 /// The driver and the model of its card, as the kernel has them.
 pub struct Pc {
     card: &'static Card<Wire>,
@@ -418,7 +620,7 @@ impl Pc {
                 return;
             }
             self.over = self.life.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
-            assert!(self.card.master.get() || !self.m.borrow().into_on, "memory before a reset");
+            assert!(self.card.master.get() || !self.m.borrow().uses(), "memory before a reset");
             if !self.card.busy.get() {
                 return;
             }
@@ -482,10 +684,29 @@ impl Via for Pc {
     }
 }
 
+/// All of `CARDS` and `NEWS`.
+const ALL: usize = CARDS.len() + NEWS.len();
+
+fn pc(i: usize) -> Pc {
+    match i.checked_sub(CARDS.len()) {
+        None => Pc::new(CARDS[i]),
+        Some(i) => Pc::with(new(NEWS[i]), NEWS[i].0),
+    }
+}
+
+/// One with this in its EEPROM.
+fn pc_new(i: usize, change: &[(usize, u8)]) -> Pc {
+    let (id, number, kind, old, chip) = NEWS[i];
+    Pc::with(wire_new(number, &rom_new(kind, &[old, change].concat()), chip), id)
+}
+
 type Shared = (&'static Card<Wire>, &'static RefCell<Model>);
 
 fn world(rsn: &[u8], channel: u8, card: (u16, u32, &Layout)) -> (World, Shared) {
-    let mut pc = Pc::new(card);
+    world_of(rsn, channel, Pc::new(card))
+}
+
+fn world_of(rsn: &[u8], channel: u8, mut pc: Pc) -> (World, Shared) {
     pc.pass(0);
     assert_eq!(pc.card.fault(), None);
     assert_eq!(pc.card.mac(), Some(OWN));
@@ -535,23 +756,46 @@ fn networks_with_each_card() {
     traffic(&mut w.joined3(), 5);
 }
 
+#[test]
+fn networks_with_each_newer_card() {
+    for (i, card) in NEWS.into_iter().enumerate() {
+        for channel in [6, 36, 149] {
+            if channel > 14 && card.3[1].1 == 2 {
+                continue;
+            }
+            let (w, (c, m)) = world_of(RSN_WPA2, channel, pc(CARDS.len() + i));
+            let mut w = if i % 2 == 0 { w.n() } else { w }.joined(RSN_WPA2);
+            assert_eq!(w.air.streams(), (card.3[0].1 & 7).count_ones() as usize);
+            m.borrow_mut().rates.clear();
+            traffic(&mut w, 300);
+            let best = if i % 2 == 0 { 0x87 } else { 0x0E };
+            assert_eq!(m.borrow().rates.last(), Some(&best), "{:x?}", card.0);
+            assert_eq!((c.falls.get(), c.fault()), (0, None));
+        }
+        let (w, _) = world_of(RSN_WPA3, 11, pc(CARDS.len() + i));
+        traffic(&mut w.joined3(), 5);
+    }
+}
+
 /// The station looks at other channels now and then, and comes back.
 #[test]
 fn a_scan_while_joined() {
-    let (w, (_, m)) = world(RSN_WPA2, 36, CARDS[0]);
-    let mut w = w.joined(RSN_WPA2);
-    let before = m.borrow().resets;
-    w.st.watch(w.now);
-    w.run(60_000);
-    assert_eq!(w.st.state(&w.known), State::Online);
-    assert!(m.borrow().resets > before + 20, "it looked around");
-    traffic(&mut w, 10);
+    for i in [0, 5, 9] {
+        let (w, (_, m)) = world_of(RSN_WPA2, 36, pc(i));
+        let mut w = w.joined(RSN_WPA2);
+        let before = m.borrow().resets;
+        w.st.watch(w.now);
+        w.run(60_000);
+        assert_eq!(w.st.state(&w.known), State::Online);
+        assert!(m.borrow().resets > before + 20, "it looked around");
+        traffic(&mut w, 10);
+    }
 }
 
 #[test]
 fn cards_that_do_not_work() {
     let after = |trick: Trick, card: usize| {
-        let mut pc = Pc::new(CARDS[card]);
+        let mut pc = pc(card);
         pc.m.borrow_mut().trick = trick;
         for t in 0..2000 {
             // It goes on where nothing is heard.
@@ -563,7 +807,7 @@ fn cards_that_do_not_work() {
         }
         pc.card.fault()
     };
-    for card in 0..CARDS.len() {
+    for card in 0..ALL {
         assert_eq!(after(Trick::Gone, card), Some("it does not wake up"));
         assert_eq!(after(Trick::Sleeps, card), Some("it does not wake up"));
         assert_eq!(after(Trick::Noisy, card), Some("it does not start"));
@@ -582,30 +826,66 @@ fn cards_that_do_not_work() {
     assert_eq!(life(CARDS[3].1, bad, 0x2E), Some("its EEPROM is of a kind that is not known"));
 }
 
+#[test]
+fn newer_eeproms_that_say_nothing() {
+    let life = |w: Wire, id: u16| {
+        let mut pc = Pc::with(w, id);
+        pc.pass(0);
+        assert_eq!(pc.card.mac(), None);
+        pc.card.fault()
+    };
+    let of = |pieces: &[u8]| life(wire_new(NEWS[0].1, pieces, false), 0x30);
+    let unreadable = Some("its EEPROM is not readable");
+    assert_eq!(of(&[]), unreadable);
+    assert_eq!(life(wire_new(NEWS[0].1, &[], true), 0x30), unreadable);
+    let good = rom_new(0, NEWS[0].3);
+    // A sum that is wrong; kinds of pieces and examples that are not known;
+    // one that goes on behind the end, and one that is cut.
+    let mut bad = good.clone();
+    bad[5] ^= 1;
+    assert_eq!(of(&bad), unreadable);
+    for one in [piece(1, 0, &[1, 2]), piece(3, 9, &[2, 1, 5]), piece(3, 2, &[255, 200].repeat(120)), piece(3, 2, &[2, 9, 5]), piece(0, 0, &[7; 100])] {
+        assert_eq!(of(&one), unreadable);
+    }
+    // One after a good one that is not known, too; a damaged one is left out.
+    assert_eq!(of(&[&good[..], &piece(1, 0, &[1, 2])].concat()), unreadable);
+    let mut pc = Pc::with(wire_new(NEWS[0].1, &[&good[..], &bad].concat(), false), 0x30);
+    pc.pass(0);
+    assert_eq!((pc.card.mac(), pc.card.fault()), (Some(OWN), None));
+    // Amplifiers for which there is no table.
+    assert_eq!(life(wire_new(NEWS[0].1, &rom_new(0, &[(48, 0x95)]), false), 0x30), Some("its EEPROM is of a kind that is not known"));
+    // The number on the bus and the chip's own do not fit.
+    for (number, id) in [(0x001C_03FF, 0x34), (0x0028_02FF, 0x30), (0x0008_01FF, 0x30), (0x0280_02FF, 0x2A)] {
+        assert_eq!(life(wire_new(number, &good, false), id), Some("its chip is not known"));
+    }
+}
+
 /// It goes while it works, or stops sending: it starts again, or ends.
 #[test]
 fn a_card_that_breaks() {
-    let (w, (c, m)) = world(RSN_WPA2, 6, CARDS[2]);
-    let mut w = w.joined(RSN_WPA2);
-    m.borrow_mut().trick = Trick::Stuck;
-    let out = [&AP[..], &OWN, &[8, 0], b"out"].concat();
-    w.st.send(&out, w.now, &mut w.air);
-    w.run(4000);
-    assert!(c.falls.get() > 0 && c.fault().is_none(), "{:?}", c.fault());
-    m.borrow_mut().trick = Trick::None;
-    w.run(3000);
-    traffic(&mut w, 40);
-    m.borrow_mut().trick = Trick::Gone;
-    w.run(2000);
-    assert_eq!(c.fault(), Some("it does not start"));
+    for i in [2, 5, 7, 11] {
+        let (w, (c, m)) = world_of(RSN_WPA2, 6, pc(i));
+        let mut w = w.joined(RSN_WPA2);
+        m.borrow_mut().trick = Trick::Stuck;
+        let out = [&AP[..], &OWN, &[8, 0], b"out"].concat();
+        w.st.send(&out, w.now, &mut w.air);
+        w.run(4000);
+        assert!(c.falls.get() > 0 && c.fault().is_none(), "{:?}", c.fault());
+        m.borrow_mut().trick = Trick::None;
+        w.run(3000);
+        traffic(&mut w, 40);
+        m.borrow_mut().trick = Trick::Gone;
+        w.run(2000);
+        assert_eq!(c.fault(), Some("it does not start"));
+    }
 }
 
 /// Whatever it says, nothing outside its buffers is touched, and frames that
 /// are whole still arrive.
 #[test]
 fn garbage_and_a_lost_word() {
-    for card in [0, 2, 3] {
-        let (w, (c, m)) = world(RSN_WPA2, 6, CARDS[card]);
+    for card in [0, 2, 3, 5, 7, 11] {
+        let (w, (c, m)) = world_of(RSN_WPA2, 6, pc(card));
         let mut w = w.joined(RSN_WPA2);
         m.borrow_mut().trick = Trick::Garbage;
         for i in 0..2000 {
@@ -613,7 +893,9 @@ fn garbage_and_a_lost_word() {
             w.hear(&f);
         }
         assert_eq!(c.fault(), None);
+        // The newer ones have no such trick, but may have to be reset.
         m.borrow_mut().trick = Trick::Forgets;
+        w.run(5000);
         let mut got = 0;
         for i in 0..500 {
             let f = w.sealed(0, 3000 + i, 0, 0, &OWN, TEXT);
@@ -630,26 +912,28 @@ fn garbage_and_a_lost_word() {
 /// the same chip, which had its rings somewhere.
 #[test]
 fn after_a_sleep() {
-    let mut pc = Pc::new(CARDS[0]);
-    pc.card.tune(6, None);
-    (0..10).for_each(|t| pc.pass(4 * t));
-    assert!(pc.card.ready() && pc.m.borrow().into_on);
-    let m = pc.m;
-    drop(pc);
-    let mut pc = Pc::with(Wire(m), 0x2A);
-    pc.card.tune(36, None);
-    // It may not use memory until its reset.
-    assert!(!pc.card.master.get());
-    (0..10).for_each(|t| pc.pass(4 * t));
-    assert!(pc.card.ready());
-    assert_eq!(m.borrow().channel(), 36);
+    for i in [0, 5, 9] {
+        let mut pc = pc(i);
+        pc.card.tune(6, None);
+        (0..10).for_each(|t| pc.pass(4 * t));
+        assert!(pc.card.ready() && pc.m.borrow().uses());
+        let (m, id) = (pc.m, pc.card.id);
+        drop(pc);
+        let mut pc = Pc::with(Wire(m), id);
+        pc.card.tune(36, None);
+        // It may not use memory until its reset.
+        assert!(!pc.card.master.get());
+        (0..10).for_each(|t| pc.pass(4 * t));
+        assert!(pc.card.ready());
+        assert_eq!(m.borrow().channel(), 36);
+    }
 }
 
 /// Keys that another system left are gone, and the chip looks for none.
 #[test]
 fn no_keys_in_the_chip() {
-    for card in CARDS {
-        let mut pc = Pc::new(card);
+    for i in 0..ALL {
+        let mut pc = pc(i);
         pc.m.borrow_mut().regs[0x8800 / 4..0x9800 / 4].fill(0x5A5A_5A5A);
         pc.card.tune(6, None);
         (0..10).for_each(|t| pc.pass(4 * t));
@@ -680,13 +964,31 @@ fn a_switch_of_the_laptop() {
             assert_eq!(polarity, if reversed == 0 { 8 } else { 0 });
             turn(pc.m, false);
             pc.pass(1000);
-            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().into_on);
+            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().uses());
             assert_eq!((pc.card.fault(), pc.card.falls.get()), (None, 0));
         }
     }
-    let mut pc = Pc::with(wire(with(rom(&TWO), TWO.start, 20, 1), CARDS[3].1), 0x2E);
+    // The newer ones: on pin 3, or 13 for those with Bluetooth.
+    for (i, pin) in [(0, 3), (1, 3), (2, 3), (4, 13), (6, 13)] {
+        for reversed in [0, 2] {
+            let mut pc = pc_new(i, &[(35, 1 | reversed | pin << 2)]);
+            let turn = |m: &RefCell<Model>, on: bool| m.borrow_mut().regs[0x404C / 4] = ((on == (reversed == 0)) as u32) << pin;
+            turn(pc.m, false);
+            pc.card.tune(6, None);
+            (0..100).for_each(|t| pc.pass(4 * t));
+            assert!(pc.card.dark.get() && !pc.card.ready() && !pc.m.borrow().uses());
+            turn(pc.m, true);
+            (100..200).for_each(|t| pc.pass(4 * t));
+            assert!(!pc.card.dark.get() && pc.card.ready());
+            turn(pc.m, false);
+            pc.pass(1000);
+            assert!(pc.card.dark.get() && !pc.card.has_room());
+        }
+    }
+    // A pin that an AR9462 has not.
+    let mut pc = pc_new(4, &[(35, 1 | 20 << 2)]);
     pc.pass(0);
-    assert!(pc.card.dark.get());
+    assert_eq!(pc.card.fault(), Some("its EEPROM has a switch that the chip has not"));
 }
 
 /// What the maker did not get allowed is not offered, nor used.
@@ -702,6 +1004,9 @@ fn cards_without_802_11n() {
     assert_eq!(has(flags(0x2A, 0, 0x23)), [false, true]);
     assert_eq!(has(flags(0x2A, 0, 0x13)), [true, false]);
     assert_eq!(has(flags(0x2C, 2, 2)), [false, false]);
+    assert_eq!(has(pc_new(0, &[(33, 3)])), [true, true]);
+    assert_eq!(has(pc_new(0, &[(33, 0x23)])), [false, true]);
+    assert_eq!(has(pc_new(4, &[(33, 0x13)])), [true, false]);
 
     let mut pc = flags(0x2B, 2, 0x22);
     pc.pass(0);
@@ -729,27 +1034,28 @@ fn the_gain_of_an_ar9287() {
 #[test]
 fn a_card_for_5_ghz_only() {
     let (id, number, at) = CARDS[0];
-    let mut pc = Pc::with(wire(with(rom(at), at.start, 6, 1), number), id);
-    pc.pass(0);
-    let m = pc.m;
-    let w = World::with(RSN_WPA2, 36, Some(Box::new(pc)));
-    let mut w = w.joined(RSN_WPA2);
-    traffic(&mut w, 10);
-    assert_ne!(m.borrow().channel(), 6);
+    for pc in [Pc::with(wire(with(rom(at), at.start, 6, 1), number), id), pc_new(0, &[(33, 1)])] {
+        let (w, (_, m)) = world_of(RSN_WPA2, 36, pc);
+        let mut w = w.joined(RSN_WPA2);
+        traffic(&mut w, 10);
+        assert_eq!(m.borrow().channel(), 36);
+    }
 }
 
 /// Neither half of a frame that did not fit is taken for one.
 #[test]
 fn frames_in_two_pieces() {
-    let (w, (_, m)) = world(RSN_WPA2, 6, CARDS[0]);
-    let mut w = w.joined(RSN_WPA2);
-    for i in 0..200 {
-        m.borrow_mut().trick = if i % 2 == 0 { Trick::Splits } else { Trick::None };
-        let f = w.sealed(0, 100 + i, 0, 0, &OWN, TEXT);
-        w.got.clear();
-        w.hear(&f);
-        assert_eq!(w.got.len(), i as usize % 2);
-        w.run(10);
+    for card in [0, 5] {
+        let (w, (_, m)) = world_of(RSN_WPA2, 6, pc(card));
+        let mut w = w.joined(RSN_WPA2);
+        for i in 0..200 {
+            m.borrow_mut().trick = if i % 2 == 0 { Trick::Splits } else { Trick::None };
+            let f = w.sealed(0, 100 + i, 0, 0, &OWN, TEXT);
+            w.got.clear();
+            w.hear(&f);
+            assert_eq!(w.got.len(), i as usize % 2);
+            w.run(10);
+        }
     }
 }
 
@@ -788,7 +1094,7 @@ fn registers_as_ath9k_has_them() {
         whole(async {
             assert!(mac::power_on(&c).await && mac::awake(&c).await);
             w.0.borrow_mut().regs.fill(0);
-            let mut chip = Chip::new(&c, kind, number >> 8 & 0xF, c.id).await.unwrap();
+            let mut chip = ar9002::Chip::new(&c, kind, number >> 8 & 0xF, c.id).await.unwrap();
             assert!(chip.reset(&c, freq, &OWN, true).await == End::Works, "{:?}", c.fault());
             for i in 0..3 {
                 c.set_now(100_000 * (i + 1));
@@ -805,4 +1111,43 @@ fn registers_as_ath9k_has_them() {
         regs.fold(0xCBF2_9CE4_8422_2325, |h, r| (h ^ (r.0 as u64) << 32 ^ r.1 as u64).wrapping_mul(0x100_0000_01B3))
     });
     assert_eq!(sums, cases.map(|c| c.3), "{sums:#x?}");
+}
+
+/// The same for the newer ones; its code ran with 1650 others. These have
+/// antennas where ath9k puts what it measured in the same place as jinxed.
+#[test]
+fn registers_of_the_newer_as_ath9k_has_them() {
+    let cases = [
+        (0, 2437, 0x286c4f5c0693a267u64),
+        (0, 5180, 0x4ed9f6ecec08c1df),
+        (1, 2462, 0x2d73fc17f8f2c903),
+        (1, 5785, 0x74752eeab5a2b473),
+        (2, 2412, 0x8a60f338cd8cfb17),
+        (3, 2472, 0x569c85ab61402a4f),
+        (4, 2437, 0x75442f5c28b64dc4),
+        (4, 5500, 0x0cbb87a54463db29),
+        (5, 2442, 0x069f8cf3785f4fa0),
+        (6, 2437, 0xceb5c659bd083493),
+    ];
+    let sums = cases.map(|(i, freq, _)| {
+        let w = new(NEWS[i]);
+        let c = Card::new(w, w.0.borrow().mem, NEWS[i].0);
+        whole(async {
+            start(&c);
+            assert!(mac::power_on(&c).await && mac::awake(&c).await);
+            let mut chip = Chip::new(&c, NEWS[i].1).await.unwrap().unwrap();
+            assert!(chip.reset(&c, freq, &OWN, true).await == End::Works, "{:?}", c.fault());
+            for i in 0..3 {
+                c.set_now(100_000 * (i + 1));
+                chip.care(&c, freq > 4800).await;
+                w.0.borrow_mut().regs[0x980C / 4] &= !(1 << 16);
+            }
+        });
+        // Not what is the PC's memory, either.
+        let m = w.0.borrow();
+        let regs = m.regs.iter().enumerate().map(|(i, v)| (4 * i as u32, *v));
+        let regs = regs.filter(|r| r.1 != 0 && !matches!(r.0, 0x830 | 0x834 | 0x4084 | 0x80E0 | 0x80E4 | 0x8800..0x9800 | 0x1_5F1C));
+        regs.fold(0xCBF2_9CE4_8422_2325, |h, r| (h ^ (r.0 as u64) << 32 ^ r.1 as u64).wrapping_mul(0x100_0000_01B3))
+    });
+    assert_eq!(sums, cases.map(|c| c.2), "{sums:#x?}");
 }

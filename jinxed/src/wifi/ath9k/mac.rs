@@ -17,7 +17,7 @@
 //! OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 use super::super::Mac;
-use super::pci::Card;
+use super::pci::{Card, HEAD};
 use crate::device::Regs;
 
 pub const STA_ID1: u32 = 0x8004;
@@ -26,6 +26,7 @@ pub const DEAF: u32 = 0x0200_0020;
 
 /// ath9k_hw_set_power_awake
 pub async fn awake<R: Regs>(c: &Card<R>) -> bool {
+    bridge(c).await;
     if c.read(0x7044) & 0xF == 1 && !power_on(c).await {
         return false;
     }
@@ -44,33 +45,66 @@ pub async fn awake<R: Regs>(c: &Card<R>) -> bool {
     on
 }
 
+/// The part that is on the PC's bus, of those from the AR9300 on.
+async fn bridge<R: Regs>(c: &Card<R>) {
+    if c.gen.get() >= Gen::Edma {
+        c.write(0x4004, c.bridge.get());
+        c.pause(10).await;
+    }
+}
+
 /// ath9k_hw_set_reset_power_on
 pub async fn power_on<R: Regs>(c: &Card<R>) -> bool {
+    let old = c.gen.get() == Gen::Rings;
+    bridge(c).await;
     c.write(0x704C, 3);
-    c.write(0x4000, 1);
+    if old {
+        c.write(0x4000, 1);
+    }
     c.write(0x7040, 0);
     c.pause(2).await;
-    c.write(0x4000, 0);
+    if old {
+        c.write(0x4000, 0);
+    }
     c.write(0x7040, 1);
     c.until(0x7044, 0xF, 2).await && reset(c, false).await
 }
 
 /// ath9k_hw_set_reset
 pub async fn reset<R: Regs>(c: &Card<R>, cold: bool) -> bool {
+    let old = c.gen.get() == Gen::Rings;
+    bridge(c).await;
     c.write(0x704C, 3);
     // The bus had trouble: its half too, then.
     if c.read(0x4028) & 0x3000 != 0 {
         c.write(0x402C, 0);
-        c.write(0x4000, 0x101);
-    } else {
+        c.write(0x4000, 0x100 | old as u32);
+    } else if old {
         c.write(0x4000, 1);
     }
+    if c.gen.get() == Gen::Halts {
+        c.set(0x14, 0x800);
+        c.until(0x14, 0x1000, 0x1000).await;
+        c.clear(0x14, 0x800);
+    }
     c.write(0x7000, if cold { 3 } else { 1 });
-    c.pause(100).await;
+    c.pause(if old { 100 } else { 50 }).await;
     c.write(0x7000, 0);
     let done = c.until(0x7000, 3, 0).await;
     c.write(0x4000, 0);
     done
+}
+
+/// How the chips differ in the half that is the same for a generation.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Gen {
+    /// Frames in lists of descriptors.
+    Rings,
+    /// Each one's address goes into a register, what became of those sent
+    /// into a ring.
+    Edma,
+    /// The same, and a transfer under way during a reset hangs the bus.
+    Halts,
 }
 
 /// How a reset ended.
@@ -96,9 +130,9 @@ pub struct Switch {
 
 impl Switch {
     /// From `rfSilent` in the EEPROM: none, or one on a pin that the chip,
-    /// which has `pins`, may not have.
-    pub fn new(silent: u16, pins: u32, at: (u32, u32), wires: [u32; 5]) -> Result<Option<Switch>, &'static str> {
-        let pin = silent as u32 >> 2 & if pins > 12 { 0x3F } else { 7 };
+    /// which has `pins`, may not have. `mask`: the bits that say which.
+    pub fn new(silent: u16, mask: u32, pins: u32, at: (u32, u32), wires: [u32; 5]) -> Result<Option<Switch>, &'static str> {
+        let pin = silent as u32 >> 2 & mask;
         match silent & 1 {
             0 => Ok(None),
             _ if pin >= pins => Err("its EEPROM has a switch that the chip has not"),
@@ -166,11 +200,14 @@ pub fn queue<R: Regs>(c: &Card<R>) {
     for r in [0xA4, 0xA8, 0xAC] {
         c.write(r, 0);
     }
+    if c.gen.get() >= Gen::Edma {
+        c.write(0xA44, 1);
+    }
 }
 
 /// init_interrupt_masks, though the PC is never interrupted; init_qos.
 pub fn quiet<R: Regs>(c: &Card<R>) {
-    c.write(0xA0, 0x8180_0964);
+    c.write(0xA0, 0x8180_0964 | (c.gen.get() >= Gen::Edma) as u32);
     c.write(0xAC, 1 << 23);
     c.write(0x4028, !0);
     c.write(0x402C, 0x23F60);
@@ -197,8 +234,14 @@ pub fn times<R: Regs>(c: &Card<R>, clock: u32, high: bool, short_slot: bool) {
 /// How it reads and writes the PC's memory (set_dma). `half`: the chip has
 /// room for one long frame only.
 pub fn memory<R: Regs>(c: &Card<R>, half: bool) {
-    c.set(0x4024, 4);
-    c.modify(0x30, 5 | if half { 0x40 } else { 0x80 }, 7 | 0x3F0);
+    if c.gen.get() == Gen::Rings {
+        c.set(0x4024, 4);
+        c.modify(0x30, 5 | if half { 0x40 } else { 0x80 }, 7 | 0x3F0);
+    } else {
+        c.modify(0x30, 5, 7);
+        c.modify(0x18, 0x101, 0x3F0F);
+        c.write(0x60, 4096 - HEAD as u32);
+    }
     c.modify(0x34, 5, 7);
     c.write(0x8114, 0x200);
     c.write(0x8340, if half { 0x380 } else { 0x700 });
@@ -231,5 +274,77 @@ pub async fn halt<R: Regs>(c: &Card<R>) {
     c.set(0x8048, DEAF);
     c.write(0x803C, 0);
     c.write(8, 0x20);
-    c.until(8, 4, 0).await;
+    c.until(8, if c.gen.get() == Gen::Rings { 4 } else { 12 }, 0).await;
+}
+
+/// The noise of a quiet channel, for each antenna: the last five times
+/// (calib.c).
+pub struct Noise {
+    /// The registers that start it, and that have it for the first antenna.
+    agc: u32,
+    level: u32,
+    seen: [[i32; 5]; 3],
+}
+
+/// Most, least and usual, in dBm.
+pub type Limits = (i32, i32, i32);
+const MEASURES: u32 = 2;
+
+impl Noise {
+    pub const fn new(agc: u32, level: u32) -> Noise {
+        Noise { agc, level, seen: [[0; 5]; 3] }
+    }
+
+    fn put<R: Regs>(&self, c: &Card<R>, ears: u8, v: impl Fn(usize) -> i32) {
+        for i in (0..3).filter(|i| ears >> i & 1 != 0) {
+            c.modify(self.level + 0x1000 * i as u32, (v(i) as u32) << 1 & 0x1FF, 0x1FF);
+        }
+    }
+
+    /// Tells the chip the noise measured before.
+    async fn load<R: Regs>(&self, c: &Card<R>, ears: u8) {
+        self.put(c, ears, |i| {
+            let mut n = self.seen[i];
+            n.sort_unstable();
+            n[2]
+        });
+        c.clear(self.agc, 1 << 15);
+        c.clear(self.agc, 1 << 17);
+        c.set(self.agc, MEASURES);
+        // It may hear a frame now: the next time then.
+        if c.until(self.agc, MEASURES, 0).await {
+            self.put(c, ears, |_| -50);
+        }
+    }
+
+    pub fn start<R: Regs>(&self, c: &Card<R>, update: bool) {
+        c.set(self.agc, 1 << 15);
+        c.modify(self.agc, if update { 0 } else { 1 << 17 }, 1 << 17);
+        c.set(self.agc, MEASURES);
+    }
+
+    /// After a reset.
+    pub async fn first<R: Regs>(&mut self, c: &Card<R>, ears: u8, usual: i32) {
+        self.seen = [[usual; 5]; 3];
+        self.load(c, ears).await;
+        self.start(c, true);
+    }
+
+    /// False: it still measures.
+    pub async fn again<R: Regs>(&mut self, c: &Card<R>, ears: u8, (most, least, usual): Limits) -> bool {
+        if self.measures(c) {
+            return false;
+        }
+        for i in (0..3).filter(|i| ears >> i & 1 != 0) {
+            let v = (c.read(self.level + 0x1000 * i as u32) << 3) as i32 >> 23;
+            self.seen[i].rotate_left(1);
+            self.seen[i][4] = if v > most { most } else if v < least { usual } else { v };
+        }
+        self.load(c, ears).await;
+        true
+    }
+
+    pub fn measures<R: Regs>(&self, c: &Card<R>) -> bool {
+        c.read(self.agc) & MEASURES != 0
+    }
 }

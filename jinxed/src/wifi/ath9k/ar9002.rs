@@ -21,10 +21,10 @@
 use super::super::Mac;
 use super::common::{self, iq, Steps, DO_CAL, TIMING4};
 use super::eeprom::{Eeprom, Layout, Power, BOTH, SMALL, TWO};
-use super::pci::Card;
+use super::pci::{Card, Facts};
 use super::tables::Table;
 use super::tables9002::*;
-use super::mac::{self, End, Switch};
+use super::mac::{self, End, Noise, Switch};
 use crate::device::Regs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,6 @@ use Kind::*;
 
 const AGC: u32 = 0x9860;
 const AGC_CAL: u32 = 1;
-const AGC_NOISE: u32 = 2;
 /// The second antenna's registers of the radio are this much further.
 const SECOND: u32 = 0x1000;
 
@@ -52,7 +51,7 @@ pub struct Chip {
     /// An AR9280 on PCI with its clock wired in another way.
     clock: bool,
     /// The last noise readings of each antenna.
-    noise: [[i32; 5]; 2],
+    noise: Noise,
     /// The power is set by the temperature, not by the detector: the gains
     /// the chip starts with, what the sensor said when the card was made,
     /// and the last correction.
@@ -96,7 +95,7 @@ impl Chip {
             Ar9285 => 12,
             Ar9287 => 11,
         };
-        let switch = match Switch::new(eeprom.switch(), pins, (0x4048, pins), [0x404C, 0x4050, 0x4054, 0x405C, 0x9800]) {
+        let switch = match Switch::new(eeprom.switch(), 7, pins, (0x4048, pins), [0x404C, 0x4050, 0x4054, 0x405C, 0x9800]) {
             Ok(s) => s,
             Err(why) => {
                 c.fail(why);
@@ -107,7 +106,7 @@ impl Chip {
         let all = if kind == Ar9285 { 1 } else { 3 };
         let some = |m: u8| if m & all == 0 { all } else { m & all };
         let clock = device == 0x0029 && eeprom.revision() & 0xFF > 0xA && eeprom.byte(31) == 0;
-        let noise = [[0; 5]; 2];
+        let noise = Noise::new(AGC, 0x9864);
         Some(Chip { kind, revision, tx: some(tx), rx: some(rx), clock, eeprom, switch, noise, gains: [0; 22], sensor: 0, warmer: 0, iq: false, long_at: 0 })
     }
 
@@ -201,6 +200,11 @@ impl Chip {
         c.write(0x1F04, 3);
         self.long_at = c.now() + 1000;
         End::Works
+    }
+
+    pub fn facts(&self) -> Facts {
+        let e = &self.eeprom;
+        Facts { mac: e.mac(), bands: [e.bands()[0], e.bands()[1] && self.kind == Ar9280], n: e.n(), streams: self.rx.count_ones() as usize }
     }
 
     pub fn times<R: Regs>(&self, c: &Card<R>, high: bool, short_slot: bool) {
@@ -472,9 +476,7 @@ impl Chip {
             c.clear(AGC, 1 << 16);
         }
         self.amplifier(c).await;
-        self.noise = [[self.limits(high).2; 5]; 2];
-        self.load_noise(c).await;
-        start_noise(c, true);
+        self.noise.first(c, self.rx, self.limits(high).2).await;
         self.start_iq(c);
         true
     }
@@ -540,8 +542,8 @@ impl Chip {
         c.modify(0x7834, current, 0x7800);
     }
 
-    /// The noise a quiet channel has: most, least and usual, in dBm.
-    fn limits(&self, high: bool) -> (i32, i32, i32) {
+    /// The noise a quiet channel has.
+    fn limits(&self, high: bool) -> mac::Limits {
         match self.kind {
             Ar9280 if high => (-102, -122, -112),
             Ar9285 => (-108, -127, -118),
@@ -564,8 +566,7 @@ impl Chip {
 
     /// From time to time, on the access point's channel (ath9k_hw_calibrate).
     pub async fn care<R: Regs>(&mut self, c: &Card<R>, high: bool) {
-        let measures = c.read(AGC) & AGC_NOISE != 0;
-        if self.iq && !measures && c.read(TIMING4) & DO_CAL == 0 {
+        if self.iq && !self.noise.measures(c) && c.read(TIMING4) & DO_CAL == 0 {
             self.iq = false;
             for i in self.heard() {
                 let off = SECOND * i as u32;
@@ -579,34 +580,10 @@ impl Chip {
             return;
         }
         self.long_at = c.now() + 30_000;
-        if !measures {
-            let (most, least, usual) = self.limits(high);
-            for i in self.heard() {
-                let v = (c.read(0x9864 + SECOND * i as u32) << 3) as i32 >> 23;
-                self.noise[i].rotate_left(1);
-                self.noise[i][4] = if v > most { most } else if v < least { usual } else { v };
-            }
-            self.load_noise(c).await;
-        }
-        start_noise(c, false);
+        self.noise.again(c, self.rx, self.limits(high)).await;
+        self.noise.start(c, false);
         self.amplifier(c).await;
         self.warm(c);
-    }
-
-    /// Tells the chip the noise measured before.
-    async fn load_noise<R: Regs>(&self, c: &Card<R>) {
-        let put = |v: [i32; 2]| self.heard().for_each(|i| c.modify(0x9864 + SECOND * i as u32, (v[i] as u32) << 1 & 0x1FF, 0x1FF));
-        put(self.noise.map(|mut n| {
-            n.sort_unstable();
-            n[2]
-        }));
-        c.clear(AGC, 1 << 15);
-        c.clear(AGC, 1 << 17);
-        c.set(AGC, AGC_NOISE);
-        // It may hear a frame now: the next time then.
-        if c.until(AGC, AGC_NOISE, 0).await {
-            put([-50; 2]);
-        }
     }
 
     /// The transmitter is warmer or colder than when the card was made
@@ -664,12 +641,6 @@ async fn word<R: Regs>(c: &Card<R>, at: u32) -> Option<u16> {
         return None;
     }
     Some(c.read(0x407C) as u16)
-}
-
-fn start_noise<R: Regs>(c: &Card<R>, update: bool) {
-    c.set(AGC, 1 << 15);
-    c.modify(AGC, if update { 0 } else { 1 << 17 }, 1 << 17);
-    c.set(AGC, AGC_NOISE);
 }
 
 /// The carrier's leak, narrow then wide (ar9285_hw_cl_cal).

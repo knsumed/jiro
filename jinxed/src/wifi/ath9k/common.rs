@@ -69,7 +69,7 @@ pub fn mhz(channel: u8) -> u32 {
 
 /// The channel's frequency as the correlators want it (get_delta_slope_vals):
 /// mantissa and exponent.
-fn slope(x: u32) -> (u32, u32) {
+pub fn slope(x: u32) -> (u32, u32) {
     let exp = 14 + 24 - x.max(1).ilog2();
     ((x + (1 << (24 - exp - 1))) >> (24 - exp), exp - 16)
 }

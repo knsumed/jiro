@@ -54,7 +54,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     }
     let Some(dev) = pci::devices().find(|d| ath9k::is_it(d.vendor_device().0, d.vendor_device().1)) else { return };
     let mut ready = || {
-        let regs = Regs::map(&dev, 0, 0, ath9k::WINDOW, frames, ram)?;
+        let regs = Regs::map(&dev, 0, 0, ath9k::window(dev.vendor_device().1), frames, ram)?;
         let mem = zeroed(frames, (ath9k::MEM).div_ceil(PAGE))?;
         let card = NonNull::new(frames.alloc_contiguous((size_of::<Card<Regs>>() as u64).div_ceil(PAGE))? as *mut Card<Regs>)?;
         Some(Mine { dev, regs, mem, card, task: None, room: None, at: 0, falls: Falls::new() })
