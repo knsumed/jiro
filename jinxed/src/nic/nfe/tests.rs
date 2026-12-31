@@ -7,6 +7,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
+use crate::nic::tests::frames;
 
 struct State {
     chip: Chip,
@@ -222,24 +223,6 @@ impl Regs for Card {
     fn delay(&self, us: u32) {
         self.0.borrow_mut().waited += us;
     }
-}
-
-/// Zeroed frames of the test, at the start of a page: all in the same 4 GiB,
-/// for rings that only have half of an address.
-fn frames(pages: u64) -> Option<u64> {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::OnceLock;
-    static ALL: OnceLock<usize> = OnceLock::new();
-    static USED: AtomicUsize = AtomicUsize::new(0);
-    const LEN: usize = 32 << 20;
-    // Twice as much: one half or the other crosses no 4 GiB.
-    let all = *ALL.get_or_init(|| {
-        let at = (vec![0u8; 2 * LEN + 4096].leak().as_ptr() as usize).next_multiple_of(4096);
-        if at >> 32 == (at + LEN - 1) >> 32 { at } else { at + LEN }
-    });
-    let at = USED.fetch_add(pages as usize * 4096, Ordering::Relaxed);
-    assert!(at + pages as usize * 4096 <= LEN);
-    Some((all + at) as u64)
 }
 
 fn try_again(c: Card, last: [u8; 6]) -> Option<Nfe<Card>> {

@@ -14,6 +14,7 @@ pub mod pcnet;
 pub mod r8139;
 pub mod tulip;
 pub mod vmxnet3;
+pub mod vr;
 
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
