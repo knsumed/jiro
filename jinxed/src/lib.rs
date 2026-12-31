@@ -1,6 +1,7 @@
 //! jinxed — the arcane micro-kernel (M0 scaffold).
 #![cfg_attr(not(test), no_std)]
 
+pub mod ac97;
 pub mod account;
 pub mod acpi;
 pub mod appearance;
@@ -13,6 +14,7 @@ pub mod control;
 pub mod crypto;
 pub mod desktop;
 pub mod device;
+pub mod ensoniq;
 pub mod esp;
 pub mod ext4;
 pub mod fat;
@@ -64,6 +66,7 @@ pub mod uart;
 pub mod usb;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod virtio_sound;
 pub mod volume;
 pub mod watch;
 pub mod wifi;

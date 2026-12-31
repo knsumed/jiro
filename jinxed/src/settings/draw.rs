@@ -829,7 +829,7 @@ fn gcd(a: i32, b: i32) -> i32 {
 
 fn sound(p: &mut Page, v: &View) {
     let Some(card) = v.facts.sound else {
-        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", t!(" - jinxed knows HD Audio and the AC'97 so far."));
+        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", t!(" - Known: HD Audio, AC'97 and AudioPCI."));
         p.foot("", t!("output 0 of 0"));
         return;
     };

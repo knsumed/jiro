@@ -165,7 +165,7 @@
 <div><dt>.jx</dt><dd class="k">programs</dd><dd>The binary format: a 32-byte header (magic <code>JX 01 00</code>), then the image, loaded at <code>0x4000_0000</code>. A crashing program is stopped and arcane keeps going.</dd></div>
 <div><dt>jfs</dt><dd class="k">file system</dd><dd>A text superblock and a plain-text file table. A write never overwrites live data: new content goes to free sectors, then the table is rewritten.</dd></div>
 <div><dt>hajime</dt><dd class="k">init</dd><dd>始め, "beginning". A service is one text file: <code>start at boot</code>, <code>restart on crash</code>, and a log in <code>/arcane/system/logs</code>.</dd></div>
-<div><dt>sound</dt><dd class="k">mixer</dd><dd>The sound cards of PCs (HD Audio, AC'97), USB and Bluetooth. Every program that plays gets its own stream; jinxed mixes them.</dd></div>
+<div><dt>sound</dt><dd class="k">mixer</dd><dd>The sound cards of PCs (HD Audio, AC'97, AudioPCI), virtio-sound, USB and Bluetooth. Every program that plays gets its own stream; jinxed mixes them.</dd></div>
 <div><dt>desktop</dt><dd class="k">jinxed draws it</dd><dd>A classic look and a cream and gold one, windows that snap, several desktops, notifications, a control centre. In English, French, Spanish and German.</dd></div>
 <div><dt>Zen</dt><dd class="k">web browser</dd><dd>The real Zen, installed from Flathub in the store, kept apart from the rest and in arcane's colours.</dd></div>
 <div><dt>Linux programs</dt><dd class="k">a part of jinxed</dd><dd>Programs for Linux run unchanged: Python, git, gcc, Firefox, Flatpak applications from Flathub, and Windows programs through Wine.</dd></div>

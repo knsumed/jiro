@@ -1,11 +1,14 @@
 //! SCSI disks behind the controllers jinxed knows: virtio-scsi, VMware's
-//! pvscsi, LSI's MPT and MegaRAID, and UFS. Each host takes one command at a
-//! time, its data in 64 KiB of its own; what a disk is and what its errors
-//! mean is the same for all (`jinxed::storage::scsi`).
+//! pvscsi, LSI's 53C8xx, MPT and MegaRAID, AMD's 53C974, and UFS. Each host
+//! takes one command at a time, its data in 64 KiB of its own; what a disk
+//! is and what its errors mean is the same for all
+//! (`jinxed::storage::scsi`).
 
+mod esp;
 mod megasas;
 mod mpt;
 mod pvscsi;
+mod siop;
 mod ufs;
 
 use jinxed::memory::frames::FrameAllocator;
@@ -29,6 +32,8 @@ enum Host {
     Mpt(mpt::Mpt),
     Megasas(megasas::Megasas),
     Ufs(ufs::Ufs),
+    Siop(siop::Siop),
+    Esp(esp::Esp),
 }
 
 impl Host {
@@ -41,6 +46,8 @@ impl Host {
             Host::Mpt(h) => h.command(target, lun, cdb, len, write),
             Host::Megasas(h) => h.command(target, cdb, len, write),
             Host::Ufs(h) => h.command(target, cdb, len, write),
+            Host::Siop(h) => h.command(target, lun, cdb, len, write),
+            Host::Esp(h) => h.command(target, lun, cdb, len, write),
         }
     }
 
@@ -51,6 +58,8 @@ impl Host {
             Host::Mpt(h) => h.buf,
             Host::Megasas(h) => h.buf,
             Host::Ufs(h) => h.buf,
+            Host::Siop(h) => h.buf,
+            Host::Esp(h) => h.buf,
         }
     }
 
@@ -58,9 +67,12 @@ impl Host {
         match self {
             Host::Virtio(_) => "virtio-scsi",
             Host::Pvscsi(_) => "pvscsi",
+            Host::Mpt(h) if h.targets == jinxed::storage::mpt::PARALLEL => "LSI 53C1030",
             Host::Mpt(_) => "LSI SAS",
             Host::Megasas(_) => "MegaRAID",
             Host::Ufs(_) => "UFS",
+            Host::Siop(_) => "LSI 53C8xx",
+            Host::Esp(_) => "AMD 53C974",
         }
     }
 
@@ -70,9 +82,11 @@ impl Host {
         match self {
             Host::Virtio(_) => (256, true),
             Host::Pvscsi(_) => (64, true),
-            Host::Mpt(_) => (jinxed::storage::mpt::TARGETS, true),
+            Host::Mpt(h) => (h.targets, true),
             Host::Megasas(_) => (2 * jinxed::storage::megasas::LOGICAL, false),
             Host::Ufs(_) => (jinxed::storage::ufs::UNITS, false),
+            Host::Siop(h) => (h.targets(), true),
+            Host::Esp(_) => (8, true),
         }
     }
 }
@@ -135,6 +149,8 @@ fn hosts(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut(Ho
     mpt::hosts(frames, ram, |h| each(Host::Mpt(h)));
     megasas::hosts(frames, ram, |h| each(Host::Megasas(h)));
     ufs::hosts(frames, ram, |h| each(Host::Ufs(h)));
+    siop::hosts(frames, ram, |h| each(Host::Siop(h)));
+    esp::hosts(frames, |h| each(Host::Esp(h)));
 }
 
 impl Disk {

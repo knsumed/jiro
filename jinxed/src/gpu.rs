@@ -39,7 +39,7 @@ const FEATURE_SELECT: u64 = 0x00;
 const FEATURES: u64 = 0x04;
 const GUEST_SELECT: u64 = 0x08;
 const GUEST_FEATURES: u64 = 0x0C;
-const STATUS: u64 = 0x14;
+pub const STATUS: u64 = 0x14;
 const QUEUE_SELECT: u64 = 0x16;
 const QUEUE_SIZE: u64 = 0x18;
 const QUEUE_ENABLE: u64 = 0x1C;
@@ -48,7 +48,7 @@ const QUEUE_PARTS: u64 = 0x20;
 // The device's own.
 const EVENTS: u64 = 0;
 const EVENTS_CLEAR: u64 = 4;
-const READY: u8 = ACKNOWLEDGE | DRIVER | FEATURES_OK;
+pub const READY: u8 = ACKNOWLEDGE | DRIVER | FEATURES_OK;
 /// In `EVENTS`: another size, or another monitor.
 const EVENT_DISPLAY: u32 = 1;
 
@@ -67,8 +67,8 @@ const ANSWER: u64 = REQUEST as u64;
 const SCREENS: [u32; 2] = [1, 2];
 const POINTER: u32 = 3;
 
-struct Queue {
-    l: Layout,
+pub struct Queue {
+    pub l: Layout,
     mem: Regs,
     bell: Regs,
     which: u16,
@@ -158,7 +158,9 @@ fn gpu() -> Option<&'static mut Gpu> {
 }
 
 impl Queue {
-    fn new(common: Regs, bells: (Regs, u64, u64), which: u16, most: u16, frames: &mut FrameAllocator) -> Option<Queue> {
+    /// `bells`: where the device is told of its queues, the step from one to
+    /// the next, and the bytes there are.
+    pub fn new(common: Regs, bells: (Regs, u64, u64), which: u16, most: u16, frames: &mut FrameAllocator) -> Option<Queue> {
         common.w16(QUEUE_SELECT, which);
         let l = Layout::new(common.r16(QUEUE_SIZE).min(most)).filter(|l| l.size >= 16)?;
         common.w16(QUEUE_SIZE, l.size);
@@ -195,12 +197,12 @@ impl Queue {
         true
     }
 
-    fn describe(&self, i: u16, at: u64, len: u32, flags: u16) {
+    pub fn describe(&self, i: u16, at: u64, len: u32, flags: u16) {
         self.mem.put(self.l.desc(i), &[at as u32, (at >> 32) as u32, len, flags as u32 | (i as u32 + 1) << 16]);
     }
 
     /// The chain starting at descriptor `i` is the device's.
-    fn offer(&mut self, i: u16) {
+    pub fn offer(&mut self, i: u16) {
         self.mem.w16(self.l.avail_entry(self.next), i);
         self.next = self.next.wrapping_add(1);
         fence(Ordering::SeqCst);
@@ -209,15 +211,16 @@ impl Queue {
         self.bell.w16(0, self.which);
     }
 
-    /// The first descriptor of the next chain it is done with.
-    fn done(&mut self) -> Option<u32> {
+    /// The first descriptor of the next chain it is done with, and the bytes
+    /// it says it wrote.
+    pub fn done(&mut self) -> Option<(u32, u32)> {
         if virtq::new_used(self.seen, self.mem.r16(self.l.used_idx()), self.l.size) == 0 {
             return None;
         }
         fence(Ordering::Acquire);
-        let i = self.mem.r32(self.l.used_entry(self.seen));
+        let at = self.l.used_entry(self.seen);
         self.seen = self.seen.wrapping_add(1);
-        Some(i)
+        Some((self.mem.r32(at), self.mem.r32(at + 4)))
     }
 }
 
@@ -247,7 +250,7 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
     let config = Regs::map(dev, m.config.bar, m.config.at as u64, 16.min(m.config.len as u64), frames, ram).filter(|_| m.config.len >= 16)?;
     let bells = m.notify.len.min(PAGE as u32) as u64;
     let bell = Regs::map(dev, m.notify.bar, m.notify.at as u64, bells, frames, ram)?;
-    let features = negotiate(common)?;
+    let features = negotiate(common, wire::EDID | wire::VIRGL)?;
     let bells = (bell, m.notify_step as u64, bells);
     let control = Queue::new(common, bells, 0, 256, frames)?;
     let cursors = Queue::new(common, bells, 1, 16, frames)?;
@@ -287,9 +290,9 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
     })
 }
 
-/// Starts the device from nothing: what it can do that is of use here. Its
-/// queues are next, then `DRIVER_OK`.
-fn negotiate(common: Regs) -> Option<u64> {
+/// Starts the device from nothing: what it can do of `want`. Its queues are
+/// next, then `DRIVER_OK`.
+pub fn negotiate(common: Regs, want: u64) -> Option<u64> {
     common.w8(STATUS, 0);
     if !until(1_000_000, || common.r8(STATUS) == 0) {
         return None;
@@ -300,7 +303,7 @@ fn negotiate(common: Regs) -> Option<u64> {
         common.w32(FEATURE_SELECT, n);
         common.r32(FEATURES) as u64
     };
-    let features = (half(0) | half(1) << 32) & (VERSION_1 | ACCESS_PLATFORM | wire::EDID | wire::VIRGL);
+    let features = (half(0) | half(1) << 32) & (VERSION_1 | ACCESS_PLATFORM | want);
     for n in 0..2 {
         common.w32(GUEST_SELECT, n);
         common.w32(GUEST_FEATURES, (features >> (32 * n)) as u32);
@@ -312,7 +315,7 @@ fn negotiate(common: Regs) -> Option<u64> {
 impl Gpu {
     /// Looks at what the device is done with.
     fn reap(&mut self) {
-        while let Some(i) = self.control.done() {
+        while let Some((i, _)) = self.control.done() {
             // Only the start of a chain that is on its way.
             let slot = (i as usize / 3).min(SLOTS - 1);
             if i % 3 == 0 && self.slots[slot].busy {
@@ -548,7 +551,7 @@ pub fn woken(at: u64) {
     // SAFETY: as in `gpu`.
     let Some(g) = (unsafe { (*addr_of_mut!(GPU)).as_mut() }).filter(|g| !g.dead) else { return };
     pci::Device::at(g.slot).enable_memory_and_dma();
-    let back = negotiate(g.common) == Some(g.features) && g.control.again(g.common) && g.cursors.again(g.common);
+    let back = negotiate(g.common, wire::EDID | wire::VIRGL) == Some(g.features) && g.control.again(g.common) && g.cursors.again(g.common);
     g.slots = [Slot { busy: false, from: None, ticket: 0 }; SLOTS];
     g.told = None;
     if back {

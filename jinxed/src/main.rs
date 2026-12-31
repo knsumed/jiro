@@ -25,15 +25,16 @@ mod report;
 mod scsi;
 mod sdhci;
 mod virtio_disk;
+mod vsound;
 mod fb;
 mod gpu;
 mod panic_screen;
 mod process;
 mod sched;
 mod serial;
-mod ac97;
 mod azalia;
 mod pci;
+mod pcisound;
 mod sound;
 mod hajime;
 mod lx;
@@ -321,7 +322,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     sched::init();
     let ticks = arch::intr::start().expect("no timer: neither the PIT nor the local APIC's ticks");
     let _ = writeln!(log, "timer: {ticks}, keyboard controller: {}", if arch::ps2mouse::there() { "yes" } else { "none" });
-    let sound_card = sound::init(process::frames());
+    let sound_card = sound::init(process::frames(), regions);
     let has_sound = sound_card.is_some();
     if let Some(name) = sound_card {
         let _ = writeln!(log, "sound: {name}, 48000 Hz");

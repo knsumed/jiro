@@ -1,5 +1,5 @@
-//! Sound: the PC's card (`azalia.rs`, `ac97.rs`), the one plugged in on USB
-//! (`xhci/audio.rs`) and Bluetooth headphones (`bluetooth.rs`), of which the
+//! Sound: the PC's card (`azalia.rs`, `pcisound.rs`, `vsound.rs`), the one
+//! plugged in on USB (`xhci/audio.rs`) and Bluetooth headphones (`bluetooth.rs`), of which the
 //! last that came plays while it is there; and the streams of programs
 //! (`jinxed::mixer`).
 //!
@@ -11,17 +11,19 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
+use jinxed::ac97::Ac97;
+use jinxed::ensoniq;
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::PAGE;
+use jinxed::memory::{MemRegion, PAGE};
 use jinxed::mixer::{Player, Streams, MAX_STREAMS, OUT_RATE, PLAYER_FRAMES};
 use jinxed::tasks::Outcome;
 
-use crate::ac97::Ac97;
 use crate::azalia::Azalia;
 use crate::lx::snd;
+use crate::nics::Regs;
 use crate::process;
 use crate::serial::Serial;
-use crate::{bluetooth, sched};
+use crate::{bluetooth, pcisound, sched, vsound};
 use crate::xhci::audio as usb;
 
 /// Samples a stream holds: half a second.
@@ -29,7 +31,9 @@ const RING: usize = 8192;
 
 enum Card {
     Hda(Azalia),
-    Ac97(Ac97),
+    Ac97(Ac97<Regs>),
+    AudioPci(ensoniq::Card<Regs>),
+    Virtio(vsound::Card),
 }
 
 static mut CARD: Option<Card> = None;
@@ -102,8 +106,8 @@ fn players() -> &'static mut [Option<(Player<'static>, u64)>; 4] {
 
 /// Looks for a sound card. Its name if there is one, ready to play. One on
 /// USB may come later.
-pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
-    let card = find(frames);
+pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<&'static str> {
+    let card = find(frames, ram);
     let rings = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64)?;
     let rings: [&'static mut [u8]; MAX_STREAMS] = core::array::from_fn(|i| {
         // SAFETY: frames just taken for the rings, one slice each, for ever.
@@ -119,17 +123,21 @@ pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
     name()
 }
 
-fn find(frames: &mut FrameAllocator) -> Option<Card> {
+fn find(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Card> {
     let kept = frames.keep(true);
-    let card = Azalia::init(frames).map(Card::Hda).or_else(|| Ac97::init(frames).map(Card::Ac97));
+    let card = Azalia::init(frames)
+        .map(Card::Hda)
+        .or_else(|| pcisound::ac97(frames, ram).map(Card::Ac97))
+        .or_else(|| pcisound::ensoniq(frames).map(Card::AudioPci))
+        .or_else(|| vsound::Card::init(frames, ram).map(Card::Virtio));
     frames.keep(kept);
     card
 }
 
 /// After a sleep: the card is started again, and plays on what programs have
 /// queued.
-pub fn woken(frames: &mut FrameAllocator) {
-    let card = find(frames);
+pub fn woken(frames: &mut FrameAllocator, ram: &[MemRegion]) {
+    let card = find(frames, ram);
     // SAFETY: jsh's task, while the timer leaves the devices alone.
     unsafe { *addr_of_mut!(CARD) = card };
 }
@@ -143,6 +151,8 @@ pub fn name() -> Option<&'static str> {
     Some(match card()? {
         Card::Hda(_) => "HD Audio",
         Card::Ac97(_) => "AC'97",
+        Card::AudioPci(c) => c.chip.name(),
+        Card::Virtio(_) => "virtio-sound",
     })
 }
 
@@ -186,7 +196,8 @@ pub fn hears() -> bool {
         || bluetooth::hears()
         || match card() {
             Some(Card::Hda(c)) => c.hears(),
-            Some(Card::Ac97(_)) => true,
+            Some(Card::Ac97(_) | Card::AudioPci(_)) => true,
+            Some(Card::Virtio(c)) => c.hears(),
             None => false,
         }
 }
@@ -237,7 +248,14 @@ pub fn tick() {
     match card() {
         Some(Card::Hda(c)) => c.tick(own),
         Some(Card::Ac97(c)) => c.tick(own),
+        Some(Card::AudioPci(c)) => c.tick(own),
+        Some(Card::Virtio(c)) => c.tick(own),
         None => {}
+    }
+    // Programs go on as fast as the clock, not as such a card.
+    if matches!(card(), Some(Card::Virtio(c)) if c.broken()) {
+        // SAFETY: as in `woken`; its memory stays the device's.
+        unsafe { *addr_of_mut!(CARD) = None };
     }
     // Nothing hears the programs, but they go on, as fast as the clock.
     const TICK: usize = 2 * OUT_RATE / crate::arch::pit::HZ as usize;
@@ -257,6 +275,8 @@ pub fn tick() {
     match card() {
         Some(Card::Hda(c)) => c.record(own, hear),
         Some(Card::Ac97(c)) => c.record(own, hear),
+        Some(Card::AudioPci(c)) => c.record(own, hear),
+        Some(Card::Virtio(c)) => c.record(own, hear),
         None => {}
     }
     // The microphone was taken out: programs hear nothing, but they go on.
