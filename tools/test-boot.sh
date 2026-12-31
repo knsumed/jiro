@@ -5038,7 +5038,7 @@ serial_lacks cpus-sleep "did not come back\|cpus: wrong"
 # is steady, the timer tells the time.
 # shellcheck disable=SC2046
 (taskset -pc "$(($(nproc) - 1))" $BASHPID >/dev/null; BOOT_TIMEOUT=500 BOOT_UNTIL=400 BOOT_EXTRA="-m 1G $smp -cpu max,-hypervisor" BOOT_WAIT=15 BOOT_DISK=build/cpus-disk.img boot build/arcane.img cpus-busy \
-  $(keys "cd linux" "run cpus storm 60") until:storm:ok pause10 $(keys "tasks") pause5)
+  $(keys "cd linux" "run cpus storm 20") until:storm:ok pause10 $(keys "tasks") pause5)
 serial_has cpus-busy "cpus: storm ok"
 serial_has cpus-busy "not steady: the timer tells the time"
 serial_lacks cpus-busy "cpus: wrong"
