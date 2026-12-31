@@ -115,7 +115,7 @@ const OWN: u16 = 19;
 const STATIONS: u32 = 20;
 
 /// The channels of 5 GHz.
-const HIGH: [u8; 25] = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
+pub(super) const HIGH: [u8; 25] = [36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165];
 /// Where a radar may be.
 fn shared(channel: u8) -> bool {
     (52..=144).contains(&channel)

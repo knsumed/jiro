@@ -14,6 +14,7 @@ pub mod keys;
 pub mod known;
 pub mod sae;
 pub mod mediatek;
+pub mod mt76;
 pub mod realtek;
 pub mod station;
 pub mod unknown;

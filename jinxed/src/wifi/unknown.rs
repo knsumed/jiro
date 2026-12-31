@@ -29,8 +29,8 @@ pub fn usb(vendor: u16, product: u16) -> Option<&'static str> {
         0x8171, 0x8172, 0x8174, 0xB711, 0x8832, 0x885A, 0xB851,
     ];
     match vendor {
-        0x148F if matches!(product, 0x2000..=0x8FFF) => Some("Ralink"),
-        0x0E8D if matches!(product, 0x7610 | 0x7612 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925) => Some("MediaTek"),
+        0x148F if matches!(product, 0x2000..=0x8FFF) && super::mt76::usb(vendor, product).is_none() => Some("Ralink"),
+        0x0E8D if matches!(product, 0x7610 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925) => Some("MediaTek"),
         0x0BDA if REALTEK.contains(&product) => Some("Realtek"),
         0x0CF3 if matches!(product, 0x7010 | 0x7015 | 0x9170 | 0x9374 | 0x9377 | 0x9378) => Some("Atheros"),
         _ => None,
@@ -49,5 +49,8 @@ mod tests {
         assert_eq!(usb(0x0BDA, 0x8153), None, "with a cable");
         assert_eq!(usb(0x0CF3, 0x7010), Some("Atheros"), "AR7010: not driven yet");
         assert_eq!(usb(0x0CF3, 0x9271), None, "that one has a driver");
+        assert_eq!(usb(0x148F, 0x5370), Some("Ralink"));
+        assert_eq!((usb(0x148F, 0x7601), usb(0x0E8D, 0x7612)), (None, None), "these too");
+        assert_eq!(usb(0x0E8D, 0x7610), Some("MediaTek"));
     }
 }
