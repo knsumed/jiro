@@ -762,14 +762,16 @@ impl Shell {
             |(_, c)| *c,
         );
         let windows = WINDOWS.contains(&low);
+        // Else a program's name, as in Linux's and Windows' shells.
+        let known = COMMANDS.contains(&cmd) || OTHER_NAMES.iter().any(|(_, c)| *c == cmd);
         // Lines whose text is taken as typed: only the words before it
         // count.
-        let raw = matches!(cmd, "write" | "add" | "run" | "go");
+        let raw = !known || matches!(cmd, "write" | "add" | "run" | "go");
         if over && !raw {
             let _ = bad!(out, "{}: too many words", typed);
             return Effect::None;
         }
-        if all[..if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
+        if all[..if !known { 1 } else if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
             let _ = bad!(out, "{}: quotes go around a whole name", typed);
             return Effect::None;
         }
@@ -1052,7 +1054,21 @@ impl Shell {
                 }
                 Ok(())
             }
-            _ => bad!(out, "unknown command: {} - type help", typed),
+            _ if typed == SETTINGS => return Effect::Settings,
+            _ => match find_program(&self.cwd, typed, vol) {
+                // A name alone is never a file that happens to be here: that
+                // one is `./name`, as on Linux.
+                Ok(mut program) if typed.contains('/') || program.path.as_str().strip_prefix(fs::PROGRAMS_FOLDER).is_some_and(|p| p.starts_with('/')) => {
+                    if program.set_args(rest(0)) {
+                        return Effect::Run(program);
+                    }
+                    bad!(out, "{}: arguments too long ({} characters at most)", typed, MAX_ARGS)
+                }
+                Err(RunError::NotAProgram) if typed.contains('/') => bad!(out, "{}: not a program: {}", "run", typed),
+                Err(RunError::Linux(e)) if typed.contains('/') => bad!(out, "{}: {}: {}", "run", typed, e.message()),
+                Err(RunError::Fs(e)) if typed.contains('/') => fail(out, "run", e, typed),
+                _ => bad!(out, "unknown command: {} - type help", typed),
+            },
         };
         Effect::None
     }
@@ -1635,12 +1651,21 @@ impl Shell {
         let word_start = before_cursor.rfind(' ').map_or(0, |i| i + 1);
         let word = &before_cursor[word_start..];
         // A command after nothing, or after `|`, `&&`, `||`, `;` or `&`.
-        if before_cursor[..word_start].trim_end().is_empty() || before_cursor[..word_start].trim_end().ends_with(['|', '&', ';']) {
+        let first = before_cursor[..word_start].trim_end();
+        if !word.contains('/') && (first.is_empty() || first.ends_with(['|', '&', ';'])) {
             let names = COMMANDS.iter().copied().chain(OTHER_NAMES.iter().map(|(n, _)| *n));
             let mut n = 0;
             for c in names.filter(|c| c.starts_with(word)) {
                 if n < MAX_MATCHES {
                     found[n] = (c, false);
+                    n += 1;
+                }
+            }
+            let mut programs = [("", Kind::File); MAX_MATCHES];
+            let m = vol.names(fs::PROGRAMS_FOLDER, &mut programs).unwrap_or(0);
+            for name in programs[..m].iter().filter_map(|(p, _)| p.strip_suffix(".jx")).chain([SETTINGS]) {
+                if n < MAX_MATCHES && name.starts_with(word) && !found[..n].iter().any(|(f, _)| *f == name) {
+                    found[n] = (name, false);
                     n += 1;
                 }
             }

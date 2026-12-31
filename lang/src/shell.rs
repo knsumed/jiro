@@ -10,7 +10,7 @@ pub const HELP: Row = [
   cat <file>           show a file
   cd [path]            change folder (no path: /arcane/home)
   where                show the current folder
-  run <program>        run a program and wait (Ctrl+C or Ctrl+Alt+C stops it)
+  run <program>        run a program (its name alone does too); Ctrl+C stops it
   go <program>         start a program and keep typing while it runs
   tasks                programs running now
   stop <task|service>  stop a program (its number in tasks) or a service
@@ -76,7 +76,7 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   cat <fichier>        afficher un fichier
   cd [chemin]          changer de dossier (sans chemin : /arcane/home)
   where                afficher le dossier courant
-  run <programme>      lancer un programme et l’attendre (Ctrl+Alt+C l’arrête)
+  run <programme>      lancer un programme (son nom suffit) ; Ctrl+C l’arrête
   go <programme>       lancer un programme et continuer à taper
   tasks                les programmes en marche
   stop <tâche|service> arrêter un programme (numéro dans tasks) ou un service
@@ -144,7 +144,7 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   cat <archivo>        mostrar un archivo
   cd [ruta]            cambiar de carpeta (sin ruta: /arcane/home)
   where                mostrar la carpeta actual
-  run <programa>       ejecutar un programa y esperarlo (Ctrl+Alt+C lo detiene)
+  run <programa>       ejecutar un programa (basta su nombre); Ctrl+C lo para
   go <programa>        ejecutar un programa y seguir escribiendo
   tasks                los programas en marcha
   stop <tarea|servicio> detener un programa (su número en tasks) o un servicio
@@ -211,7 +211,7 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   cat <Datei>          eine Datei anzeigen
   cd [Pfad]            Ordner wechseln (ohne Pfad: /arcane/home)
   where                den aktuellen Ordner anzeigen
-  run <Programm>       ein Programm starten und abwarten (Strg+Alt+C stoppt es)
+  run <Programm>       ein Programm starten (der Name genügt); Strg+C stoppt es
   go <Programm>        ein Programm starten und weitertippen
   tasks                die laufenden Programme
   stop <Aufgabe|Dienst> ein Programm (Nummer aus tasks) oder Dienst stoppen

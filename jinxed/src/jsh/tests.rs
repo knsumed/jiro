@@ -193,6 +193,37 @@ fn run_passes_arguments() {
 }
 
 #[test]
+fn a_program_runs_by_its_name() {
+    let mut s = Sh::new();
+    for (line, args) in [("hello", ""), ("hello.jx a", "a"), ("hello  a \"b\"c  d", "a \"b\"c  d"), ("../system/programs/hello x", "x")] {
+        match s.run(line) {
+            (Effect::Run(p), _) => assert_eq!((p.path.as_str(), p.args()), ("/arcane/system/programs/hello.jx", args), "{line}"),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    let long = ["hello"].into_iter().chain([" 1"; 40]).collect::<String>();
+    assert!(matches!(s.run(&long).0, Effect::Run(_)));
+    assert!(matches!(s.run("settings").0, Effect::Settings));
+    // What lies in the folder here is only run by a path.
+    let mut hello = vec![0; s.vol.info("/arcane/system/programs/hello.jx").unwrap().size as usize];
+    s.vol.read("/arcane/system/programs/hello.jx", 0, &mut hello).unwrap();
+    s.vol.write("/arcane/home/mine.jx", &hello).unwrap();
+    assert_eq!(s.run("mine").1, "unknown command: mine - type help\n");
+    assert!(matches!(s.run("./mine").0, Effect::Run(_)));
+    // And no name leads out of the programs' folder.
+    for name in ["notes.txt", ".", ".."] {
+        assert_eq!(s.run(name).1, format!("unknown command: {name} - type help\n"));
+    }
+    assert_eq!(s.run("./notes.txt").1, "run: not a program: ./notes.txt\n");
+    assert_eq!(s.run("./nothing").1, "run: not found: ./nothing\n");
+    // jsh's own commands come first.
+    s.vol.write("/arcane/system/programs/count.jx", &hello).unwrap();
+    assert!(!matches!(s.run("count notes.txt").0, Effect::Run(_)));
+    assert_eq!(s.tab("hell"), (Completion::Unique(2), "o ".into()));
+    assert_eq!(s.tab("./min"), (Completion::Unique(5), "e.jx ".into()));
+}
+
+#[test]
 fn run_completes_program_names() {
     let s = Sh::new();
     assert_eq!(s.tab("run hel"), (Completion::Unique(3), "lo ".into()));
@@ -363,7 +394,7 @@ fn extra_spaces_are_ignored() {
 #[test]
 fn completes_command() {
     let s = Sh::new();
-    assert_eq!(s.tab("hel"), (Completion::Unique(2), "p ".into()));
+    assert_eq!(s.tab("abo"), (Completion::Unique(3), "ut ".into()));
     assert_eq!(s.tab("h").0, Completion::Ambiguous);
     assert_eq!(s.tab("zz").0, Completion::None);
 }
@@ -392,10 +423,10 @@ fn lists_ambiguous_paths() {
     assert_eq!(out, "home/  system/\n");
     let mut out = String::new();
     s.shell.list_matches("h", &s.vol, &mut out);
-    assert_eq!(out, "help  hostname  history  head\n");
+    assert_eq!(out, "help  hostname  history  head  hello\n");
     let mut out = String::new();
     s.shell.list_matches("ls | se", &s.vol, &mut out);
-    assert_eq!(out, "services  search  set\n");
+    assert_eq!(out, "services  search  set  settings\n");
 }
 
 #[test]
