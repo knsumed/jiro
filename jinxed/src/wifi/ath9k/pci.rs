@@ -200,12 +200,12 @@ pub struct Card<R> {
     done: Cell<usize>,
     known: Cell<bool>,
     since: Cell<u64>,
-    /// How many came since the reset, and whether the next one belongs to one
-    /// that was dropped.
+    /// How many came since the reset, and whether the next one, of each of the
+    /// two queues that newer cards have, belongs to one that was dropped.
     into: Cell<usize>,
     urgent: Cell<usize>,
     told: Cell<usize>,
-    more: Cell<bool>,
+    more: [Cell<bool>; 2],
     rates: Cell<Rates>,
     /// For who has to find out what is wrong: the last trouble, the chip's
     /// own number, and how often it was reset for not working.
@@ -244,7 +244,7 @@ impl<R: Regs> Card<R> {
             into: Cell::new(0),
             urgent: Cell::new(0),
             told: Cell::new(0),
-            more: Cell::new(false),
+            more: [const { Cell::new(false) }; 2],
             rates: Cell::new(Rates::new(false, None)),
             note: Cell::new(""),
             chip: Cell::new(0),
@@ -419,7 +419,8 @@ impl<R: Regs> Card<R> {
     async fn deaf(&self) {
         self.on.set(0);
         mac::halt(self).await;
-        self.write(0x981C, 0);
+        // The radio itself; from the AR9300 on it has another place.
+        self.write(if self.gen.get() == Gen::Rings { 0x981C } else { 0xA20C }, 0);
         self.done.set(self.out.get());
     }
 
@@ -429,7 +430,7 @@ impl<R: Regs> Card<R> {
             c.set(0);
         }
         self.known.set(false);
-        self.more.set(false);
+        self.more.iter().for_each(|m| m.set(false));
         if self.gen.get() != Gen::Rings {
             self.poke(TOLD_AT, &[0; 9 * TOLD]);
             self.write(0x830, self.address(TOLD_AT));
@@ -465,9 +466,7 @@ impl<R: Regs> Card<R> {
 
     /// `heard`, from the AR9300 on.
     fn heard_new(&self, on: u8, f: &mut impl FnMut(&mut [u8], i8, u8)) {
-        for (next, first, n) in [(&self.urgent, 0, URGENT), (&self.into, URGENT, INTO - URGENT)] {
-            // Of a frame in pieces there is none: each fits one buffer.
-            let mut skip = false;
+        for (next, more, first, n) in [(&self.urgent, &self.more[0], 0, URGENT), (&self.into, &self.more[1], URGENT, INTO - URGENT)] {
             for _ in 0..n {
                 let i = first + next.get();
                 let at = IN_AT + 4096 * i as u64;
@@ -480,9 +479,12 @@ impl<R: Regs> Card<R> {
                 let (info, rate, size, rssi) = (status(0), status(1) >> 24, status(2), (status(5) >> 24) as i8);
                 let len = (size & 0xFFF) as usize;
                 let own = info >> 14 == 0x168C << 2;
-                // What is not from the card spoils the next one too.
-                let bad = core::mem::replace(&mut skip, !own || size & 0x1000 != 0);
-                if own && !bad && !skip && end & 0x16 == 2 && rate < 0x90 && (14..=4096 - HEAD).contains(&len) {
+                // The longest frames have two buffers, and the second may
+                // only be there with the next tick. What is not from the card
+                // spoils the next one too.
+                let part = !own || size & 0x1000 != 0;
+                let before = more.replace(part);
+                if !part && !before && end & 0x16 == 2 && rate < 0x90 && (14..=4096 - HEAD).contains(&len) {
                     // SAFETY: the card is done with this buffer until it is
                     // given back below.
                     let b = unsafe { core::slice::from_raw_parts_mut((self.mem + at + HEAD as u64) as *mut u8, len - 4) };
@@ -521,7 +523,7 @@ impl<R: Regs> Card<R> {
             let (rate, size, rssi, end) = (status(0) >> 24, status(1), (status(4) >> 24) as i8, status(8));
             let len = (size & 0xFFF) as usize;
             let part = lost || size & 0x1000 != 0;
-            let before = self.more.replace(part);
+            let before = self.more[0].replace(part);
             let whole = !part && !before;
             // No checksum error, none of the radio's, a rate there is.
             if whole && end & 0x16 == 2 && rate < 0x90 && (14..=ROOM).contains(&len) {
