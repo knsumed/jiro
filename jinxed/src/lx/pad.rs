@@ -72,10 +72,10 @@ pub fn read(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, 
     loop {
         let Some(&mut Fd::Input { id, gen, mut seen, nonblock, mono, .. }) = lx.fds.get(fd) else { return Err(-EINVAL) };
         let p = get(id, gen).ok_or(-ENODEV)?;
-        let (now, clock) = (sched::now_ms(), if mono { mono_ns() } else { real_ns() });
+        let (now, clock) = (mono_ns(), if mono { mono_ns() } else { real_ns() });
         let mut done = 0;
         while let (true, Some((e, next))) = (done + size <= len, p.next(seen)) {
-            let ns = clock.saturating_sub(now.saturating_sub(e.at) * 1_000_000);
+            let ns = clock.saturating_sub(now.saturating_sub(e.at * 1_000_000));
             let (bytes, n) = event(&e, ns, short);
             user(lx, root, buf + done, size, true).ok_or(-EFAULT)?.copy_from_slice(&bytes[..n]);
             (done, seen) = (done + size, next);

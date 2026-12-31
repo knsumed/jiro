@@ -35,9 +35,9 @@ struct Timer {
     clock: u64,
     /// `at` comes nearer while the machine sleeps.
     sleeps: bool,
-    /// When it rings next, in jinxed's ms (0: not armed).
+    /// When it rings next, in `now_ns`'s ns (0: not armed).
     at: u64,
-    /// Then every `every` ms (0: once).
+    /// Then every `every` ns (0: once).
     every: u64,
     /// Rings not read yet, before `at`.
     rung: u64,
@@ -198,7 +198,7 @@ pub fn timerfd(lx: &mut Lx, clock: u64, flags: u64) -> Result<i64, i64> {
 
 /// Counts the rings up to now.
 fn tick(t: &mut Timer) {
-    let now = sched::now_ms();
+    let now = sched::now_ns();
     if t.at == 0 || now < t.at {
         return;
     }
@@ -208,7 +208,7 @@ fn tick(t: &mut Timer) {
     } else {
         let n = (now - t.at) / t.every + 1;
         t.rung = t.rung.saturating_add(n);
-        t.at += n * t.every;
+        t.at = t.at.saturating_add(n * t.every);
     }
 }
 
@@ -216,8 +216,8 @@ fn tick(t: &mut Timer) {
 fn current(t: &mut Timer) -> [u8; 32] {
     tick(t);
     let mut out = [0u8; 32];
-    out[..16].copy_from_slice(&timespec(t.every * 1_000_000));
-    let left = if t.at == 0 { 0 } else { (t.at - sched::now_ms()).max(1) * 1_000_000 };
+    out[..16].copy_from_slice(&timespec(t.every));
+    let left = if t.at == 0 { 0 } else { t.at.saturating_sub(sched::now_ns()).max(1) };
     out[16..].copy_from_slice(&timespec(left));
     out
 }
@@ -245,16 +245,16 @@ pub fn settime(lx: &mut Lx, root: u64, fd: i64, flags: u64, new: u64, old: u64) 
         user(lx, root, old, 32, true).ok_or(-EFAULT)?.copy_from_slice(&before);
     }
     let t = timer(id, gen).ok_or(-EINVAL)?;
-    let now = sched::now_ms();
+    let now = sched::now_ns();
     t.rung = 0;
     t.sleeps = counts_sleep(t.clock, flags & ABSTIME != 0);
-    t.every = every.div_ceil(1_000_000);
+    t.every = every;
     t.at = if value == 0 {
         0
     } else if flags & ABSTIME != 0 {
-        now + value.saturating_sub(clock_ns(t.clock)).div_ceil(1_000_000)
+        now.saturating_add(value.saturating_sub(clock_ns(t.clock)))
     } else {
-        now + value.div_ceil(1_000_000)
+        now.saturating_add(value)
     }
     .max(if value == 0 { 0 } else { 1 });
     // Whoever waits for it counts the time again.
@@ -265,7 +265,7 @@ pub fn settime(lx: &mut Lx, root: u64, fd: i64, flags: u64, new: u64, old: u64) 
 /// The machine slept for `ms`: the timers that count that are nearer.
 pub fn slept(ms: u64) {
     for t in timers().iter_mut().filter(|t| t.used && t.sleeps && t.at != 0) {
-        t.at = t.at.saturating_sub(ms).max(1);
+        t.at = t.at.saturating_sub(ms * 1_000_000).max(1);
         wake(&mut t.waiters);
     }
 }
@@ -296,7 +296,7 @@ pub fn read_timer(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf:
         if nonblock {
             return Err(-EAGAIN);
         }
-        let until = if t.at == 0 { None } else { Some(t.at) };
+        let until = if t.at == 0 { None } else { Some(t.at.div_ceil(1_000_000)) };
         watch_timer(id);
         let r = super::signal::block(until);
         timers()[id as usize].waiters.remove(sched::current_slot());
@@ -316,7 +316,7 @@ pub fn timer_events(id: u8, gen: u16) -> i16 {
 
 /// When the timer rings next (jinxed's ms).
 pub fn timer_deadline(id: u8, gen: u16) -> Option<u64> {
-    timer(id, gen).and_then(|t| if t.at == 0 { None } else { Some(t.at) })
+    timer(id, gen).and_then(|t| if t.at == 0 { None } else { Some(t.at.div_ceil(1_000_000)) })
 }
 
 /// Frees the counters and timers nothing holds.

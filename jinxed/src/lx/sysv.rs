@@ -546,7 +546,7 @@ pub fn semop(lx: &mut Lx, root: u64, a: [u64; 6], time: u64) -> Result<i64, i64>
         at => {
             let b: [u8; 16] = user(lx, root, at, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
             let ns = read_timespec(&b).ok_or(-EINVAL)?;
-            Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000)))
+            Some(sched::after_ns(ns))
         }
     };
     let i = find(sets(), lx, a[0])?;

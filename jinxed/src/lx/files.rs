@@ -1670,7 +1670,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
     if n > MAX_FDS as u64 {
         return Err(-EINVAL);
     }
-    let until = timeout.map(|t| sched::now_ms().saturating_add(t));
+    let until = timeout.map(|t| sched::after_ns(t.saturating_mul(1_000_000)));
     loop {
         let mut ready = 0;
         let mut deadline = None;
@@ -1754,7 +1754,7 @@ fn select_inner(lx: &mut Lx, root: u64, n: usize, sets: [u64; 3], timeout: Optio
             }
         }
     }
-    let until = timeout.map(|t| sched::now_ms().saturating_add(t));
+    let until = timeout.map(|t| sched::after_ns(t.saturating_mul(1_000_000)));
     loop {
         let mut got = [[0u64; WORDS]; 3];
         let mut ready = 0;

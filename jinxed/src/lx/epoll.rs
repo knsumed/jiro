@@ -335,7 +335,7 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
     }
     let max = max.min(ENTRIES as u64);
     user(lx, root, out, max * 12, true).ok_or(-EFAULT)?;
-    let until = timeout.map(|t| sched::now_ms().saturating_add(t));
+    let until = timeout.map(|t| sched::after_ns(t.saturating_mul(1_000_000)));
     loop {
         let mut got = [(0usize, 0u32); ENTRIES];
         let mut n = 0;

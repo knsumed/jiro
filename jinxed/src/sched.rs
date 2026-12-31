@@ -114,12 +114,38 @@ pub fn now_ms() -> u64 {
     unsafe { TICKS * MS_PER_TICK }
 }
 
+/// The same in ns, finer than the ticks where the CPU's counter tells the
+/// time. Never goes back, whatever CPU asks.
+pub fn now_ns() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = loop {
+        let ms = now_ms();
+        let more = irq::since_tick();
+        // (A tick may come in between.)
+        if ms == now_ms() {
+            break ms * 1_000_000 + more;
+        }
+    };
+    LAST.fetch_max(now, Relaxed).max(now)
+}
+
+/// When `ns` from now are over, for `now_ms`: never too soon. (0: at once.)
+pub fn after_ns(ns: u64) -> u64 {
+    if ns == 0 { now_ms() } else { now_ns().saturating_add(ns).div_ceil(1_000_000) }
+}
+
 /// How long the machine slept in all, in ms.
 static mut SLEPT: u64 = 0;
 
 /// Since boot, in ms, the time the machine slept too.
 pub fn boot_ms() -> u64 {
     now_ms() + unsafe { SLEPT }
+}
+
+/// The same in ns, as `now_ns`.
+pub fn boot_ns() -> u64 {
+    // SAFETY: as `boot_ms`.
+    now_ns() + unsafe { SLEPT } * 1_000_000
 }
 
 /// It slept for `ms` just now.

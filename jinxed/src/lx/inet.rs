@@ -605,7 +605,7 @@ fn wait(id: u8, until: Option<u64>) -> Result<(), i64> {
 
 /// When a call that waits gives up: its timeout from now, if it has one.
 pub(super) fn deadline(ms: u64) -> Option<u64> {
-    (ms != 0).then(|| sched::now_ms().saturating_add(ms))
+    (ms != 0).then(|| sched::after_ns(ms.saturating_mul(1_000_000)))
 }
 
 /// `connect`.

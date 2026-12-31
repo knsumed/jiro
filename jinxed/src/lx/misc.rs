@@ -32,14 +32,17 @@ pub fn clock_moved() {
 }
 
 pub fn mono_ns() -> u64 {
-    sched::now_ms() * 1_000_000
+    sched::now_ns()
 }
 
 /// What `clock` says (CLOCK_REALTIME, _MONOTONIC, _BOOTTIME and their like).
 pub fn clock_ns(clock: u64) -> u64 {
     match clock {
-        0 | 5 | 8 | 11 => real_ns(),
-        7 | 9 => sched::boot_ms() * 1_000_000,
+        0 | 8 | 11 => real_ns(),
+        7 | 9 => sched::boot_ns(),
+        // Those that go by the ticks, as Linux's.
+        5 => sched::boot_ms() * 1_000_000 + since_boot_ns(),
+        6 => sched::now_ms() * 1_000_000,
         _ => mono_ns(),
     }
 }
@@ -62,6 +65,12 @@ const COMPARE_MS: u64 = 60_000;
 
 /// The time, in ns since 1970. Never goes back.
 pub fn real_ns() -> u64 {
+    let start = since_boot_ns();
+    sched::boot_ns() + start
+}
+
+/// The time arcane started, in ns since 1970, kept in step with the CMOS clock.
+fn since_boot_ns() -> u64 {
     let now = sched::now_ms();
     let ticks = boot_unix() * 1000 + sched::boot_ms();
     if now >= COMPARED.load(Relaxed) + COMPARE_MS {
@@ -69,7 +78,7 @@ pub fn real_ns() -> u64 {
         let cmos = rtc::utc().unix().max(0) as u64 * 1000;
         AHEAD.store(clock::ahead(AHEAD.load(Relaxed), ticks, cmos), Relaxed);
     }
-    (ticks + AHEAD.load(Relaxed)) * 1_000_000
+    (boot_unix() * 1000 + AHEAD.load(Relaxed)) * 1_000_000
 }
 
 fn put(lx: &mut Lx, root: u64, at: u64, bytes: &[u8]) -> i64 {
@@ -93,10 +102,10 @@ fn sleep_ns(lx: &mut Lx, root: u64, ns: u64, rem: u64) -> i64 {
         sched::yield_now();
         return 0;
     }
-    let until = sched::now_ms().saturating_add(ns.div_ceil(1_000_000));
-    while sched::now_ms() < until {
-        if super::signal::block(Some(until)).is_err() {
-            if rem != 0 && put(lx, root, rem, &abi::timespec((until - sched::now_ms()) * 1_000_000)) != 0 {
+    let until = mono_ns().saturating_add(ns);
+    while mono_ns() < until {
+        if super::signal::block(Some(until.div_ceil(1_000_000))).is_err() {
+            if rem != 0 && put(lx, root, rem, &abi::timespec(until.saturating_sub(mono_ns()))) != 0 {
                 return -EFAULT;
             }
             return -abi::EINTR;
@@ -109,9 +118,8 @@ fn sleep_ns(lx: &mut Lx, root: u64, ns: u64, rem: u64) -> i64 {
 /// is looked at again each second, as `now_ms` stops then.
 fn sleep_until(clock: u64, ns: u64) -> i64 {
     while let Some(left) = ns.checked_sub(clock_ns(clock)).filter(|&l| l > 0) {
-        let ms = left.div_ceil(1_000_000);
-        let ms = if counts_sleep(clock, true) { ms.min(1000) } else { ms };
-        if super::signal::block(Some(sched::now_ms().saturating_add(ms))).is_err() {
+        let left = if counts_sleep(clock, true) { left.min(1_000_000_000) } else { left };
+        if super::signal::block(Some(sched::after_ns(left))).is_err() {
             return -abi::EINTR;
         }
     }
@@ -175,7 +183,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             } else if a[1] == 0 {
                 0
             } else {
-                put(lx, root, a[1], &abi::timespec(1_000_000_000 / crate::arch::pit::HZ))
+                put(lx, root, a[1], &abi::timespec(if matches!(a[0], 5 | 6) || !crate::arch::clock::steady() { 1_000_000_000 / crate::arch::pit::HZ } else { 1 }))
             }
         }
         nr::GETTIMEOFDAY => {

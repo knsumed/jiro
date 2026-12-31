@@ -954,7 +954,7 @@ pub fn timed_wait(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
     } else {
         let Some(t) = user(lx, root, a[2], 16, false) else { return -EFAULT };
         let Some(ns) = abi::read_timespec(&t[..16].try_into().unwrap()) else { return -EINVAL };
-        Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000)))
+        Some(sched::after_ns(ns))
     };
     let slot = sched::current_slot();
     loop {
@@ -997,7 +997,7 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
         return -EINVAL;
     }
     let which = which as usize;
-    let now = itimer_now(lx, which, sched::now_ms());
+    let now = itimer_now(lx, which, sched::after_ns(1));
     let set = if new != 0 {
         let Some(b) = user(lx, root, new, 32, false) else { return -EFAULT };
         let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
@@ -1031,7 +1031,7 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
 /// `alarm(seconds)`: SIGALRM then (0: none); the seconds the last one had
 /// left.
 pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
-    let now = sched::now_ms();
+    let now = sched::after_ns(1);
     let at = lx.itimers[0].0;
     let left = if at == 0 { 0 } else { at.saturating_sub(now).div_ceil(1000).max(1) };
     lx.itimers[0] = (if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 }, 0);

@@ -252,16 +252,15 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
             let until = if a[3] != 0 {
                 let b: [u8; 16] = user(lx, root, a[3], 16, false).ok_or(-EFAULT)?.try_into().unwrap();
                 let ns = abi::read_timespec(&b).ok_or(-EINVAL)?;
-                let now = sched::now_ms();
                 // WAIT counts from now; WAIT_BITSET gives a clock time.
                 let wait_ns = if op == 0 {
                     ns
                 } else if a[1] & 256 != 0 {
                     ns.saturating_sub(super::misc::real_ns())
                 } else {
-                    ns.saturating_sub(now * 1_000_000)
+                    ns.saturating_sub(sched::now_ns())
                 };
-                Some(now.saturating_add(wait_ns.div_ceil(1_000_000)))
+                Some(sched::after_ns(wait_ns))
             } else {
                 None
             };
@@ -311,9 +310,9 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
             let until = match a[3] {
                 at if at != 0 && op != 8 => {
                     let b: [u8; 16] = user(lx, root, at, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
-                    let clock = if op == 6 || a[1] & 256 != 0 { super::misc::real_ns() } else { sched::now_ms() * 1_000_000 };
+                    let clock = if op == 6 || a[1] & 256 != 0 { super::misc::real_ns() } else { sched::now_ns() };
                     let ns = abi::read_timespec(&b).ok_or(-EINVAL)?.saturating_sub(clock);
-                    Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000)))
+                    Some(sched::after_ns(ns))
                 }
                 _ => None,
             };

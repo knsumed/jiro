@@ -65,6 +65,14 @@ pub fn passed(last: &mut u64, now: u64, period: u64) -> u64 {
     n
 }
 
+/// The ns since the last tick counted, which `last` (as `passed` left it)
+/// tells: never as many as a tick has, so that the next one, late or early,
+/// does not turn the time back.
+pub fn into(last: u64, now: u64, khz: u64, hz: u64) -> u64 {
+    let ns = now.saturating_sub(last) as u128 * 1_000_000 / khz as u128;
+    ns.min((1_000_000_000 / hz - 1) as u128) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +108,25 @@ mod tests {
         assert_eq!(at(1080), 1, "and that one not");
         assert_eq!(at(1090), 1);
         assert_eq!((at(50), at(60), at(90)), (1, 1, 2), "a counter set back");
+    }
+
+    #[test]
+    fn time_between_ticks_never_turns_back() {
+        // 4 ms ticks of a 1 GHz counter, some late, one lost, one early.
+        let (mut last, mut ticks, mut was) = (0, 0, 0);
+        let mut seen = 0;
+        for tick_at in [10_000_000, 14_000_000, 18_900_000, 22_000_000, 30_100_000, 33_000_000, 36_000_000] {
+            for now in (seen..tick_at).step_by(100_000).filter(|_| seen != 0) {
+                let ns = ticks * 4_000_000 + into(seen, now, 1_000_000, 250);
+                assert!(ns >= was, "{ns} after {was}");
+                was = ns;
+            }
+            ticks += passed(&mut last, tick_at, 4_000_000);
+            seen = last.min(tick_at);
+        }
+        assert_eq!(into(1000, 3000, 2_000_000, 250), 1000, "2000 cycles at 2 GHz");
+        assert_eq!(into(0, u64::MAX, 1, 250), 3_999_999, "a tick that does not come");
+        assert_eq!(into(9, 5, 1_000_000, 250), 0, "a counter behind the first CPU's");
     }
 
     #[test]

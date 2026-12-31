@@ -177,7 +177,7 @@ fn until(lx: &mut Lx, root: u64, at: u64) -> Result<Option<u64>, i64> {
     }
     let b: [u8; 16] = user(lx, root, at, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
     let ns = read_timespec(&b).ok_or(-EINVAL)?.saturating_sub(misc::real_ns());
-    Ok(Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000))))
+    Ok(Some(sched::after_ns(ns)))
 }
 
 fn wait(id: u8, gen: u16, reader: bool, until: Option<u64>) -> Result<(), i64> {

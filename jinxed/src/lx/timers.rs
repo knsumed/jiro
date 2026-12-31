@@ -26,8 +26,8 @@ struct Timer {
     sig: u32,
     thread: u32,
     value: i64,
-    /// When it rings next, in jinxed's ms (0: not armed), and then every
-    /// `every` ms (0: once).
+    /// When it rings next, in `now_ns`'s ns (0: not armed), and then every
+    /// `every` ns (0: once).
     at: u64,
     every: u64,
     /// Rings the last signal stands for, besides its own.
@@ -56,16 +56,17 @@ pub fn exec(leader: u32) {
 /// The machine slept for `ms`: the timers that count that are nearer.
 pub fn slept(ms: u64) {
     for t in all().iter_mut().filter(|t| t.sleeps && t.at != 0) {
-        t.at = t.at.saturating_sub(ms).max(1);
+        t.at = t.at.saturating_sub(ms * 1_000_000).max(1);
     }
 }
 
 /// The clock is at `now` (ms).
 pub fn tick(now: u64) {
+    let now = now * 1_000_000;
     for (id, t) in all().iter_mut().enumerate().filter(|(_, t)| t.at != 0 && t.at <= now) {
         let rings = if t.every == 0 { 1 } else { (now - t.at) / t.every + 1 };
-        t.at = if t.every == 0 { 0 } else { t.at + rings * t.every };
-        t.over = rings - 1;
+        t.at = if t.every == 0 { 0 } else { t.at.saturating_add(rings * t.every) };
+        t.over = (rings - 1).min(i32::MAX as u64);
         let Some((at, _)) = state(t.leader) else {
             *t = FREE;
             continue;
@@ -91,10 +92,10 @@ pub fn call(lx: &mut Lx, root: u64, n: u64, a: [u64; 6]) -> Result<i64, i64> {
         return create(lx, root, a);
     }
     let t = all().get_mut(a[0] as u32 as usize).filter(|t| t.leader == lx.leader).ok_or(-EINVAL)?;
-    let now = sched::now_ms();
+    let now = sched::now_ns();
     let mut current = [0u8; 32];
-    current[..16].copy_from_slice(&timespec(t.every * 1_000_000));
-    current[16..].copy_from_slice(&timespec(if t.at == 0 { 0 } else { t.at.saturating_sub(now).max(1) * 1_000_000 }));
+    current[..16].copy_from_slice(&timespec(t.every));
+    current[16..].copy_from_slice(&timespec(if t.at == 0 { 0 } else { t.at.saturating_sub(now).max(1) }));
     let mut tell = |to: u64| user(lx, root, to, 32, true).ok_or(-EFAULT).map(|b| b.copy_from_slice(&current));
     match n {
         nr::TIMER_GETTIME => tell(a[1])?,
@@ -114,9 +115,9 @@ pub fn call(lx: &mut Lx, root: u64, n: u64, a: [u64; 6]) -> Result<i64, i64> {
                 if a[1] & ABSTIME != 0 {
                     value = value.saturating_sub(clock_ns(t.clock));
                 }
-                t.at = now + value.div_ceil(1_000_000);
+                t.at = now.saturating_add(value);
             }
-            (t.every, t.over) = (every.div_ceil(1_000_000), 0);
+            (t.every, t.over) = (every, 0);
         }
     }
     Ok(0)

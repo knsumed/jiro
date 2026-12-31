@@ -21,6 +21,14 @@ pub fn slept() {
     COUNTED.store(0, Relaxed);
 }
 
+/// The same, but never ahead of the counter.
+static SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// The ns since the last tick: 0 where the CPU's counter cannot tell.
+pub fn since_tick() -> u64 {
+    if clock::steady() { ticks::into(SEEN.load(Relaxed), crate::rng::tsc(), clock::khz(), pit::HZ) } else { 0 }
+}
+
 const QUEUE_SIZE: usize = 64;
 
 static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
@@ -169,8 +177,10 @@ pub fn due() {
 fn count(from_program: bool, came: u64) {
     let ticks = if clock::steady() {
         let mut last = COUNTED.load(Relaxed);
-        let n = ticks::passed(&mut last, crate::rng::tsc(), clock::khz() * 1000 / pit::HZ);
+        let now = crate::rng::tsc();
+        let n = ticks::passed(&mut last, now, clock::khz() * 1000 / pit::HZ);
         COUNTED.store(last, Relaxed);
+        SEEN.store(last.min(now), Relaxed);
         n
     } else {
         came
