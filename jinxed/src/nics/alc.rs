@@ -4,7 +4,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::nic::alc::chip;
 
-use super::{map, registers_only, started, zeroed, Regs};
+use super::{map, registers_only, started_with, zeroed, Regs};
 use crate::pci;
 
 pub type Alc = jinxed::nic::alc::Alc<Regs>;
@@ -16,5 +16,5 @@ pub fn init(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) ->
     registers_only(&dev);
     dev.line_awake();
     let express = dev.capability(0x10).unwrap_or(0);
-    started(&dev, Alc::start(chip, regs, express, |pages| zeroed(frames, pages), || dev.enable_memory_and_dma()))
+    started_with(&dev, Alc::mac, |last| Alc::start(chip, regs, express, last, |pages| zeroed(frames, pages), || dev.enable_memory_and_dma()))
 }

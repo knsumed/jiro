@@ -12,7 +12,7 @@ pub mod r8139;
 pub mod tulip;
 pub mod vmxnet3;
 
-use core::ptr::{read_volatile, write_volatile};
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
@@ -120,6 +120,23 @@ pub fn started<T>(dev: &pci::Device, card: Option<T>) -> Option<T> {
         registers_only(dev);
     }
     card
+}
+
+/// The address each card had, by its place on the bus.
+static mut ADDRESSES: [Option<((u8, u8, u8), [u8; 6])>; 4] = [None; 4];
+
+/// The same as `started`, for a card that may have its address from the
+/// firmware alone: a sleep takes it away, so `start` is given the last one
+/// (zeros the first time).
+pub fn started_with<T>(dev: &pci::Device, mac: fn(&T) -> [u8; 6], start: impl FnOnce([u8; 6]) -> Option<T>) -> Option<T> {
+    // SAFETY: cards are started one after the other, by one CPU.
+    let all = unsafe { &mut *addr_of_mut!(ADDRESSES) };
+    let last = all.iter().flatten().find(|a| a.0 == dev.place()).map(|a| a.1);
+    let card = started(dev, start(last.unwrap_or_default()))?;
+    if let (None, Some(free)) = (last, all.iter_mut().find(|a| a.is_none())) {
+        *free = Some((dev.place(), mac(&card)));
+    }
+    Some(card)
 }
 
 pub use jinxed::device::Dma;

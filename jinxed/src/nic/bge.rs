@@ -392,7 +392,8 @@ impl<R: Regs, C: Config> Bge<R, C> {
 
     /// Starts the card, port `port` of its chip, whose PCI Express
     /// capability is at `express` (0: none). `ape` are the registers behind
-    /// BAR 2, if it is `shared`. `memory` gives so many zeroed frames in a
+    /// BAR 2, if it is `shared`, and `last` the address it had before a
+    /// sleep, if any. `memory` gives so many zeroed frames in a
     /// row, and `bus_master` lets the card reach them, once it has forgotten
     /// the firmware's.
     #[allow(clippy::too_many_arguments)]
@@ -403,6 +404,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
         config: C,
         port: u8,
         express: u8,
+        last: [u8; 6],
         mut memory: impl FnMut(u64) -> Option<u64>,
         bus_master: impl FnOnce(),
     ) -> Option<Bge<R, C>> {
@@ -457,7 +459,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
         if c.mem(MEM_BOARD) == MAGIC && c.mem(MEM_BOARD + 4) & 0x30 == 0x20 {
             return None;
         }
-        c.mac = [c.address_kept(), before].into_iter().find(|&m| is_card(m))?;
+        c.mac = [c.address_kept(), before, last].into_iter().find(|&m| is_card(m))?;
         bus_master();
         c.up().then_some(c)
     }

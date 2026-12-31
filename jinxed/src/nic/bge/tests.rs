@@ -391,11 +391,16 @@ fn frames(pages: u64) -> Option<u64> {
 type Driver = Bge<Both, Card>;
 
 fn try_start(c: Card) -> Option<Driver> {
+    try_again(c, [0; 6])
+}
+
+/// After a sleep, with the address it had.
+fn try_again(c: Card, last: [u8; 6]) -> Option<Driver> {
     let (chip, port) = (c.0.borrow().chip, c.0.borrow().port);
     c.0.borrow_mut().config[1] &= !0b100;
     let express = if chip.asic == B5705 { 0 } else { EXPRESS };
     let ape = chip.shared().then_some(Both::Ape(Ape(c.0)));
-    Bge::start(chip, Both::Card(c), ape, c, port, express, frames, || {
+    Bge::start(chip, Both::Card(c), ape, c, port, express, last, frames, || {
         assert!(c.0.borrow().resets > 0, "it still knows the firmware's rings");
         c.0.borrow_mut().config[1] |= 0b100;
     })
@@ -606,6 +611,8 @@ fn where_the_address_is() {
     let c = card(CARDS[4]);
     c.0.borrow_mut().firmware = false;
     assert!(try_start(c).is_none(), "none at all");
+    assert_eq!(try_again(c, MAC_IS).unwrap().mac(), MAC_IS, "after a sleep");
+    assert_eq!((c.0.borrow().get(ADDRESS), c.0.borrow().get(ADDRESS + 4)), (0x0211, 0x2233_4455));
 }
 
 #[test]
@@ -619,7 +626,7 @@ fn cards_that_are_gone_or_unknown_are_refused() {
         assert!(try_start(c).is_none(), "nothing answers");
         let c = card(which);
         let (chip, ape) = (c.0.borrow().chip, Both::Ape(Ape(c.0)));
-        assert!(Bge::start(chip, Both::Card(c), chip.shared().then_some(ape), c, 0, 0, |_| None, || ()).is_none(), "no memory");
+        assert!(Bge::start(chip, Both::Card(c), chip.shared().then_some(ape), c, 0, 0, MAC_IS, |_| None, || ()).is_none(), "no memory");
         // Or it is gone later.
         let (mut d, c) = start(which);
         c.0.borrow_mut().gone = true;

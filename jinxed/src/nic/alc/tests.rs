@@ -269,8 +269,13 @@ fn frames(pages: u64) -> Option<u64> {
 }
 
 fn try_start(c: Card) -> Option<Alc<Card>> {
+    try_again(c, [0; 6])
+}
+
+/// After a sleep, with the address it had.
+fn try_again(c: Card, last: [u8; 6]) -> Option<Alc<Card>> {
     let chip = c.0.borrow().chip;
-    Alc::start(chip, c, EXPRESS, frames, || {
+    Alc::start(chip, c, EXPRESS, last, frames, || {
         assert!(c.0.borrow().resets > 0, "it still knows the firmware's rings");
         c.0.borrow_mut().master = true;
     })
@@ -432,6 +437,29 @@ fn the_link_comes_and_goes() {
 }
 
 #[test]
+fn an_address_from_the_firmware_alone_outlives_a_sleep() {
+    for id in [0x1063, 0x2060, 0x1083] {
+        let c = card(chip(id, 0xC0).unwrap());
+        let empty = |from_firmware: bool| {
+            let mut m = c.0.borrow_mut();
+            m.put(MASTER, 0);
+            m.put(EEPROM_THERE, 0);
+            m.put(ADDRESS, if from_firmware { 0x2233_4455 } else { 0 });
+            m.put(ADDRESS + 4, if from_firmware { 0x0211 } else { 0 });
+            m.master = false;
+        };
+        empty(true);
+        let mac = try_start(c).unwrap().mac();
+        assert_eq!(mac, MAC_IS);
+        empty(false);
+        assert!(try_start(c).is_none(), "it has none left");
+        assert_eq!(try_again(c, mac).unwrap().mac(), MAC_IS);
+        let m = c.0.borrow();
+        assert_eq!((m.get(ADDRESS), m.get(ADDRESS + 4)), (0x2233_4455, 0x0211), "it takes frames for it");
+    }
+}
+
+#[test]
 fn cards_that_are_gone_or_unknown_are_refused() {
     for id in [0x1063, 0x1091] {
         let c = card(chip(id, 0x10).unwrap());
@@ -442,7 +470,7 @@ fn cards_that_are_gone_or_unknown_are_refused() {
         c.0.borrow_mut().gone = true;
         assert!(try_start(c).is_none(), "nothing answers");
         let c = card(chip(id, 0x10).unwrap());
-        assert!(Alc::start(c.0.borrow().chip, c, 0, |_| None, || ()).is_none(), "no memory");
+        assert!(Alc::start(c.0.borrow().chip, c, 0, MAC_IS, |_| None, || ()).is_none(), "no memory");
         // Or it is gone later.
         let (mut d, c) = start(chip(id, 0x10).unwrap());
         c.0.borrow_mut().gone = true;

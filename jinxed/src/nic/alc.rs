@@ -282,10 +282,11 @@ impl<R: Regs> Alc<R> {
     }
 
     /// Starts the card, whose PCI Express capability is at `express` (0:
-    /// none). `memory` gives so many zeroed frames in a row, and
+    /// none), and which had the address `last` before a sleep, if any: some
+    /// have it from the firmware alone. `memory` gives so many zeroed frames in a row, and
     /// `bus_master` lets the card reach them, once it has forgotten the
     /// firmware's.
-    pub fn start(chip: Chip, regs: R, express: u8, mut memory: impl FnMut(u64) -> Option<u64>, bus_master: impl FnOnce()) -> Option<Alc<R>> {
+    pub fn start(chip: Chip, regs: R, express: u8, last: [u8; 6], mut memory: impl FnMut(u64) -> Option<u64>, bus_master: impl FnOnce()) -> Option<Alc<R>> {
         let mut c = Alc {
             chip,
             regs,
@@ -320,7 +321,7 @@ impl<R: Regs> Alc<R> {
             return None;
         }
         c.reload();
-        c.mac = Some(c.address()).filter(|&m| is_card(m)).or(Some(before).filter(|&m| is_card(m)))?;
+        c.mac = [c.address(), before, last].into_iter().find(|&m| is_card(m))?;
         bus_master();
         c.up().then_some(c)
     }
