@@ -80,6 +80,12 @@ impl Stream {
     }
 }
 
+/// The messages on their way at most, of `most`, in a queue of `size`: each
+/// has three descriptors.
+pub fn slots(size: u16, most: usize) -> usize {
+    (size as usize / 3).min(most)
+}
+
 /// The bytes of sound in a message that came back with `len` bytes written
 /// and `status`: whole frames.
 pub fn heard(len: u32, status: u32) -> usize {

@@ -36,3 +36,9 @@ fn what_was_heard_is_never_more_than_a_message() {
     assert_eq!(heard(3, OK), 0);
     assert_eq!(heard(8 + BYTES, 0x8003), 0);
 }
+
+#[test]
+fn a_small_queue_has_fewer_messages() {
+    assert_eq!([16, 32, 64].map(|size| slots(size, 16)), [5, 10, 16]);
+    assert_eq!(slots(16, 5), 5);
+}

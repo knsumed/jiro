@@ -10,8 +10,12 @@ struct Model {
     regs: [u8; 512],
     codec: Vec<(u64, u16)>,
     ready: bool,
+    taken: bool,
     /// Always as if a buffer was never done being reset.
     stuck: bool,
+    /// A ring was reset while it went, or a codec was asked something without
+    /// being taken first.
+    rude: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -31,21 +35,35 @@ impl Wires<'_> {
 
 impl Regs for Wires<'_> {
     fn r8(&self, at: u64) -> u8 {
+        if self.1 != 0 && at == CODEC_BUSY {
+            self.0.borrow_mut().taken = true;
+        }
         self.get::<1>(at)[0]
     }
 
     fn w8(&self, at: u64, v: u8) {
+        if matches!(at, 0x0B | 0x1B) && v & CONTROL_RESET != 0 {
+            // One that goes ends only when it is told to, and says so.
+            let halted = self.r16(at - 0x0B + STATUS) & STATUS_HALTED != 0 || self.r16(at - 0x0B + SIS_STATUS) & STATUS_HALTED != 0;
+            self.0.borrow_mut().rude |= !halted || self.r8(at) & CONTROL_RUN != 0;
+        }
         let done = matches!(at, 0x0B | 0x1B) && v & CONTROL_RESET != 0 && !self.0.borrow().stuck;
         self.put(at, &[if done { 0 } else { v }]);
     }
 
     fn r16(&self, at: u64) -> u16 {
+        if self.1 == 0 {
+            let mut m = self.0.borrow_mut();
+            m.rude |= !core::mem::take(&mut m.taken);
+        }
         u16::from_le_bytes(self.get(at))
     }
 
     fn w16(&self, at: u64, v: u16) {
         if self.1 == 0 {
-            self.0.borrow_mut().codec.push((at, v));
+            let mut m = self.0.borrow_mut();
+            m.taken = false;
+            m.codec.push((at, v));
         }
         self.put(at, &v.to_le_bytes());
     }
@@ -65,7 +83,15 @@ impl Regs for Wires<'_> {
 }
 
 fn model() -> RefCell<Model> {
-    RefCell::new(Model { regs: [0; 512], codec: vec![], ready: true, stuck: false })
+    let mut regs = [0; 512];
+    // Its rings stand, its codec is awake, an ALC650.
+    for ring in [PI, PO] {
+        regs[256 + ring as usize + STATUS as usize] = STATUS_HALTED as u8;
+        regs[256 + ring as usize + SIS_STATUS as usize] = STATUS_HALTED as u8;
+    }
+    regs[POWER as usize] = 0xF;
+    regs[VENDOR as usize..][..4].copy_from_slice(&[0x4C, 0x41, 0x20, 0x47]);
+    RefCell::new(Model { regs, codec: vec![], ready: true, taken: false, stuck: false, rude: false })
 }
 
 /// Memory below 4 GiB is not to be had in a test: what the card is told is
@@ -119,15 +145,58 @@ fn it_hears() {
     let mut c = start(&m, Kind::Ports).unwrap();
     let bm = Wires(&m, 256);
     let mut n = 0;
-    c.record(true, |_| panic!());
+    // Its ring is reset first, over two ticks.
+    (0..3).for_each(|_| c.record(true, |_| panic!()));
     assert_eq!((bm.r32(0), bm.r8(0x0B), bm.r8(5)), (c.heard as u32, CONTROL_RUN, 31));
     // One that says it is where no buffer is.
     bm.w8(4, 0xFF);
     c.record(true, |b| n += b.len());
     assert_eq!(n, 31 * 960);
     assert_eq!(bm.r8(5), 30);
+    // It stops, then it is reset, then it may start again.
+    bm.w16(STATUS, 0);
     c.record(false, |_| panic!());
-    assert!(c.read.is_none());
+    assert_eq!((c.mic, bm.r8(0x0B)), (Mic::Stops(0), 0));
+    c.record(true, |_| panic!());
+    assert_eq!((c.mic, bm.r8(0x0B)), (Mic::Stops(1), 0));
+    bm.w16(STATUS, STATUS_HALTED);
+    (0..2).for_each(|_| c.record(true, |_| panic!()));
+    assert_eq!(c.mic, Mic::Off);
+    c.record(true, |_| panic!());
+    assert_eq!((c.mic, bm.r8(0x0B)), (Mic::On(0), CONTROL_RUN));
+    assert!(!m.borrow().rude);
+    // One that never says that it stopped is not waited for for ever, and
+    // one that is never done being reset does not start.
+    m.borrow_mut().stuck = true;
+    bm.w16(STATUS, 0);
+    (0..200).for_each(|i| c.record(i > 0, |_| panic!()));
+    assert_eq!(c.mic, Mic::Resets);
+}
+
+#[test]
+fn it_is_polite() {
+    for (kind, status) in [(Kind::Ports, STATUS), (Kind::Sis, SIS_STATUS)] {
+        let m = model();
+        // It played on.
+        Wires(&m, 256).w8(PO + CONTROL, CONTROL_RUN);
+        assert!(start(&m, kind).is_some());
+        assert!(!m.borrow().rude);
+        assert_eq!(Wires(&m, 256).r16(PO + status), STATUS_HALTED);
+    }
+}
+
+/// Analog Devices': both jacks get the front pair.
+#[test]
+fn the_right_jack() {
+    let m = model();
+    assert!(start(&m, Kind::Ports).is_some());
+    assert!(m.borrow().codec.iter().all(|w| w.0 != AD_MISC && w.0 != SURROUND_VOLUME));
+    let m = model();
+    m.borrow_mut().regs[VENDOR as usize..][..4].copy_from_slice(&[0x44, 0x41, 0x70, 0x53]);
+    m.borrow_mut().regs[AD_MISC as usize] = 1;
+    assert!(start(&m, Kind::Ports).is_some());
+    let m = m.borrow();
+    assert!(m.codec.contains(&(AD_MISC, 0x0421)) && m.codec.contains(&(SURROUND_VOLUME, 0)));
 }
 
 #[test]
@@ -136,6 +205,13 @@ fn one_that_does_not_answer() {
         let m = model();
         m.borrow_mut().ready = false;
         assert_eq!(start(&m, kind).is_some(), works, "{kind:?}");
+        // Nor is there a codec.
+        for none in [0, 0xFF] {
+            let m = model();
+            m.borrow_mut().ready = false;
+            m.borrow_mut().regs[VENDOR as usize..][..4].fill(none);
+            assert!(start(&m, kind).is_none());
+        }
         let m = model();
         m.borrow_mut().stuck = true;
         assert!(start(&m, kind).is_none());

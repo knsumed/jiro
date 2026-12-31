@@ -10,7 +10,7 @@ use jinxed::mixer::OUT_RATE;
 use jinxed::nic::virtq::{NEXT, WRITE};
 use jinxed::storage::virtio::{modern, COMMON_LEN, DRIVER_OK};
 use jinxed::usb::audio::Resample;
-use jinxed::virtio_sound::{self as wire, heard, stream, Request, Stream, BYTES, FRAMES, INFO, OK, STREAMS};
+use jinxed::virtio_sound::{self as wire, heard, slots, stream, Request, Stream, BYTES, FRAMES, INFO, OK, STREAMS};
 
 use crate::gpu::{negotiate, Queue, READY, STATUS};
 use crate::pci;
@@ -24,6 +24,9 @@ const WAIT_US: u32 = 1_000_000;
 /// the device says of it.
 const SLOTS: usize = 5;
 const MIC_SLOTS: usize = 16;
+/// So many messages the device could not play, one after the other (it may
+/// give them back at once): it is used no more. Half a second of sound.
+const BAD: usize = 50;
 const SLOT: u64 = 2048;
 const HEAD: u64 = 1920;
 const SAID: u64 = 1928;
@@ -40,7 +43,8 @@ struct Way {
     is: Stream,
     q: Queue,
     mem: Regs,
-    /// (Of the microphone's; to play, the first `SLOTS`.)
+    /// How many messages there are, and which are the device's.
+    slots: usize,
     busy: [bool; MIC_SLOTS],
     resample: Resample,
 }
@@ -52,6 +56,8 @@ pub struct Card {
     asked: u16,
     /// One was refused, and none is made any more.
     refused: bool,
+    /// Messages that were not played, since the last that was.
+    bad: usize,
     out: Way,
     /// What the resampling left over of the last 10 ms, and how much.
     left: [i16; 2 * FRAMES],
@@ -61,10 +67,10 @@ pub struct Card {
 }
 
 impl Way {
-    fn new(is: Stream, q: Queue, frames: &mut FrameAllocator) -> Option<Way> {
+    fn new(is: Stream, q: Queue, most: usize, frames: &mut FrameAllocator) -> Option<Way> {
         let mem = Regs::frames(frames, (MIC_SLOTS as u64 * SLOT).div_ceil(PAGE))?;
         let (from, to) = if is.records { (is.hz, OUT_RATE as u32) } else { (OUT_RATE as u32, is.hz) };
-        Some(Way { is, q, mem, busy: [false; MIC_SLOTS], resample: Resample::new(from, to) })
+        Some(Way { is, slots: slots(q.l.size, most), q, mem, busy: [false; MIC_SLOTS], resample: Resample::new(from, to) })
     }
 
     fn sound(&self, slot: usize) -> &'static mut [i16] {
@@ -133,20 +139,20 @@ impl Card {
             return None;
         }
         let find = |records| (0..n).filter_map(|i| stream(i, &page.bytes(INFOS + 4 + i as u64 * INFO as u64))).find(|s| s.records == records);
-        let out = Way::new(find(false)?, play, frames)?;
+        let out = Way::new(find(false)?, play, SLOTS, frames)?;
         let mic = match find(true) {
-            Some(s) => Way::new(s, record, frames),
+            Some(s) => Way::new(s, record, MIC_SLOTS, frames),
             None => None,
         };
-        let mut card = Card { control, page, asked: 0, refused: false, out, left: [0; 2 * FRAMES], n_left: 0, mic, listens: false };
-        for r in card.out.is.ready(SLOTS as u32) {
+        let mut card = Card { control, page, asked: 0, refused: false, bad: 0, out, left: [0; 2 * FRAMES], n_left: 0, mic, listens: false };
+        for r in card.out.is.ready(card.out.slots as u32) {
             card.ask(r);
         }
         if !until(WAIT_US, || card.answered() || card.refused) || card.refused {
             return None;
         }
         // Something to play first, then it starts.
-        (0..SLOTS).for_each(|i| card.out.offer(i));
+        (0..card.out.slots).for_each(|i| card.out.offer(i));
         card.ask(card.out.is.start());
         (until(WAIT_US, || card.answered() || card.refused) && !card.refused).then_some(card)
     }
@@ -165,12 +171,19 @@ impl Card {
 
     /// Whether all requests were answered.
     fn answered(&mut self) -> bool {
-        while let Some((i, _)) = self.control.done() {
+        // (As many as there are, as in `tick`.)
+        for _ in 0..ASKS {
+            let Some((i, _)) = self.control.done() else { break };
             let i = i / 2 % ASKS as u32;
             self.asked &= !(1 << i);
             self.refused |= self.page.r32(i as u64 * ASK + ANSWER) != OK;
         }
         self.asked == 0
+    }
+
+    /// It does not play what it is given.
+    pub fn broken(&self) -> bool {
+        self.bad >= BAD
     }
 
     pub fn hears(&self) -> bool {
@@ -183,11 +196,11 @@ impl Card {
         // As many as there are: a device that keeps saying more cannot keep
         // jinxed here.
         for _ in 0..SLOTS {
-            if self.out.back().is_none() {
-                break;
-            }
+            let Some((slot, _)) = self.out.back() else { break };
+            let played = self.out.mem.r32(slot as u64 * SLOT + SAID) == OK;
+            self.bad = if played { 0 } else { self.bad + 1 };
         }
-        for slot in 0..SLOTS {
+        for slot in 0..self.out.slots {
             if self.out.busy[slot] {
                 continue;
             }
@@ -244,7 +257,7 @@ impl Card {
         }
         if listen == self.listens {
             if listen {
-                for i in 0..MIC_SLOTS {
+                for i in 0..mic.slots {
                     if !mic.busy[i] {
                         mic.offer(i);
                     }
@@ -257,13 +270,13 @@ impl Card {
             return;
         }
         self.listens = listen;
-        let is = mic.is;
+        let (is, slots) = (mic.is, mic.slots);
         if listen {
-            for r in is.ready(MIC_SLOTS as u32) {
+            for r in is.ready(slots as u32) {
                 self.ask(r);
             }
             if let Some(mic) = self.mic.as_mut() {
-                (0..MIC_SLOTS).for_each(|i| mic.offer(i));
+                (0..slots).for_each(|i| mic.offer(i));
             }
             self.ask(is.start());
         } else {

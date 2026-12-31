@@ -87,6 +87,9 @@ const PCM_VOLUME: u64 = 0x18;
 const RECORD_SELECT: u64 = 0x1A;
 const RECORD_GAIN: u64 = 0x1C;
 const POWER: u64 = 0x26;
+const SURROUND_VOLUME: u64 = 0x38;
+const AD_MISC: u64 = 0x76;
+const VENDOR: u64 = 0x7C;
 // Bus master registers (BAR 1): PCM in, PCM out, then global ones.
 const PI: u64 = 0x00;
 const PO: u64 = 0x10;
@@ -108,11 +111,32 @@ const STATUS_HALTED: u16 = 1;
 const STATUS_CLEAR: u16 = 0b1_1100;
 const CODEC_READY: u32 = 1 << 8;
 
+/// Analog Devices' AD1888, AD1980 and AD1985, whose green jack may be wired
+/// to what they take for the headphones: that, and the line, get the front
+/// pair, and the surround volume is theirs.
+const AD198X: [u32; 3] = [0x4144_5368, 0x4144_5370, 0x4144_5375];
+const AD_FRONT: u16 = 0x0400 | 0x0020;
+
 /// How long the codec may take to wake up, and to take a register; and a
-/// ring to reset; in µs.
+/// ring to stop and to reset; in µs.
 const READY_US: u32 = 500_000;
+const RESET_US: u32 = 10_000;
 const CODEC_US: u32 = 1000;
 const RING_US: u32 = 10_000;
+/// Ticks the microphone's ring has to stop: 100 ms.
+const STOP_TICKS: u8 = 25;
+
+/// What the microphone's ring does. It may be reset only once it has
+/// stopped, and the timer does not wait for either.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mic {
+    Off,
+    /// For so many ticks.
+    Stops(u8),
+    Resets,
+    /// It records; the next buffer to read.
+    On(u8),
+}
 
 pub struct Ac97<R> {
     nabm: R,
@@ -122,10 +146,9 @@ pub struct Ac97<R> {
     base: u64,
     /// The next buffer to fill.
     next: u8,
-    /// The same as `base` for what is recorded, and the next buffer to read;
-    /// None: it does not record now.
+    /// The same as `base` for what is recorded.
     heard: u64,
-    read: Option<u8>,
+    mic: Mic,
 }
 
 /// The list of 32 buffers at `base`, and the buffers after it.
@@ -153,7 +176,8 @@ impl<R: Regs> Ac97<R> {
             nabm.w32(SIS_OUTPUT, nabm.r32(SIS_OUTPUT) | 1); // not muted
         }
         nabm.w32(GLOBAL_CONTROL, 0b10); // out of cold reset
-        if !nabm.until(READY_US, || nabm.r32(GLOBAL_STATUS) & CODEC_READY != 0) && kind != Kind::Memory {
+        let ready = nabm.until(READY_US, || nabm.r32(GLOBAL_STATUS) & CODEC_READY != 0);
+        if !ready && kind != Kind::Memory {
             return None;
         }
         let codec = |at, v| {
@@ -161,14 +185,37 @@ impl<R: Regs> Ac97<R> {
             nabm.until(CODEC_US, || nabm.r8(CODEC_BUSY) & 1 == 0);
             nam.w16(at, v);
         };
+        let ask = |at| {
+            nabm.until(CODEC_US, || nabm.r8(CODEC_BUSY) & 1 == 0);
+            nam.r16(at)
+        };
         codec(RESET, 0);
-        // Its four parts are awake. One that never says so may work.
-        nabm.until(READY_US, || nam.r16(POWER) & 0xF == 0xF);
+        nabm.delay(RESET_US);
+        // Its four parts are awake (all ones: no answer yet). One that never
+        // says so may work.
+        nabm.until(READY_US, || {
+            let v = ask(POWER);
+            v != 0xFFFF && v & 0xF == 0xF
+        });
+        let id = (ask(VENDOR) as u32) << 16 | ask(VENDOR + 2) as u32;
+        // Is there one at all?
+        if !ready && matches!(id, 0 | 0xFFFF_FFFF) {
+            return None;
+        }
+        if AD198X.contains(&id) {
+            codec(AD_MISC, ask(AD_MISC) | AD_FRONT);
+            codec(SURROUND_VOLUME, 0x0000);
+        }
         codec(MASTER_VOLUME, 0x0000); // 0 dB, not muted
         codec(HEADPHONES, 0x0000);
         codec(PCM_VOLUME, 0x0808); // 0 dB
         codec(RECORD_SELECT, 0); // the microphone, both sides
         codec(RECORD_GAIN, 0x0808); // +12 dB (for QEMU, 0 is silence)
+        let status = if kind == Kind::Sis { SIS_STATUS } else { STATUS };
+        // They may still go, after a sleep that was refused.
+        nabm.w8(PI + CONTROL, 0);
+        nabm.w8(PO + CONTROL, 0);
+        nabm.until(RING_US, || nabm.r16(PO + status) & STATUS_HALTED != 0);
         nabm.w8(PO + CONTROL, CONTROL_RESET);
         if !nabm.until(RING_US, || nabm.r8(PO + CONTROL) & CONTROL_RESET == 0) {
             return None;
@@ -176,36 +223,52 @@ impl<R: Regs> Ac97<R> {
         list(base, kind);
         list(heard, kind);
         nabm.w32(PO + LIST, base as u32);
-        let status = if kind == Kind::Sis { SIS_STATUS } else { STATUS };
-        Some(Ac97 { nabm, status, base, next: 0, heard, read: None })
+        Some(Ac97 { nabm, status, base, next: 0, heard, mic: Mic::Stops(0) })
     }
 
     /// Every timer tick: `hear` gets what the microphone heard since the
     /// last one, if a program listens.
     pub fn record(&mut self, listen: bool, mut hear: impl FnMut(&[i16])) {
         let r = self.nabm;
-        if !listen || self.read.is_none() {
-            if listen || self.read.is_some() {
-                r.w8(PI + CONTROL, CONTROL_RESET);
-                r.until(RING_US, || r.r8(PI + CONTROL) & CONTROL_RESET == 0);
-                self.read = None;
-            }
-            if listen {
-                r.w32(PI + LIST, self.heard as u32);
-                r.w8(PI + LAST, BUFFERS - 1);
-                r.w8(PI + CONTROL, CONTROL_RUN);
-                self.read = Some(0);
-            }
-            return;
-        }
         let halted = r.r16(PI + self.status) & STATUS_HALTED != 0;
+        let mut next = match self.mic {
+            Mic::Stops(n) => {
+                self.mic = Mic::Stops(n + 1);
+                if halted || n >= STOP_TICKS {
+                    r.w16(PI + self.status, STATUS_CLEAR);
+                    r.w8(PI + CONTROL, CONTROL_RESET);
+                    self.mic = Mic::Resets;
+                }
+                return;
+            }
+            Mic::Resets => {
+                if r.r8(PI + CONTROL) & CONTROL_RESET == 0 {
+                    self.mic = Mic::Off;
+                }
+                return;
+            }
+            Mic::Off => {
+                if listen {
+                    r.w32(PI + LIST, self.heard as u32);
+                    r.w8(PI + LAST, BUFFERS - 1);
+                    r.w8(PI + CONTROL, CONTROL_RUN);
+                    self.mic = Mic::On(0);
+                }
+                return;
+            }
+            Mic::On(_) if !listen => {
+                r.w8(PI + CONTROL, 0);
+                self.mic = Mic::Stops(0);
+                return;
+            }
+            Mic::On(next) => next,
+        };
         let current = r.r8(PI + CURRENT) % BUFFERS;
-        let mut next = self.read.unwrap_or(0);
         while next != current {
             hear(buffer(self.heard, next));
             next = (next + 1) % BUFFERS;
         }
-        self.read = Some(next);
+        self.mic = Mic::On(next);
         // Up to the one before what it fills now. If it had no more
         // room, it starts again.
         r.w8(PI + LAST, (current + BUFFERS - 1) % BUFFERS);
