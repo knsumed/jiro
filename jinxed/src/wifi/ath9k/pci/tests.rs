@@ -35,6 +35,8 @@ pub enum Trick {
     Forgets,
     /// Each frame comes in two descriptors, and the second has it all.
     Splits,
+    /// Only the first of the two is there yet.
+    Half,
 }
 
 pub struct Model {
@@ -251,6 +253,11 @@ impl Model {
         .unwrap_or(0)
     }
 
+    /// Whether the radio itself is on (AR_PHY_ACTIVE).
+    fn active(&self) -> bool {
+        self.regs[if self.new() { 0xA20C } else { 0x981C } / 4] & 1 != 0
+    }
+
     /// A descriptor of the newer kind.
     fn send_new(&mut self, at: u32) {
         if self.trick == Trick::Stuck {
@@ -317,7 +324,10 @@ impl Model {
         self.came += 1;
         let q = (self.came % 16 != 0) as usize;
         let garbage = self.trick == Trick::Garbage && self.random() % 2 == 0;
+        let half = self.trick == Trick::Half;
         let split = self.trick == Trick::Splits;
+        // The rest goes to the same queue.
+        self.came -= half as usize;
         for i in 0..1 + split as usize {
             let Some(at) = self.fifo[q].pop_front() else { return };
             assert!((0..12).all(|i| self.get(at, i) == 0));
@@ -328,7 +338,7 @@ impl Model {
             b.extend([1, 2, 3, 4]);
             assert!(b.len() <= self.regs[0x60 / 4] as usize && self.regs[0x60 / 4] == 4096 - 48);
             self.bytes(at + 48, b.len().next_multiple_of(4))[..b.len()].copy_from_slice(&b);
-            let part = if split && i == 0 { 0x1000 } else { 0 };
+            let part = if half || split && i == 0 { 0x1000 } else { 0 };
             for (i, v) in [(0, 0x168C_0000), (1, 0x0B << 24), (2, b.len() as u32 | part), (5, 45 << 24), (11, 3)] {
                 let v = if garbage { self.random() | (i == 11) as u32 } else { v };
                 self.put(at, i, v);
@@ -358,15 +368,17 @@ impl Model {
         assert!(b.len() <= (self.get(at, 3) & 0xFFF) as usize);
         self.bytes(self.get(at, 1), b.len().next_multiple_of(4))[..b.len()].copy_from_slice(&b);
         self.came += 1;
-        if self.trick == Trick::Splits {
+        if matches!(self.trick, Trick::Splits | Trick::Half) {
             for (i, v) in [(4, 0x0B << 24), (5, 0x1000 | 64), (12, 3)] {
                 self.put(at, i, v);
             }
             self.end = Some(at);
             self.into = Some(self.get(at, 0)).filter(|&l| l != 0);
-            self.trick = Trick::None;
-            self.hear(f, channel);
-            self.trick = Trick::Splits;
+            if self.trick == Trick::Splits {
+                self.trick = Trick::None;
+                self.hear(f, channel);
+                self.trick = Trick::Splits;
+            }
             return;
         }
         let garbage = self.trick == Trick::Garbage && self.random() % 2 == 0;
@@ -798,7 +810,8 @@ fn cards_that_do_not_work() {
         let mut pc = pc(card);
         pc.m.borrow_mut().trick = trick;
         for t in 0..2000 {
-            // It goes on where nothing is heard.
+            // It goes on where nothing is heard, with the radio off.
+            assert!(!pc.card.ready() || !pc.m.borrow().active());
             if t == 0 || pc.card.ready() {
                 pc.card.tune(t as u8 % 13 + 1, None);
             }
@@ -964,7 +977,7 @@ fn a_switch_of_the_laptop() {
             assert_eq!(polarity, if reversed == 0 { 8 } else { 0 });
             turn(pc.m, false);
             pc.pass(1000);
-            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().uses());
+            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().uses() && !pc.m.borrow().active());
             assert_eq!((pc.card.fault(), pc.card.falls.get()), (None, 0));
         }
     }
@@ -979,10 +992,10 @@ fn a_switch_of_the_laptop() {
             assert!(pc.card.dark.get() && !pc.card.ready() && !pc.m.borrow().uses());
             turn(pc.m, true);
             (100..200).for_each(|t| pc.pass(4 * t));
-            assert!(!pc.card.dark.get() && pc.card.ready());
+            assert!(!pc.card.dark.get() && pc.card.ready() && pc.m.borrow().active());
             turn(pc.m, false);
             pc.pass(1000);
-            assert!(pc.card.dark.get() && !pc.card.has_room());
+            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().active());
         }
     }
     // A pin that an AR9462 has not.
@@ -1054,6 +1067,18 @@ fn frames_in_two_pieces() {
             w.got.clear();
             w.hear(&f);
             assert_eq!(w.got.len(), i as usize % 2);
+            w.run(10);
+        }
+        // The second half comes after the card was asked for frames, in
+        // either queue of the newer ones.
+        for i in 0..200 {
+            let f = w.sealed(0, 400 + i, 0, 0, &OWN, TEXT);
+            for (trick, n) in [(Trick::Half, 0), (Trick::None, 0), (Trick::None, 1)] {
+                m.borrow_mut().trick = trick;
+                w.got.clear();
+                w.hear(&f);
+                assert_eq!(w.got.len(), n, "{card} {i}");
+            }
             w.run(10);
         }
     }

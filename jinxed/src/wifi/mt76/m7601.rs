@@ -10,7 +10,8 @@ const PROGRAM: &str = "/arcane/system/firmware/mt7601u.bin.z";
 const HEADER: usize = 32;
 const VECTORS: usize = 64;
 
-const USB: u32 = CFG | 0x238;
+/// One of the chip's own registers, unlike the MT7612U's.
+const USB: u32 = 0x238;
 const USB_ON: u32 = 1 << 23 | 1 << 22;
 const USB_JOINS: u32 = 1 << 21;
 /// Throws away what is under way.

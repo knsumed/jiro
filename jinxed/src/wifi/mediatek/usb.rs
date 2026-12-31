@@ -3,7 +3,7 @@
 //! After Linux' mt76 (mt7921/usb.c, mt792x_usb.c, usb.c); its notice is in
 //! `super`.
 
-use super::super::ath9k::{endpoints, End};
+use super::super::ath9k::{endpoints, interface, End};
 use super::{load, Bus, Model, Op};
 
 /// Vendor and product of the adapters made with it: MediaTek's own number,
@@ -13,20 +13,9 @@ pub fn usb(vendor: u16, product: u16) -> Option<Model> {
 }
 
 /// Its pipes in configuration `desc`: events and frames in; then out those
-/// for commands, for data and the program, and for management. Bluetooth may
-/// be there too, with pipes of its own.
+/// for commands, for data and the program, and for management.
 pub fn ends(desc: &[u8]) -> Option<(End, [End; 3])> {
-    let (mut from, mut d) = (None, desc);
-    while let Some(len) = d.first().map(|n| *n as usize).filter(|n| *n >= 2 && *n <= d.len()) {
-        if d[1] == 4 {
-            if from.is_some() {
-                break;
-            }
-            from = (d.get(5..8) == Some(&[0xFF; 3])).then_some(desc.len() - d.len());
-        }
-        d = &d[len..];
-    }
-    let own = &desc[from?..desc.len() - d.len()];
+    let own = interface(desc, |class| class == [0xFF; 3])?;
     let bulk = |into: bool| endpoints(own).filter(move |(a, e)| e.every.is_none() && (a & 0x80 != 0) == into).map(|e| e.1);
     let mut out = bulk(false);
     Some((bulk(true).next()?, [out.next()?, out.next()?, out.nth(3)?]))

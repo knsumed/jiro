@@ -955,7 +955,10 @@ impl Bus for Xhci {
         if self.radio.take_if(|r| r.slot == slot).is_some() {
             crate::bluetooth::unplugged();
         }
-        self.wifi.take_if(|w| w.slot == slot);
+        if self.wifi.take_if(|w| w.slot == slot).is_some() {
+            // It may have been starting; no card inside does meanwhile.
+            crate::air::packed();
+        }
         self.stranger.take_if(|s| s.0 == slot);
         for a in self.audio.iter_mut() {
             if a.as_ref().is_some_and(|a| a.slot == slot) {
