@@ -20,6 +20,7 @@ if ! cmp -s build/jlc2.jx build/jlc3.jx; then
 fi
 rm -rf build/root && cp -r root build/root
 mkdir -p build/root/arcane/system/programs build/root/arcane/system/source
+tools/licences.sh > build/root/arcane/system/licences.txt
 # The home folders the files app uses (git keeps no empty folder).
 mkdir -p build/root/arcane/home/downloads build/root/arcane/home/documents build/root/arcane/home/pictures
 for src in programs/*.jl; do

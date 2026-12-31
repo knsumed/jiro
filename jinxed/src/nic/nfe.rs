@@ -10,6 +10,7 @@
 //! Written after OpenBSD's and FreeBSD's if_nfe.c and if_nfereg.h, whose
 //! notices are:
 //!
+//! Copyright (c) 2006 Shigeaki Tagashira <shigeaki@se.hiroshima-u.ac.jp>
 //! Copyright (c) 2006, 2007 Damien Bergamini <damien.bergamini@free.fr>
 //! Copyright (c) 2005, 2006 Jonathan Gray <jsg@openbsd.org>
 //!

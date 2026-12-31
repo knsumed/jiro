@@ -9,6 +9,21 @@ use jinxed::usb::realtek;
 use super::*;
 use crate::usbbus::next_gen;
 
+/// The last of Realtek's network adapters that did not start by its own
+/// protocol, or carried nothing: it is not tried again, nor after the PC
+/// slept.
+static mut REALTEK_FAILED: Option<(u16, u16)> = None;
+
+pub(super) fn realtek_failed() -> Option<(u16, u16)> {
+    // SAFETY: one CPU, and the timer does not interrupt kernel code.
+    unsafe { REALTEK_FAILED }
+}
+
+pub(super) fn set_realtek_failed(id: Option<(u16, u16)>) {
+    // SAFETY: as in `realtek_failed`.
+    unsafe { REALTEK_FAILED = id }
+}
+
 /// Transfers waiting for frames, and frames on their way out, two in a page.
 const RX: usize = 32;
 const TX: usize = 16;
@@ -165,7 +180,7 @@ impl Xhci {
     /// configuration, `config`, the maker's own, before its other endpoints
     /// are set up: so another one can still be chosen.
     pub(super) fn realtek(&mut self, id: Option<(u16, u16)>, speed: u32, ep0: &mut Ring, slot: u32, config: u8, buf: u64) -> Option<(Chip, Adapter)> {
-        let id = id.filter(|id| realtek::known(id.0, id.1) && self.realtek_failed != Some(*id) && self.net_free())?;
+        let id = id.filter(|id| realtek::known(id.0, id.1) && realtek_failed() != Some(*id) && self.net_free())?;
         self.allow(if self.state.hot { SETUP_MS } else { BOOT_MS });
         if !self.ask(ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
@@ -181,7 +196,7 @@ impl Xhci {
         self.allow(LOOK_MS);
         if realtek::version(&mut Zero { x: self, ep0, slot, buf }).is_some() {
             say(format_args!("usb: a network adapter did not start: {}; by CDC then\n", chip.name()));
-            self.realtek_failed = Some(id);
+            set_realtek_failed(Some(id));
         }
         None
     }
@@ -387,7 +402,7 @@ pub fn card() -> Option<(u32, Mac, &'static str)> {
         let Some(n) = x.net.as_mut().filter(|n| realtek::useless(now, n.heard, n.dead, n.asked)) else { continue };
         if let Some(id) = n.realtek.take() {
             say(format_args!("usb: nothing came from {}: plug it in again, then it goes by CDC\n", n.name));
-            x.realtek_failed = Some(id);
+            set_realtek_failed(Some(id));
         }
     }
     let (x, gen) = both()?;

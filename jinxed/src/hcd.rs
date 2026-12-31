@@ -180,7 +180,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut
                 c,
                 index: n,
                 page,
-                state: State::new(),
+                state: State::new(0x100 + n),
                 ears: [None; EARS],
                 hubs: [const { None }; MAX_HUBS],
                 radio: None,

@@ -635,7 +635,12 @@ impl<R: Regs> Card<R> {
     /// Looks at what was sent.
     fn reap(&self) {
         let new = self.gen.get() != Gen::Rings;
-        while self.flying() != 0 {
+        // Once around at most: a card that never stops telling must not stop
+        // jinxed here.
+        for _ in 0..TOLD {
+            if self.flying() == 0 {
+                return;
+            }
             let at = 128 * self.done.get() as u64;
             // What became of it, and where its kind and its rates are.
             let told = TOLD_AT + 36 * self.told.get() as u64;

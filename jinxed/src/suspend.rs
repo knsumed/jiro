@@ -208,6 +208,7 @@ fn sleep(others: u64) -> Result<u64, Why> {
     BUSY.store(true, Relaxed);
     let keys = ps2mouse::config();
     xhci::stop(frames);
+    crate::usbbus::all_gone();
     hcd::stop(frames);
     fb::save();
     let text = if fb::active() { None } else { vga::Saved::new(frames) };

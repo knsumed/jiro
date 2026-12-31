@@ -22,7 +22,7 @@ use jinxed::wifi::unknown;
 
 use crate::arch::{self, clock, intr};
 use crate::process::frames;
-use crate::{block, disk, fb, i2cbus, kept, media, netdev, pci, power, sched, sound, ui, usbbus};
+use crate::{air, block, disk, fb, i2cbus, kept, media, netdev, pci, power, sched, sound, ui, usbbus};
 
 /// The file's name on a stick, and where it goes on a disk with arcane.
 pub const FILE: &str = "ARCANE-REPORT.TXT";
@@ -240,7 +240,7 @@ fn cpu(o: &mut Text) -> fmt::Result {
 /// IDE whose disk is asked for at the old ports.
 fn missed(d: &pci::Device) -> bool {
     let ide = d.class().0 == 1 && d.class().1 == 1 && block::disks().any(|b| b.driver() == "ATA");
-    !ide && !d.driven() && d.kind() == 0 && !d.is_bridge() && !matches!(d.class().0, 0x03 | 0x05 | 0x08 | 0x0B | 0x11)
+    !ide && !d.driven() && !air::knows(d.vendor_device()) && d.kind() == 0 && !d.is_bridge() && !matches!(d.class().0, 0x03 | 0x05 | 0x08 | 0x0B | 0x11)
 }
 
 /// The same devices for the settings, those on USB too.
@@ -258,7 +258,7 @@ pub fn lacking(mut f: impl FnMut(Lacking)) {
         f((kind, unknown::maker(vendor).unwrap_or(""), vendor, device));
     }
     usbbus::seen(|d| {
-        if !d.kept {
+        if d.here && !d.kept {
             f((key!("usb"), unknown::maker(d.vendor).unwrap_or(""), d.vendor, d.product));
         }
     });

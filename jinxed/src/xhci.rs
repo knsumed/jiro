@@ -141,9 +141,6 @@ struct Xhci {
     video: Option<video::Video>,
     /// The device that is set up is asked nothing once `total` is past this.
     net_until: u64,
-    /// The last of Realtek's network adapters that did not start by its own
-    /// protocol, or carried nothing: it is not tried again.
-    realtek_failed: Option<(u16, u16)>,
     /// How many polls the last `wait` took, and all of them.
     polls: u32,
     total: u64,
@@ -343,12 +340,11 @@ impl Xhci {
             audio: [const { None }; audio::MAX],
             video: None,
             net_until: 0,
-            realtek_failed: None,
             polls: 0,
             total: 0,
             bad_probes: 0,
             ports,
-            state: State::new(),
+            state: State::new(index),
         };
         // What is plugged in comes and goes: its pages are not the controller's.
         let kept = frames.keep(false);
@@ -755,7 +751,9 @@ impl Xhci {
             if ready.is_none() {
                 lan = self.find_net(&mut ep0, slot, buf);
                 // One that has no such way may try its maker's again.
-                self.realtek_failed.take_if(|r| lan.is_none() && Some(*r) == id);
+                if lan.is_none() && net::realtek_failed() == id {
+                    net::set_realtek_failed(None);
+                }
             }
             if let (None, Some(f)) = (lan, own) {
                 return self.net(frames, at, slot, f, chip, ready, id, input, ep0, buf);

@@ -169,7 +169,7 @@ pub struct Seen {
     /// jinxed has a driver for it.
     pub kept: bool,
     /// It is what is in its place now.
-    here: bool,
+    pub here: bool,
 }
 
 impl core::fmt::Display for Seen {
@@ -199,6 +199,18 @@ pub fn seen(f: impl FnMut(&Seen)) {
     seen_last().0.iter().flatten().for_each(f);
 }
 
+/// What was plugged in at `at`, or behind it, is not there any more.
+fn gone(bus: &State, Place(root, route, depth): Place) {
+    let mask = (1u32 << (4 * depth)) - 1;
+    let under = |s: &&mut Seen| s.bus == bus.bus && s.at.root == root && s.at.depth >= depth && s.at.route & mask == route;
+    seen_last().0.iter_mut().flatten().filter(under).for_each(|s| s.here = false);
+}
+
+/// The PC sleeps: what is there when it wakes is met again.
+pub fn all_gone() {
+    seen_last().0.iter_mut().flatten().for_each(|s| s.here = false);
+}
+
 /// Asks the device at `at`, which has its address, what it is: 18 bytes in
 /// `buf`.
 pub fn meet<B: Bus>(b: &mut B, ep0: &mut B::Ep0, at: At, slot: u32, buf: u64) {
@@ -210,7 +222,7 @@ pub fn meet<B: Bus>(b: &mut B, ep0: &mut B::Ep0, at: At, slot: u32, buf: u64) {
     let d = unsafe { core::ptr::read_volatile(buf as *const [u8; 18]) };
     let half = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]);
     let new = Seen {
-        bus: b.state() as *mut State as usize,
+        bus: b.state().bus,
         at,
         vendor: half(8),
         product: half(10),
@@ -239,7 +251,7 @@ impl Seen {
 /// More on the device last met at `at`: its configuration `desc`, or that it
 /// was kept.
 pub fn met(bus: &State, at: At, desc: Option<&[u8]>) {
-    let place = (bus as *const State as usize, at.root, at.route);
+    let place = (bus.bus, at.root, at.route);
     let Some(s) = seen_last().0.iter_mut().flatten().find(|s| s.here && s.place() == place) else { return };
     match desc {
         Some(d) if d.len() > 16 && d[9 + 1] == 4 => s.first = [d[9 + 5], d[9 + 6], d[9 + 7]],
@@ -250,6 +262,8 @@ pub fn met(bus: &State, at: At, desc: Option<&[u8]>) {
 
 /// What a controller's ports and slots are up to.
 pub struct State {
+    /// Which controller it is, the same one after a sleep too.
+    bus: usize,
     /// Set once boot is done: reports that come while something else is
     /// waited for are handled as the timer would.
     pub running: bool,
@@ -271,8 +285,9 @@ pub struct State {
 }
 
 impl State {
-    pub const fn new() -> State {
+    pub const fn new(bus: usize) -> State {
         State {
+            bus,
             running: false,
             hot: false,
             port_event: false,
@@ -514,6 +529,9 @@ pub trait Bus: Sized {
         let action = hotplug::action(v, self.state().slots.on_root(n).is_some());
         let k = n as usize - 1;
         let attach = matches!(action, Action::Attach | Action::Again);
+        if attach || v & hotplug::CONNECTED == 0 {
+            gone(self.state(), Place(n, 0, 0));
+        }
         // A port that keeps failing waits its turn, its change kept for
         // then; and after too many pages kept, nothing more is taken.
         if attach && k < MAX_PORTS && now < self.state().quiet_until[k] {
@@ -727,6 +745,9 @@ pub trait Bus: Sized {
         let mut log = crate::serial::Serial;
         let mut look = Look { noise: change & 0x1F == 0, ..Look::default() };
         let plugged = change & 1 != 0;
+        if plugged || st & hub::CONNECTED == 0 {
+            gone(self.state(), Place(root, route, depth));
+        }
         if (plugged || st & hub::CONNECTED == 0) && self.state().slots.under(root, route, depth).is_some() {
             while let Some(s) = self.state().slots.under(root, route, depth) {
                 self.drop_slot(frames, s);

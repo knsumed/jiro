@@ -231,6 +231,16 @@ impl core::fmt::Display for Hex {
     }
 }
 
+/// Whether a driver has PCI card `id`: it may be off, for an adapter on USB,
+/// without its program or after a fault.
+pub fn knows((vendor, device): (u16, u16)) -> bool {
+    use jinxed::wifi::{ath9k, iwl, mediatek, realtek};
+    ath9k::is_it(vendor, device)
+        || realtek::pci::card(vendor, device).is_some()
+        || mediatek::pci::card(vendor, device).is_some()
+        || vendor == 0x8086 && iwl::name(device).is_some()
+}
+
 /// The adapter at work: its driver's time, once a tick at least. `deliver`
 /// gets the Ethernet frames that came.
 pub fn step(mut deliver: impl FnMut(&[u8])) {
