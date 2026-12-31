@@ -161,8 +161,8 @@ pub struct Seen {
     /// Which controller, and where on it.
     bus: usize,
     at: At,
-    vendor: u16,
-    product: u16,
+    pub vendor: u16,
+    pub product: u16,
     /// The device's class, subclass and protocol, and its first interface's.
     class: [u8; 3],
     first: [u8; 3],

@@ -62,8 +62,8 @@ impl Radio for Air {
         }
     }
 
-    fn widest(&self, channel: u8) -> (u8, bool) {
-        self.via.as_ref().map_or((20, false), |v| v.widest(channel))
+    fn widest(&self, channel: u8, bssid: &Mac) -> u8 {
+        self.via.as_ref().map_or(20, |v| v.widest(channel, bssid))
     }
 
     fn streams(&self) -> usize {

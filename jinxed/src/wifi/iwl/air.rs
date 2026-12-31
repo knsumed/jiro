@@ -50,8 +50,8 @@ impl<H: Host> Card<H> {
                 }
                 if j.settled {
                     self.lanes().await?;
-                    let (sent, last) = self.quiet.get();
-                    if j.peer.wide > 20 && self.tally.get().fast.0 == 0 && sent >= 20 && self.now.get() > last + 5000 {
+                    if self.quiet.get().1 >= 20 && self.nothing_came(&j, 5000) {
+                        self.deaf.set(Some(j.peer.bssid));
                         self.fail("nothing comes on a wide channel");
                     }
                 }
@@ -230,7 +230,7 @@ impl<H: Host> Card<H> {
             self.phy_old(CHANGE, j.channel, self.hears(), p.wide).await?;
             self.h.say(format_args!("channel {} with {} MHz", j.channel, p.wide));
         }
-        self.quiet.set((0, 0));
+        self.quiet.set((self.now.get(), 0, false));
         self.station(1, 0, &p).await?;
         self.mac_text(CHANGE, &j).await?;
         self.buffers(true).await?;
@@ -254,15 +254,23 @@ impl<H: Host> Card<H> {
         Ok(())
     }
 
+    /// Whether the channel is wide for so long, and nothing came for this PC
+    /// on it. A shorter stay says nothing: whoever sends an access point's
+    /// goodbye could make them all slow.
+    fn nothing_came(&self, j: &Joined, ms: u64) -> bool {
+        let (since, _, came) = self.quiet.get();
+        j.peer.aid != 0 && j.peer.wide > 20 && !came && self.now.get() >= since + ms
+    }
+
     /// The card forgets the access point, once the last frames are out.
     async fn forget(&self) -> Did {
         let Some(j) = self.joined.get() else { return Ok(()) };
         self.wait(100, || self.head.get() == self.tail.get()).await?;
         let t = self.tally.get();
         self.h.say(format_args!("left channel {}, it was let in: {}, sent {}, {} not taken (status {:x}), heard {}, {} damaged, the fastest with {} MHz, {} streams, speed {}", j.channel, j.peer.aid != 0, t.sent, t.lost, t.status, t.heard, t.damaged, 20 << t.fast.0, t.fast.1, t.fast.2));
-        if j.peer.aid != 0 && j.peer.wide > 20 && self.quiet.get().1 == 0 {
-            self.narrow.set(true);
-            self.h.say(format_args!("nothing came on the wide channel: from now on 20 MHz"));
+        if self.nothing_came(&j, 3000) {
+            self.deaf.set(Some(j.peer.bssid));
+            self.h.say(format_args!("nothing came on the wide channel: 20 MHz with this one"));
         }
         // From here on no frame is taken.
         self.joined.set(None);
@@ -454,7 +462,8 @@ impl<H: Host> Card<H> {
         }
         let Some(h) = Head::parse(f) else { return };
         if h.is_data() && !is_group(&h.to) && self.old() != 0 {
-            self.quiet.set((0, self.now.get()));
+            let (since, sent, _) = self.quiet.get();
+            self.quiet.set((since, sent, true));
             let speed = self.last_speed.get();
             let new = match (speed >> 26 & 1, speed >> 8 & 1) {
                 (1, _) => ((speed >> 11 & 3) as u8, (speed >> 4 & 3) as u8 + 1, speed as u8 & 0xF),
@@ -570,7 +579,8 @@ impl<H: Host> Card<H> {
         if i == self.tail.get() {
             self.since.set(self.now.get());
         }
-        self.quiet.set((self.quiet.get().0.saturating_add(h.is_data() as u32), self.quiet.get().1));
+        let (since, sent, came) = self.quiet.get();
+        self.quiet.set((since, sent.saturating_add((h.is_data() && h.kind & 0x40 == 0) as u32), came));
         self.head.set(i.wrapping_add(1));
         fence(Ordering::SeqCst);
         self.h.w32(WRITE_AT, (self.queue.get() as u32) << if old { 8 } else { 16 } | (self.head.get() & self.wrap()) as u32);
@@ -639,13 +649,13 @@ impl<H: Host> Radio for &Card<H> {
         self.left.set(true);
     }
 
-    fn widest(&self, channel: u8) -> (u8, bool) {
+    fn widest(&self, channel: u8, bssid: &Mac) -> u8 {
         let has = |all: u64| index(channel).is_some_and(|i| all >> i & 1 != 0);
         let (half, whole) = self.wide.get();
-        if !self.takes_blocks() || self.narrow.get() || !has(half) {
-            return (20, false);
+        if !self.takes_blocks() || self.narrow.get() || self.deaf.get() == Some(*bssid) || !has(half) {
+            return 20;
         }
-        (if has(whole) { 80 } else { 40 }, self.ac.get())
+        if has(whole) && self.ac.get() { 80 } else { 40 }
     }
 
     fn streams(&self) -> usize {

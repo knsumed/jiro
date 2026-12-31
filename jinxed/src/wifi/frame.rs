@@ -286,10 +286,8 @@ pub struct Bss {
     /// those all its stations have to know.
     pub rates: Rates,
     pub ht: bool,
-    /// How wide its channel is, in MHz (20, 40 or 80), and whether it has
-    /// 802.11ac there.
+    /// How wide its channel is, in MHz: 20, 40 or, with 802.11ac, 80.
     pub wide: u8,
-    pub vht: bool,
     pub qos: bool,
     pub short_slot: bool,
     pub short_preamble: bool,
@@ -321,14 +319,14 @@ pub fn middle(channel: u8, mhz: u8) -> Option<u8> {
     (at % 4 == 0).then(|| from + at / all * all + all / 2 - 2)
 }
 
-/// How wide the access point's channel is, and whether it speaks 802.11ac:
-/// what it says has to be a channel there is.
-fn width(list: &[u8], on: u8) -> (u8, bool) {
-    let (Some(ht), Some(now), Some(half)) = (element(list, E_HT), element(list, E_HT_NOW), middle(on, 40)) else { return (20, false) };
+/// How wide the access point's channel is: what it says has to be a channel
+/// there is.
+fn width(list: &[u8], on: u8) -> u8 {
+    let (Some(ht), Some(now), Some(half)) = (element(list, E_HT), element(list, E_HT_NOW), middle(on, 40)) else { return 20 };
     // It has 40 MHz, uses them, and the other half lies above or below.
     let side = if half > on { 1 } else { 3 };
     if ht[0] & 2 == 0 || now.get(1).is_none_or(|n| n & 7 != side | 4) {
-        return (20, false);
+        return 20;
     }
     let vht = element(list, E_VHT).is_some_and(|v| v.len() == 12 && v[4] & 3 != 3);
     let whole = match element(list, E_VHT_NOW) {
@@ -337,7 +335,7 @@ fn width(list: &[u8], on: u8) -> (u8, bool) {
         Some(&[2, at, ..]) => middle(on, 80).is_some_and(|m| m.abs_diff(at) == 8),
         _ => false,
     };
-    (if vht && whole { 80 } else { 40 }, vht)
+    if vht && whole { 80 } else { 40 }
 }
 
 impl Bss {
@@ -381,7 +379,6 @@ impl Bss {
         }
         // 802.11n only goes with CCMP, or no protection.
         let ht = element(list, E_HT).is_some_and(|h| h.len() >= 26 && h[3] != 0);
-        let (wide, vht) = if ht { width(list, on) } else { (20, false) };
         let wmm = elements(list).any(|(id, b)| id == E_VENDOR && b.starts_with(&[0x00, 0x50, 0xF2, 2]) && b.len() >= 7);
         Some(Bss {
             bssid: head.third,
@@ -395,8 +392,7 @@ impl Bss {
             rsnx_raw: kept.1.unwrap_or(Kept::NONE),
             rates,
             ht: ht && wmm,
-            wide: if wmm { wide } else { 20 },
-            vht: vht && wmm,
+            wide: if ht && wmm { width(list, on) } else { 20 },
             qos: wmm,
             short_slot: caps & 1 << 10 != 0,
             short_preamble: caps & 1 << 5 != 0,
@@ -487,18 +483,17 @@ pub(super) mod tests {
         let wmm: (u8, &[u8]) = (E_VENDOR, &[0, 0x50, 0xF2, 2, 1, 1, 0]);
         let wide = |on: u8, side: u8, now: &[u8]| {
             let f = beacon(1, &[(E_SSID, b"x"), (E_RATES, &[12]), (E_HT, &ht), (E_HT_NOW, &[on, side, 0]), (E_VHT, &vht), (E_VHT_NOW, now), wmm]);
-            let b = Bss::parse(&Head::parse(&f).unwrap(), &f[24..], on, -50, 0).unwrap();
-            (b.wide, b.vht)
+            Bss::parse(&Head::parse(&f).unwrap(), &f[24..], on, -50, 0).unwrap().wide
         };
-        assert_eq!(wide(36, 5, &[1, 42, 0, 0, 0]), (80, true));
-        assert_eq!(wide(48, 7, &[1, 42, 50, 0, 0]), (80, true), "160 MHz, of which 80");
-        assert_eq!(wide(52, 5, &[2, 50, 0, 0, 0]), (80, true));
-        assert_eq!(wide(36, 5, &[0, 0, 0, 0, 0]), (40, true));
+        assert_eq!(wide(36, 5, &[1, 42, 0, 0, 0]), 80);
+        assert_eq!(wide(48, 7, &[1, 42, 50, 0, 0]), 80, "160 MHz, of which 80");
+        assert_eq!(wide(52, 5, &[2, 50, 0, 0, 0]), 80);
+        assert_eq!(wide(36, 5, &[0, 0, 0, 0, 0]), 40);
         // Channels there are not, or that do not go together.
-        assert_eq!(wide(36, 5, &[1, 58, 0, 0, 0]), (40, true));
-        assert_eq!(wide(36, 7, &[1, 42, 0, 0, 0]), (20, false));
-        assert_eq!(wide(36, 1, &[1, 42, 0, 0, 0]), (20, false), "it uses 20 MHz now");
-        assert_eq!(wide(6, 5, &[1, 42, 0, 0, 0]), (20, false));
+        assert_eq!(wide(36, 5, &[1, 58, 0, 0, 0]), 40);
+        assert_eq!(wide(36, 7, &[1, 42, 0, 0, 0]), 20);
+        assert_eq!(wide(36, 1, &[1, 42, 0, 0, 0]), 20, "it uses 20 MHz now");
+        assert_eq!(wide(6, 5, &[1, 42, 0, 0, 0]), 20);
     }
 
     #[test]

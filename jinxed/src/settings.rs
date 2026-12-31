@@ -80,7 +80,9 @@ pub const SECTIONS: [(Section, &str, &str); 15] = [
 pub const MAX_PICTURES: usize = 6;
 pub const NAME_MAX: usize = 40;
 pub const MAX_SERVICES: usize = 8;
-pub const MAX_DRIVERS: usize = 10;
+pub const MAX_DRIVERS: usize = 9;
+/// How many devices without a driver the page names.
+pub const MAX_LACKING: usize = 3;
 
 /// A short name kept by value (a file or a service).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +138,9 @@ pub struct Open {
 
 /// A row of the drivers page: device, driver, in use.
 pub type Driver = (&'static str, &'static str, bool);
+/// A device no driver of jinxed has: what it is, its maker ("" if unknown),
+/// and the numbers of its vendor and of itself.
+pub type Lacking = (&'static str, &'static str, u16, u16);
 
 /// What jinxed knows about the machine and the system, for the pages.
 #[derive(Clone, Copy)]
@@ -154,6 +159,8 @@ pub struct Facts<'a> {
     pub hz: u32,
     pub uefi: bool,
     pub drivers: &'a [Driver],
+    /// The first of the devices without a driver, and how many there are.
+    pub lacking: (&'a [Lacking], usize),
     pub sound: Option<&'static str>,
     pub user: &'a str,
     pub cpu: &'a str,

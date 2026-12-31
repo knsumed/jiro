@@ -347,10 +347,13 @@ pub struct Card<H> {
     /// It failed with an access point of 802.11n: from now on without blocks
     /// of frames and second stream, in case it was them.
     plain: Cell<bool>,
-    /// The same with a wide channel, which is tried without first.
+    /// The same with a wide channel, which is tried without first; and the
+    /// last access point of which nothing came on one.
     narrow: Cell<bool>,
-    /// Frames that went out since one came for this PC alone, and when.
-    quiet: Cell<(u32, u64)>,
+    deaf: Cell<Option<Mac>>,
+    /// Since when the channel is wide, the frames with text that went out,
+    /// and whether one came for this PC alone.
+    quiet: Cell<(u64, u32, bool)>,
     /// It has one stream, whatever its antennas are.
     lone: Cell<bool>,
     /// The access point's last beacon: its clock, the card's, and the beacons
@@ -502,7 +505,8 @@ impl<H: Host> Card<H> {
             blocks: [const { Cell::new(Blocks { want: None, have: None, asked: 0, told: 0 }) }; LANES],
             plain: Cell::new(false),
             narrow: Cell::new(false),
-            quiet: Cell::new((0, 0)),
+            deaf: Cell::new(None),
+            quiet: Cell::new((0, 0, false)),
             lone: Cell::new(false),
             beacon: Cell::new((0, 0, 0, 0)),
             copy: Cell::new((0, 0)),
@@ -871,7 +875,9 @@ pub async fn run<H: Host>(c: &Card<H>) {
         c.fault.set(None);
         let why = c.life().await.err().unwrap_or(Stop::Off);
         let peer = c.goal.get().and_then(|g| g.peer).filter(|p| matches!(why, Stop::Fault(_)) && p.ht);
-        if peer.is_some_and(|p| p.wide > 20) {
+        if peer.is_some_and(|p| p.wide > 20 && c.deaf.get() == Some(p.bssid)) {
+            // Its next stay there is on 20 MHz.
+        } else if peer.is_some_and(|p| p.wide > 20) {
             c.narrow.set(true);
             c.h.say(format_args!("from now on on channels of 20 MHz"));
         } else if c.takes_blocks() && peer.is_some() {

@@ -35,6 +35,7 @@ fn facts() -> Facts<'static> {
         hz: 0,
         uefi: true,
         drivers: &DRIVERS,
+        lacking: (&[], 0),
         sound: Some("AC'97 · intel 82801AA"),
         user: "ari",
         cpu: "QEMU Virtual CPU",
@@ -456,7 +457,8 @@ fn every_page_fits_in_every_language() {
         page(&w, &s, &|_| {});
     }
     // What the pages say when things are otherwise.
-    const ROWS: [Driver; 10] = [
+    const LACKING: [Lacking; MAX_LACKING] = [("wi-fi", "Qualcomm", 0x17CB, 0x1103), ("usb", "", 0x06CB, 0x009A), ("other device", "", 0xFFFF, 0xFFFF)];
+    const ROWS: [Driver; MAX_DRIVERS] = [
         ("display", "Bochs display", true),
         ("keyboard", "PS/2 · USB HID", true),
         ("mouse", "USB HID", true),
@@ -464,11 +466,10 @@ fn every_page_fits_in_every_language() {
         ("disk", "NVMe", true),
         ("sound", "HD Audio", false),
         ("network", "e1000", false),
-        ("nvidia gpu", "", false),
         ("wi-fi", "", false),
         ("bluetooth", "", false),
     ];
-    w.facts = Facts { sound: None, user: "", drivers: &ROWS, uptime_ms: 100 * 3_600_000, disk: "nvme0, partition 2", ..facts() };
+    w.facts = Facts { sound: None, user: "", drivers: &ROWS, lacking: (&LACKING, 32), uptime_ms: 100 * 3_600_000, disk: "nvme0, partition 2", ..facts() };
     w.pictures.clear();
     for (k, state) in ["broken file", "stopped", "ended", "done", "restarting", "failed", "running"].iter().enumerate() {
         w.services.push(Service { name: Name::new("a"), running: k > 3, at_boot: true, state });

@@ -16,8 +16,9 @@ use jinxed::fat::Change;
 use jinxed::fs::{self, MEDIA};
 use jinxed::klog::End;
 use jinxed::memory::PAGE;
-use jinxed::settings::Name;
+use jinxed::settings::{Lacking, Name};
 use jinxed::smbios;
+use jinxed::wifi::unknown;
 
 use crate::arch::{self, clock, intr};
 use crate::process::frames;
@@ -237,6 +238,27 @@ fn cpu(o: &mut Text) -> fmt::Result {
 fn missed(d: &pci::Device) -> bool {
     let ide = d.class().0 == 1 && d.class().1 == 1 && block::disks().any(|b| b.driver() == "ATA");
     !ide && !d.driven() && d.kind() == 0 && !matches!(d.class().0, 0x03 | 0x05 | 0x06 | 0x08 | 0x0B | 0x11)
+}
+
+/// The same devices for the settings, those on USB too.
+pub fn lacking(mut f: impl FnMut(Lacking)) {
+    for d in pci::devices().filter(missed) {
+        let (vendor, device) = d.vendor_device();
+        let kind = match d.class() {
+            (0x01, ..) => key!("disk"),
+            (0x02, 0x80, _) | (0x0D, ..) => key!("wi-fi"),
+            (0x02, ..) => key!("network"),
+            (0x04, ..) => key!("sound"),
+            (0x0C, 0x03, _) => key!("usb"),
+            _ => key!("other device"),
+        };
+        f((kind, unknown::maker(vendor).unwrap_or(""), vendor, device));
+    }
+    usbbus::seen(|d| {
+        if !d.kept {
+            f((key!("usb"), unknown::maker(d.vendor).unwrap_or(""), d.vendor, d.product));
+        }
+    });
 }
 
 /// What the class of a device says, for those people know.

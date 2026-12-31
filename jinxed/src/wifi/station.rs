@@ -46,10 +46,10 @@ pub trait Radio {
     /// The station has no access point any more: what it sent last is still
     /// to go out.
     fn leave(&mut self) {}
-    /// How wide a channel it hears around this one, in MHz, and whether it
-    /// has 802.11ac.
-    fn widest(&self, _channel: u8) -> (u8, bool) {
-        (20, false)
+    /// How wide a channel it hears around this one with this access point,
+    /// in MHz: 20, 40, or 80 with 802.11ac.
+    fn widest(&self, _channel: u8, _bssid: &Mac) -> u8 {
+        20
     }
     /// How many streams of 802.11n it hears at once.
     fn streams(&self) -> usize {
@@ -181,8 +181,8 @@ struct Target {
     pmf: bool,
     hash: bool,
     aid: u16,
-    /// Width and 802.11ac, as both sides have them.
-    wide: (u8, bool),
+    /// The width that both sides have.
+    wide: u8,
 }
 
 #[derive(Clone)]
@@ -467,7 +467,7 @@ impl Station {
             for net in self.trial.iter().chain(nets) {
                 let Some((akm, pmf, hash)) = Station::way(&s.bss, net) else { continue };
                 if best.is_none_or(|b| b.bss.signal < s.bss.signal) {
-                    best = Some(Target { bss: s.bss, net: *net, trial: self.trial.is_some(), akm, pmf, hash, aid: 0, wide: (20, false) });
+                    best = Some(Target { bss: s.bss, net: *net, trial: self.trial.is_some(), akm, pmf, hash, aid: 0, wide: 20 });
                 }
             }
         }
@@ -481,7 +481,7 @@ impl Station {
             aid: t.aid,
             rates: t.bss.rates,
             ht: t.bss.ht,
-            wide: t.wide.0,
+            wide: t.wide,
             short_slot: t.bss.short_slot,
             short_preamble: t.bss.short_preamble,
             interval: t.bss.interval,
@@ -489,9 +489,7 @@ impl Station {
     }
 
     fn join(&mut self, mut t: Target, radio: &mut dyn Radio) {
-        let (mhz, ac) = radio.widest(t.bss.channel);
-        let ac = ac && t.bss.vht;
-        t.wide = (t.bss.wide.min(if ac { mhz } else { mhz.min(40) }), ac);
+        t.wide = t.bss.wide.min(radio.widest(t.bss.channel, &t.bss.bssid));
         self.drop_all();
         self.sweep.channel = 0;
         self.signal = t.bss.signal as i32 * 16;
@@ -776,9 +774,11 @@ impl Station {
         rates(&mut w, t.bss.channel);
         w.put(Station::own_elements(t).get());
         if t.bss.ht {
-            ht(&mut w, radio.streams(), t.wide.0);
+            ht(&mut w, radio.streams(), t.wide);
         }
-        if t.wide.1 && t.wide.0 > 20 {
+        // It says 80 MHz: to an access point that uses these with a card that
+        // does not, only 802.11n.
+        if t.wide == 80 {
             vht(&mut w, radio.streams());
         }
         if t.bss.qos {

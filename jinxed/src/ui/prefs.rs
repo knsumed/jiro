@@ -22,7 +22,7 @@ use jinxed::mouse::gestures::Taste;
 use jinxed::settings::password::Ask;
 use jinxed::storage::health::Health;
 use lang::key;
-use jinxed::settings::{self, Driver, Effect, Facts, Name, Open, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
+use jinxed::settings::{self, Driver, Effect, Facts, Lacking, Name, Open, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
 
 use super::{act, Ui};
 use crate::air as wifi;
@@ -461,10 +461,21 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("disk"), if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
         (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
-        (key!("nvidia gpu"), "", false),
         (key!("wi-fi"), air.strip_suffix(" (wi-fi)").unwrap_or("ath9k_htc"), !air.is_empty()),
         (key!("bluetooth"), "USB (HCI)", crate::bluetooth::there()),
     ]
+}
+
+/// The devices the page names that have no driver, and how many there are.
+fn lacking(out: &mut [Lacking; settings::MAX_LACKING]) -> usize {
+    let mut n = 0;
+    crate::report::lacking(|l| {
+        if let Some(o) = out.get_mut(n) {
+            *o = l;
+        }
+        n += 1;
+    });
+    n
 }
 
 /// The services page's rows.
@@ -510,6 +521,8 @@ fn health() -> Option<Health> {
 fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let h = hardware();
     let rows = drivers(h);
+    let mut without = [("", "", 0, 0); settings::MAX_LACKING];
+    let n_without = lacking(&mut without);
     let mut cpu = [0u8; 48];
     let cpu = arch::cpu_brand(&mut cpu);
     let frames = process::frames();
@@ -529,6 +542,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         hz: monitor.hz,
         uefi: h.uefi,
         drivers: &rows,
+        lacking: (&without[..n_without.min(without.len())], n_without),
         sound: sound::name(),
         user: h.user.as_str(),
         cpu,

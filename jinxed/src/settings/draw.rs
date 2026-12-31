@@ -1061,7 +1061,8 @@ fn lock(p: &mut Page, x: i32, y: i32, col: Color) {
 }
 
 fn drivers(p: &mut Page, v: &View) {
-    let t = Rect::new(PX, ROWS_Y + 4, PR - PX, 25 + v.facts.drivers.len() as i32 * 30);
+    let (lacking, all) = v.facts.lacking;
+    let t = Rect::new(PX, ROWS_Y + 4, PR - PX, 25 + (v.facts.drivers.len() + lacking.len()) as i32 * 30);
     p.table(t, &[(12, "device"), (180, "driver"), (380, "status")]);
     let mut used = 0;
     for (i, (device, driver, on)) in v.facts.drivers.iter().enumerate() {
@@ -1069,26 +1070,30 @@ fn drivers(p: &mut Page, v: &View) {
         if i > 0 {
             p.fill(Rect::new(t.x + 1, ry, t.w - 2, 1), if p.mac { mac::RULE } else { 0x1a1a1a });
         }
-        let planned = driver.is_empty();
-        let col = if planned { GREY } else { TEXT_BRIGHT };
+        let none = driver.is_empty();
+        let col = if none { GREY } else { TEXT_BRIGHT };
         p.text(t.x + 12, ry + 7, device, col);
-        p.raw(t.x + 180, ry + 7, if planned { "-" } else { driver }, col);
+        p.raw(t.x + 180, ry + 7, if none { "-" } else { driver }, col);
         p.dot(t.x + 380, ry + 12, *on);
-        let state = match (on, planned) {
-            (true, _) => "in use",
-            (false, true) => "planned",
-            (false, false) => "not found",
-        };
         used += *on as usize;
-        p.text(t.x + 394, ry + 7, state, if *on { TEXT_BRIGHT } else { GREY });
+        p.text(t.x + 394, ry + 7, if *on { "in use" } else { "not found" }, if *on { TEXT_BRIGHT } else { GREY });
+    }
+    for (i, (kind, maker, vendor, device)) in lacking.iter().enumerate() {
+        let ry = t.y + 25 + (v.facts.drivers.len() + i) as i32 * 30;
+        p.fill(Rect::new(t.x + 1, ry, t.w - 2, 1), if p.mac { mac::RULE } else { 0x1a1a1a });
+        p.text(t.x + 12, ry + 7, kind, TEXT_BRIGHT);
+        let mut name = Buf::<48>::new();
+        let _ = write!(name, "{maker}{}{vendor:04x}:{device:04x}", if maker.is_empty() { "" } else { " " });
+        p.raw(t.x + 180, ry + 7, name.as_str(), GREY);
+        p.dot(t.x + 380, ry + 12, false);
+        p.text(t.x + 394, ry + 7, "without a driver", accent());
     }
     if !v.facts.health.is_empty() {
         p.note(Rect::new(PX, t.bottom() + 12, PR - PX, 32), "disk health:  ", v.facts.health);
     }
-    let planned = v.facts.drivers.iter().filter(|d| d.1.is_empty()).count();
     let mut right = Buf::<48>::new();
-    let _ = say!(right, "{} in use · {} planned", used, planned);
-    p.foot("drivers are built into jinxed", right.as_str());
+    let _ = say!(right, "{} in use · {} without a driver", used, all);
+    p.foot(if all > lacking.len() { "report in jsh lists all devices" } else { "drivers are built into jinxed" }, right.as_str());
 }
 
 fn account(p: &mut Page, s: &Settings, v: &View) {

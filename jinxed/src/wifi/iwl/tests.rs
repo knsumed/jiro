@@ -1219,8 +1219,8 @@ impl Radio for Pc {
     fn leave(&mut self) {
         (&*self.card).leave()
     }
-    fn widest(&self, channel: u8) -> (u8, bool) {
-        self.card.widest(channel)
+    fn widest(&self, channel: u8, bssid: &Mac) -> u8 {
+        self.card.widest(channel, bssid)
     }
     fn streams(&self) -> usize {
         self.card.streams()
@@ -1800,6 +1800,25 @@ fn wide_channels() {
     assert_eq!((ac(&f), m.0.borrow().starts), (None, 1), "{:?}", m.0.borrow().lines);
     let ht = frame::element(&f[28..], frame::E_HT).unwrap();
     assert_eq!(ht[0], 0x2C);
+    // Sent away at once: that says nothing of the channel.
+    let m = model(AC8265);
+    let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(m)))).ac();
+    let_in(&mut w);
+    w.manage(frame::ASSOC_ANSWER, &OWN, &[0x11, 0, 0, 0, 1, 0xC0]);
+    w.run(500);
+    w.manage(frame::DEAUTH, &OWN, &[1, 0]);
+    w.air.sent.clear();
+    assert!(ac(&let_in(&mut w)).is_some());
+    // The handshake came with 20 MHz, then nothing for twenty minutes but
+    // what the station says to be there and to look around.
+    let m = model(AC8265);
+    let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(m)))).ac().joined(RSN_WPA2);
+    for _ in 0..20 {
+        w.st.watch(w.now);
+        w.run(60_000);
+    }
+    assert!(w.st.online());
+    assert_eq!((m.0.borrow().starts, m.0.borrow().width), (1, (2, 1)));
 }
 
 /// A card that has no place for blocks, one that stops when it is asked for

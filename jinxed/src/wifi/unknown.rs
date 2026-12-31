@@ -1,8 +1,8 @@
 //! Wi-Fi cards jinxed has no driver for, so that the settings can say which
 //! one is there.
 
-/// Who made a card with this PCI vendor number.
-fn maker(vendor: u16) -> Option<&'static str> {
+/// Who made a card with this PCI vendor number (on USB most have another).
+pub fn maker(vendor: u16) -> Option<&'static str> {
     Some(match vendor {
         0x8086 => "Intel",
         0x10EC => "Realtek",
