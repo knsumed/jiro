@@ -30,6 +30,8 @@
 //! 3. All advertising materials mentioning features or use of this software
 //!    must display the following acknowledgement:
 //!    This product includes software developed by Bill Paul.
+//!    (its registers, if_mosreg.h:)
+//!    This product includes software developed by Ravikanth.
 //! 4. Neither the name of the author nor the names of any co-contributors
 //!    may be used to endorse or promote products derived from this software
 //!    without specific prior written permission.

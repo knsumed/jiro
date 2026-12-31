@@ -306,7 +306,6 @@ impl Asix {
         }
         Some(true)
     }
-
 }
 
 impl Phy for Asix {
