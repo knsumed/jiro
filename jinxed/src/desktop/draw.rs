@@ -4,7 +4,7 @@
 
 pub mod bar;
 pub mod controls;
-pub mod liquid;
+pub mod neko;
 pub mod round;
 
 use super::dither::{self, Grey};
@@ -69,7 +69,7 @@ pub struct Assets {
     /// drawn in: drawn once, copied when the screen is redrawn.
     pub backdrop: Option<Backdrop>,
     /// What the glass look is drawn with, once loaded.
-    pub kit: Option<liquid::Kit>,
+    pub kit: Option<neko::Kit>,
 }
 
 /// A screen-sized copy of a dithered picture, or of the glass look's.
@@ -113,7 +113,7 @@ impl Assets {
     }
 
     /// The kit, when the desktop is drawn in glass.
-    pub fn glass(&self) -> Option<&liquid::Kit> {
+    pub fn glass(&self) -> Option<&neko::Kit> {
         self.kit.as_ref().filter(|_| crate::appearance::glass())
     }
 
@@ -185,26 +185,12 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     let shown = || d.windows().filter(|w| w.shows());
     // A window's content hides all that is under it (but not at its round
     // corners): when it holds the clip, the drawing starts there.
-    let hides = |w: &Window| {
-        if let Some(k) = glass {
-            // A clear one shows what is under it, unless that is kept.
-            let lower = Rect::new(clip.x, w.frame.bottom() - liquid::APP_R, clip.w, liquid::APP_R);
-            return if w.clear {
-                k.keeps(w) && w.frame.intersect(clip) == clip
-            } else {
-                w.content().intersect(clip) == clip && lower.intersect(clip).is_empty()
-            };
-        }
-        let r = w.content();
-        (if rounded { r.inset(WINDOW_R) } else { r }).intersect(clip) == clip
-    };
+    let hides = |w: &Window| (if rounded { w.content().inset(WINDOW_R) } else { w.content() }).intersect(clip) == clip;
     let hidden = shown().enumerate().filter(|(_, w)| hides(w)).last().map(|(i, _)| i);
-    // The same under a menu's glass that is kept.
-    let menu_hides = d.menu_open && glass.is_some_and(|k| k.lays(d.menu().0)) && d.menu().0.intersect(clip) == clip;
-    if hidden.is_none() && !menu_hides {
+    if hidden.is_none() {
         wallpaper(c, a);
     }
-    for w in shown().skip(if menu_hides { usize::MAX } else { hidden.unwrap_or(0) }) {
+    for w in shown().skip(hidden.unwrap_or(0)) {
         if w.area().intersect(clip).is_empty() {
             continue;
         }
@@ -221,11 +207,13 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         menu(c, a, d);
     }
     let l = d.layout();
-    if let Some(k) = glass {
-        liquid::bars(c, d, a, k, s, &l);
-    } else if !l.bar.intersect(clip).is_empty() {
-        bar::bar(c, d, a, s, &l);
+    if !l.bar.intersect(clip).is_empty() {
+        match glass {
+            Some(k) => neko::bar(c, d, a, k, s, &l),
+            None => bar::bar(c, d, a, s, &l),
+        }
     }
+    neko::tip(c, d);
     if d.editing {
         bar::edit_box(c, d, a);
     }
@@ -241,13 +229,10 @@ fn one(c: &mut Canvas, d: &Desktop, a: &Assets, w: &Window, content: &mut dyn Fn
     let f = w.frame;
     let focused = d.focused() == Some(w.id);
     let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
-    let low = match glass {
-        Some(k) => liquid::window(c, d, k, w, focused),
-        None => {
-            window(c, a, w, focused);
-            None
-        }
-    };
+    match glass {
+        Some(k) => neko::window(c, a, k, w, focused),
+        None => window(c, a, w, focused),
+    }
     let inner = w.content().intersect(clip);
     if !inner.is_empty() {
         c.set_clip(inner);
@@ -256,9 +241,6 @@ fn one(c: &mut Canvas, d: &Desktop, a: &Assets, w: &Window, content: &mut dyn Fn
     }
     if let Some(u) = under {
         u.restore(c, [border(focused); 4], None);
-    }
-    if let Some(u) = low {
-        liquid::round(c, u, w, focused);
     }
 }
 
@@ -350,12 +332,12 @@ fn app_icon(c: &mut Canvas, a: &Assets, item: Item, r: Rect, colour: Color, size
     let square = |n: i32| Rect::new(r.x + (r.w - n) / 2, r.y + (r.h - n) / 2, n, n);
     let listed = if let Item::Listed(l) = item { launchers::icon(l) } else { None };
     if let Some(px) = listed {
-        crate::glass::icon(c, px, launchers::ICON, square(if a.glass().is_some() { size } else { 24 }));
+        crate::icon::icon(c, px, launchers::ICON, square(if a.glass().is_some() { size } else { 24 }));
         return;
     }
     if let Some(k) = a.glass() {
         let r = square(size);
-        k.icons[liquid::icon_of(item)].draw(c, r.x, r.y, size);
+        k.icons[neko::icon_of(item)].draw(c, r.x, r.y, size);
         return;
     }
     let more = MORE.iter().position(|m| m.0 == item).map(|i| &a.more[i]);
@@ -370,21 +352,21 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     let x0 = m.x;
     let outline = Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1);
     let glass = a.glass();
-    let (dim, grey) = liquid::greys(a);
+    let (dim, grey) = neko::greys(a);
     let font = a.label();
     let under = (d.bar.rounded && glass.is_none()).then(|| Under::save(c, outline, WINDOW_R, ALL));
-    if let Some(k) = glass {
-        liquid::sheet(c, k, m, liquid::SHEET_R);
+    if glass.is_some() {
+        neko::sheet(c, m);
     } else {
         c.fill(m, PANEL);
         c.frame(outline, LINE);
     }
     let line = |c: &mut Canvas, y: i32| match glass {
-        Some(_) => liquid::line(c, Rect::new(m.x + 14, y, m.w - 28, 1)),
+        Some(_) => neko::line(c, Rect::new(m.x + 14, y, m.w - 28, 1)),
         None => c.fill(Rect::new(m.x, y, m.w - 1, 1), DARK_LINE),
     };
     let lit = |c: &mut Canvas, r: Rect| match glass {
-        Some(_) => liquid::row(c, r.intersect(m.inset(8))),
+        Some(_) => neko::row(c, r.intersect(m.inset(8))),
         None => c.fill(r, ROW_HOVER),
     };
     // Header: the logo, the name, the version.
@@ -419,7 +401,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     for x in (first.x..m.right()).step_by(LIST_W as usize) {
         let r = Rect::new(x - 1, hy + MENU_HEADER_H, 1, menu.footer().y - hy - MENU_HEADER_H);
         match glass {
-            Some(_) => liquid::line(c, r),
+            Some(_) => neko::line(c, r),
             None => c.fill(r, DARK_LINE),
         }
     }

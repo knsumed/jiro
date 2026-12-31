@@ -172,8 +172,9 @@ struct Options {
     quiet: bool,
 }
 
-/// Longest argument text given to a program.
-pub const MAX_ARGS: usize = 255;
+/// Longest argument text given to a program: a path or link of 255 bytes
+/// after `open app.zen_browser.zen `.
+pub const MAX_ARGS: usize = 287;
 
 /// A program found by `run`: where it is, its checked header, and its
 /// arguments (what followed its name on the line).
@@ -1044,7 +1045,7 @@ impl Shell {
                 let only = args.iter().any(|a| a.eq_ignore_ascii_case("/t"));
                 return Effect::Clock { date: low != "time", time: low == "time" || !only };
             }
-            ("about", ..) => out.write_str(t!("arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n")),
+            ("about", ..) => out.write_str(t!("arcane 0.1 - jinxed micro-kernel, its own terminal, jsh shell, jfs disk\n")),
             ("history", ..) => {
                 for i in 0..history.len() {
                     let _ = writeln!(out, "{:>4}  {}", i + 1, history.get(i).unwrap_or(""));

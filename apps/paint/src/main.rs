@@ -33,10 +33,8 @@ const COLOURS: [u32; 9] = [0x000000, 0x8e8e93, RED, 0xff9500, 0xffcc00, 0x34c759
 /// The brushes, in pixels across.
 const BRUSHES: [i32; 4] = [4, 9, 18, 34];
 const BAR: i32 = 52;
-/// Of glass round the sheet.
+/// Round the sheet.
 const EDGE: i32 = 12;
-/// How round the sheet's corners are.
-const R: i32 = 8;
 /// The strokes that undo takes back.
 /// shortcut: a whole sheet each (4 MB on a large window), keep only what a
 /// stroke changed if more are wanted.
@@ -421,7 +419,7 @@ impl jui::App for Paint {
             ui::side(c, bar);
             ui::rule(c, Rect::new(0, BAR - 1, self.w, 1));
             for (r, a) in self.parts() {
-                let ring = |c: &mut Canvas, d: i32, col, a| ui::round(c, Rect::new(r.x + (r.w - d) / 2, r.y + (r.h - d) / 2, d, d), d / 2, col, a);
+                let ring = |c: &mut Canvas, d: i32, col, a| c.fill_alpha(Rect::new(r.x + (r.w - d) / 2, r.y + (r.h - d) / 2, d, d), col, a);
                 match a {
                     Act::Colour(col) => {
                         ring(c, 26, 0xffffff, if col == self.colour { 255 } else { 50 });
@@ -429,7 +427,7 @@ impl jui::App for Paint {
                     }
                     Act::Brush(b) => {
                         if b == self.brush {
-                            ui::round(c, r, 7, 0xffffff, 60);
+                            c.fill_alpha(r, 0xffffff, 60);
                         }
                         // The largest are shown smaller than they are.
                         ring(c, 4 + b * 14 / BRUSHES[3], ui::mac::TEXT, 255);
@@ -449,13 +447,7 @@ impl jui::App for Paint {
         for y in 0..r.h {
             let row = &self.sheet[(y * self.sw) as usize..][..r.w as usize];
             let at = ((r.y + y) * self.w + r.x) as usize;
-            if !ui::glass() || (R..r.h - R).contains(&y) {
-                c.px[at..at + row.len()].copy_from_slice(row);
-                continue;
-            }
-            for (x, &px) in row.iter().enumerate() {
-                c.fill_alpha(Rect::new(r.x + x as i32, r.y + y, 1, 1), px, ui::mac::cover(x as i32, y, r.w, r.h, R));
-            }
+            c.px[at..at + row.len()].copy_from_slice(row);
         }
     }
 }

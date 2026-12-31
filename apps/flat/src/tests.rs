@@ -688,7 +688,7 @@ fn a_damaged_list_is_read_as_far_as_it_goes() {
     let xml = "<components><component><bundle type=\"flatpak\">app/a.B/x86_64/stable</bundle><name>N&#x41;&bad;&amp</name><summary xml:lang=\"fr\"/><description><p>\u{e9}<em>x</em></p><ul><li>1</li></ul></description></component><component/></components>";
     let has = std::collections::BTreeSet::from(["a.B"]);
     let read = |xml: &str| catalogue::read(xml, "en", &has, &BTreeMap::new());
-    assert_eq!(read(xml), ["a.B\tNA?&amp\t\t\t\u{e9}x\r- 1\r\n"]);
+    assert_eq!(read(xml), ["a.B\tNA?&amp\t\t\t\u{e9}x\r- 1\t\n"]);
     for i in 0..xml.len() {
         if let (Some(a), Some(b)) = (xml.get(..i), xml.get(i..)) {
             read(a);
@@ -715,4 +715,10 @@ fn what_it_asks_for_in_plain_words() {
     assert_eq!(wants::more(&of("home:ro"), &of("xdg-documents")).len(), 1);
     assert_eq!(wants::more(&of("xdg-documents"), &of("home:ro")), ["read all your files"]);
     assert_eq!(wants::more("", "[Context]\nshared=network;\n").len(), 1);
+}
+
+#[test]
+fn a_link_is_no_file() {
+    assert!(["https://a.org/../../notes.html", "http://a", "HTTPS://a"].iter().all(|a| crate::is_link(a)));
+    assert!(["", "http", "https:/a", "notes.html", "é"].iter().all(|a| !crate::is_link(a)));
 }

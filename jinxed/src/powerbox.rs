@@ -164,7 +164,7 @@ impl PowerBox {
         let r = area();
         let (mac, font) = (a.glass().is_some(), a.label());
         if mac {
-            controls::panel(c, r, 12, mac::CARD, Some(mac::CARD_EDGE));
+            controls::panel(c, r, mac::BACK, Some(mac::CARD_EDGE));
         } else {
             c.fill(r, PANEL);
             c.frame(r, LINE);

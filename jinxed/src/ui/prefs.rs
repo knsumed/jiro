@@ -9,12 +9,12 @@ use core::ptr::addr_of_mut;
 use jinxed::account;
 use jinxed::appearance::{self, Front, Look, Wall, PICTURES};
 use jinxed::desktop::dither;
-use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, ROOMS, PICTURE};
+use jinxed::desktop::draw::neko::{Kit, ICONS, ICON_NAMES, PICTURE, SECTIONS_FILE};
 use jinxed::desktop::draw::Backdrop;
 use jinxed::desktop::{Kind, Owner};
 use jinxed::fs::Path;
 use jinxed::gfx::{Canvas, Color, Rect};
-use jinxed::glass::{self, Icon, ICON, ICON_FILE};
+use jinxed::icon::{Icon, ICON, ICON_FILE};
 use jinxed::image;
 use jinxed::keyboard::Key;
 use jinxed::memory::PAGE;
@@ -74,8 +74,6 @@ pub struct Prefs {
     picture_size: (i32, i32),
     /// The screen-sized copy of arcane's dithered picture.
     backdrop: Option<(u64, u64)>,
-    /// What the glass look works in: a screen-sized place too.
-    glass: Option<(u64, u64)>,
 }
 
 impl Prefs {
@@ -92,7 +90,6 @@ impl Prefs {
             picture: None,
             picture_size: (0, 0),
             backdrop: None,
-            glass: None,
         }
     }
 }
@@ -114,7 +111,7 @@ pub fn init(ui: &mut Ui) {
         match load_kit(ui) {
             Ok(()) => ui.desktop.restyle(true),
             Err(why) => {
-                let _ = writeln!(crate::serial::Serial, "glass: {}", why);
+                let _ = writeln!(crate::serial::Serial, "neko: {}", why);
             }
         }
     }
@@ -132,16 +129,14 @@ pub fn init(ui: &mut Ui) {
     backdrop(ui);
 }
 
-/// The icons and the room the glass look needs, kept for good.
+/// The icons the neko look needs, kept for good.
 fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
     if ui.assets.kit.is_some() {
         return Ok(());
     }
-    let no_room = "not enough memory for the glass look";
-    let (w, h) = (jinxed::desktop::w(), jinxed::desktop::h());
+    let no_room = "not enough memory for the neko look";
     let one = ICON * ICON;
     let all = ICON_NAMES.len() * one;
-    let room = Frames::take(glass_len(w, h) as u64 * 4).ok_or(no_room)?;
     let frames = Frames::take(all as u64 * 4).ok_or(no_room)?;
     let file = Frames::take(ICON_FILE as u64 + 1).ok_or(no_room)?;
     let mut rest = frames.colours(all);
@@ -159,22 +154,21 @@ fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
         *icon = Some(Icon::read(&bytes[..got], px).ok_or("an icon in /arcane/system/icons is missing or damaged")?);
     }
     let icons = icons.map(|i| i.unwrap_or_else(|| unreachable!()));
-    let (scratch, kept) = room.colours(glass_len(w, h)).split_at_mut(glass::scratch_len(w, h));
-    ui.assets.kit = Some(Kit::new(icons, scratch, kept));
-    ui.prefs.glass = Some(room.keep());
+    const LEN: usize = jinxed::settings::draw::ICONS_LEN;
+    let sections = Frames::take(LEN as u64).ok_or(no_room)?;
+    let bytes = sections.bytes(LEN);
+    if disk::files().read(SECTIONS_FILE, 0, bytes) != Ok(LEN) {
+        return Err("the settings' icons are missing or damaged");
+    }
+    ui.assets.kit = Some(Kit { icons, sections: bytes });
+    sections.keep();
     frames.keep();
     Ok(())
-}
-
-/// The pixels the glass look works in, on a screen of `w` x `h`.
-fn glass_len(w: i32, h: i32) -> usize {
-    glass::scratch_len(w, h) + ROOMS * (w * h) as usize
 }
 
 /// All that is as large as the screen, for one of another size: taken before
 /// anything changes. The places are empty where there was nothing.
 pub(super) struct Room {
-    glass: Option<Frames>,
     picture: Option<Frames>,
     backdrop: Option<Frames>,
 }
@@ -187,7 +181,7 @@ impl Room {
             None => Ok(None),
         };
         let n = (w * h) as usize;
-        Ok(Room { glass: like(p.glass, glass_len(w, h))?, picture: like(p.picture, n)?, backdrop: like(p.backdrop, n)? })
+        Ok(Room { picture: like(p.picture, n)?, backdrop: like(p.backdrop, n)? })
     }
 }
 
@@ -195,11 +189,6 @@ impl Room {
 pub(super) fn resized(ui: &mut Ui, room: Room) {
     let (w, h) = jinxed::desktop::size();
     let n = (w * h) as usize;
-    if let (Some(new), Some(kit)) = (room.glass, &mut ui.assets.kit) {
-        let (scratch, kept) = new.colours(glass_len(w, h)).split_at_mut(glass::scratch_len(w, h));
-        kit.set_room(scratch, kept);
-        drop(ui.prefs.glass.replace(new.keep()).map(Frames::of));
-    }
     ui.assets.backdrop = None;
     if let Some(new) = room.backdrop {
         drop(ui.prefs.backdrop.replace(new.keep()).map(Frames::of));
@@ -249,8 +238,8 @@ fn unpack_pictures(ui: &mut Ui) {
 /// Dithers the picture the screen shows (the login's, or the arcane
 /// wallpaper) once into its screen-sized copy, in the accent now.
 pub fn backdrop(ui: &mut Ui) {
-    let glass = appearance::glass();
-    if glass && ui.assets.backdrop.is_some_and(|b| b.smooth) {
+    let neko = appearance::glass();
+    if neko && ui.assets.backdrop.is_some_and(|b| b.smooth) {
         return;
     }
     ui.assets.backdrop = None;
@@ -272,7 +261,7 @@ pub fn backdrop(ui: &mut Ui) {
         },
     };
     let f = core::mem::ManuallyDrop::new(f);
-    if glass {
+    if neko {
         match decode(PICTURE, f.colours(n)) {
             Ok(()) => {
                 ui.assets.backdrop = Some(Backdrop { login, accent: appearance::accent(), smooth: true, px: f.colours(n) });

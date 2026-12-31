@@ -108,9 +108,9 @@ dependencies = [
 name = "jui"
 version = "0.1.0"
 dependencies = [
+ "jinxed",
  "jrt",
  "lang",
- "tabi",
 ]
 
 [[package]]
@@ -167,23 +167,6 @@ dependencies = [
  "jrt",
  "jui",
  "lang",
-]
-
-[[package]]
-name = "tabi"
-version = "0.1.0"
-dependencies = [
- "jinxed",
- "lang",
-]
-
-[[package]]
-name = "tabi-app"
-version = "0.1.0"
-dependencies = [
- "jrt",
- "lang",
- "tabi",
 ]
 
 [[package]]

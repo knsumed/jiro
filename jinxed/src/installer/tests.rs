@@ -227,7 +227,7 @@ fn back_forgets_the_passwords() {
 #[test]
 fn close_only_when_nothing_is_being_written() {
     set_size(1280, 800);
-    let x = close_button(false);
+    let x = close_button();
     let mut i = installer(disk());
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
     typed(&mut i, "\nari\tab\tab\n");
@@ -235,10 +235,6 @@ fn close_only_when_nothing_is_being_written() {
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "not in the middle of the install");
     i.fail("cannot write the disk");
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close, "after a failure");
-    i.set_glass(true);
-    assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "glass has it at the other end");
-    let x = close_button(true);
-    assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
     set_size(W, H);
 }
 
@@ -426,7 +422,7 @@ fn every_step_fits_in_every_language() {
 fn every_step_fits_in_glass() {
     set_size(W, H);
     crate::appearance::set_glass(true);
-    every_step_fits(crate::desktop::draw::liquid::tests::assets());
+    every_step_fits(crate::desktop::draw::neko::tests::assets());
     crate::appearance::set_glass(false);
 }
 

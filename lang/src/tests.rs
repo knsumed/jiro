@@ -4,7 +4,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 /// English words with a second meaning, outside the tables.
-const AGAIN: [&Row; 5] = [&desk::NO_INPUT, &web::START, &web::BLOCKED, &web::ON, &web::OFF];
+const AGAIN: [&Row; 1] = [&desk::NO_INPUT];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
     TABLES.iter().flat_map(|t| t.iter()).chain([&shell::HELP]).chain(AGAIN)
@@ -120,9 +120,8 @@ fn say_puts_each_argument_in_its_place() {
     assert_eq!(ends(0), ["0 items, 1 city", "1 item, 1 city", "2 items, 1 city", "10 items, 1 city"]);
     assert_eq!(ends(1)[..2], ["0 item, 1 city", "1 item, 1 city"]);
     assert_eq!(ends(3)[0], "0 items, 1 city");
-    assert_eq!(text!("{} blocked", 0), "0 blockiert");
+    assert_eq!(text!("{} things", 0), "0 Objekte");
     set(1);
-    assert_eq!([0, 1, 2].map(|n| text!("done · {} blocked", n)), ["terminé · 0 bloqué", "terminé · 1 bloqué", "terminé · 2 bloqués"]);
     assert_eq!(text!("disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}", 64, 1, 0, 2), "disque : 64 Kio, 1 Kio utilisé, 0 fichier, 2 dossiers");
     set(0);
     assert_eq!(said("é{}é", &[&"{}"]), "é{}é", "an argument is no text");

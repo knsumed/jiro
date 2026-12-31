@@ -75,7 +75,7 @@ fn right_click(d: &mut Desktop, x: i32, y: i32) -> Action {
 
 fn two() -> (Desktop, u32, u32) {
     let mut d = full();
-    let a = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    let a = d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 664, 441).unwrap();
     let b = d.add(Owner::Task(4), Kind::Paint, "paint", 320, 240).unwrap();
     d.take_damage();
     (d, a, b)
@@ -257,22 +257,22 @@ fn program_windows_are_clamped_to_the_screen() {
     assert_eq!(d.app_size(640, 480), Some((640, 480)));
     // A 1200x720 window is placed where all of it shows.
     let mut d = full();
-    let id = d.add(Owner::Task(3), Kind::Browser, "tabi", got.0, got.1).unwrap();
+    let id = d.add(Owner::Task(3), Kind::Browser, "zen", got.0, got.1).unwrap();
     let f = d.get(id).unwrap().frame;
     assert!(work.contains(f.x, f.y) && f.right() <= work.right() && f.bottom() <= work.bottom(), "{f:?} in {work:?}");
     set_size(W, H);
 }
 
 #[test]
-fn tabi_is_in_the_menu_and_its_window_has_the_browser_launcher() {
+fn zen_is_in_the_menu_and_its_window_has_the_browser_launcher() {
     let i = APPS.iter().position(|a| a.0 == Item::Browser).unwrap();
-    assert_eq!((APPS[i].1, APPS[i].2), ("tabi", "web browser"));
+    assert_eq!((APPS[i].1, APPS[i].2), ("zen", "web browser"));
     let mut d = d0();
     let (jx, jy) = centre(arcane_button());
     click(&mut d, jx, jy, 0);
     let (x, y) = centre(app_row(i));
     assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Browser));
-    let id = d.add(Owner::Task(5), Kind::Browser, "tabi", 640, 400).unwrap();
+    let id = d.add(Owner::Task(5), Kind::Browser, "zen", 640, 400).unwrap();
     assert!(d.slot_windows(Slot::App(Item::Browser)).any(|w| w.id == id));
 }
 
@@ -473,7 +473,7 @@ fn removing_the_dragged_window_stops_the_drag() {
 #[test]
 fn a_window_added_behind_does_not_take_the_keys() {
     let mut d = full();
-    let a = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    let a = d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 664, 441).unwrap();
     let b = d.add_behind(Owner::Task(7), Kind::App, "sneaky", 200, 100).unwrap();
     assert_eq!(d.focused(), Some(a));
     d.raise(b);

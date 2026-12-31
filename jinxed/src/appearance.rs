@@ -4,10 +4,10 @@
 //! picture of the user's, and the login's picture.
 //!
 //! ```text
-//! accent 48b4dc
+//! accent dbc46a
 //! wallpaper arcane
 //! login arcane
-//! style glass
+//! style neko
 //! screen 1280x800
 //! ```
 //!
@@ -21,17 +21,19 @@ use crate::gfx::Color;
 mod tests;
 
 pub const PATH: &str = "/arcane/system/appearance.txt";
-/// The blue of Jinx's hair, the accent by default.
+/// The gold of the neko look, the accent by default.
+pub const GOLD: Color = 0xdbc46a;
+/// The blue of Jinx's hair.
 pub const JINX: Color = 0x48b4dc;
 /// The red of arcane's first desktop.
 pub const RED: Color = 0xe8331c;
 
 #[cfg(not(test))]
-static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(JINX);
+static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(GOLD);
 
 #[cfg(test)]
 std::thread_local! {
-    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(JINX) };
+    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(GOLD) };
 }
 
 /// The accent colour now.
@@ -66,7 +68,8 @@ pub fn parse(text: &[u8]) -> Option<Color> {
 }
 
 /// The accents the settings offer: (colour, name).
-pub const ACCENTS: [(Color, &str); 7] = [
+pub const ACCENTS: [(Color, &str); 8] = [
+    (GOLD, "gold"),
     (JINX, "jinx"),
     (RED, "red"),
     (0xd99a2b, "amber"),
@@ -79,7 +82,7 @@ pub const ACCENTS: [(Color, &str); 7] = [
 /// The desktop's background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wall {
-    /// arcane's logo and cables, the only one that comes with it.
+    /// arcane's own picture, the only one that comes with it.
     Arcane,
     /// A picture file: `Look::picture`.
     Picture,
@@ -110,7 +113,7 @@ pub struct Look {
     pub accent: Color,
     pub wall: Wall,
     pub login: Front,
-    /// Liquid glass, rather than arcane's first flat look.
+    /// Cream and gold, rather than arcane's first look.
     pub glass: bool,
     /// The screen's size, if the user chose one.
     pub screen: Option<(u16, u16)>,
@@ -126,7 +129,7 @@ impl Default for Look {
 
 impl Look {
     pub const fn new() -> Look {
-        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, glass: true, screen: None, picture: [0; PICTURE_MAX], picture_len: 0 }
+        Look { accent: GOLD, wall: Wall::Arcane, login: Front::Arcane, glass: true, screen: None, picture: [0; PICTURE_MAX], picture_len: 0 }
     }
 
     /// The picture's path ("" if none).
@@ -173,7 +176,8 @@ impl Look {
         }
         for v in text.lines().filter_map(|l| l.trim().strip_prefix("style ")) {
             match v.trim() {
-                "glass" => look.glass = true,
+                // ("glass": what the look before this one was called.)
+                "neko" | "glass" => look.glass = true,
                 "classic" => look.glass = false,
                 _ => {}
             }
@@ -203,7 +207,7 @@ impl Look {
         for (i, d) in digits.iter_mut().enumerate() {
             *d = hex[(self.accent >> (20 - 4 * i) & 0xF) as usize];
         }
-        put(core::str::from_utf8(&digits).unwrap_or("48b4dc"));
+        put(core::str::from_utf8(&digits).unwrap_or("dbc46a"));
         put("\nwallpaper ");
         match self.wall {
             Wall::Picture => put(self.picture()),
@@ -211,7 +215,7 @@ impl Look {
         }
         put("\nlogin ");
         put(FRONTS.iter().find(|x| x.0 == self.login).map_or("arcane", |x| x.1));
-        put(if self.glass { "\nstyle glass\n" } else { "\nstyle classic\n" });
+        put(if self.glass { "\nstyle neko\n" } else { "\nstyle classic\n" });
         put(screen.as_str());
         n
     }
@@ -274,8 +278,8 @@ std::thread_local! {
     static GLASS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// The desktop is drawn in glass now: the look asks for it, and what it
-/// needs (icons, room) is there.
+/// The desktop is drawn in the neko look now: the look asks for it, and what it
+/// needs (its icons) is there.
 pub fn glass() -> bool {
     #[cfg(not(test))]
     return GLASS.load(core::sync::atomic::Ordering::Relaxed);

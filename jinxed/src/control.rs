@@ -14,7 +14,7 @@ use lang::t;
 use crate::acpi::devices::DARKEST;
 use crate::battery::Shown;
 use crate::desktop::draw::bar::{panel, POPUP_R};
-use crate::desktop::draw::{accent, controls, liquid, Assets, BLACK, BUTTON_BG, DARK_LINE, DIM, HOVER, LINE, TEXT, TEXT_BRIGHT, WHITE};
+use crate::desktop::draw::{accent, controls, neko, Assets, BLACK, BUTTON_BG, DARK_LINE, DIM, HOVER, LINE, TEXT, TEXT_BRIGHT, WHITE};
 use crate::desktop::Desktop;
 use crate::gfx::{Canvas, Color, Font, Rect, CELL_H};
 use crate::keyboard::Key;
@@ -266,15 +266,15 @@ pub fn key(now: &Now, chosen: &mut Option<usize>, k: Key) -> Ask {
 pub fn button(c: &mut Canvas, r: Rect, on: bool, glass: bool) {
     if on {
         if glass {
-            liquid::row(c, r);
+            neko::row(c, r);
         } else {
             c.fill(r, crate::desktop::draw::ROW_HOVER);
         }
     }
-    let (x, y, colour) = (r.x + (r.w - 16) / 2, r.y + (r.h - 14) / 2, if glass { WHITE } else { TEXT });
+    let (x, y, colour) = (r.x + (r.w - 16) / 2, r.y + (r.h - 14) / 2, if glass { mac::TEXT } else { TEXT });
     for (dy, knob) in [(0, 10), (8, 0)] {
-        c.round(Rect::new(x, y + dy + 1, 16, 4), 2, colour, 110);
-        c.round(Rect::new(x + knob, y + dy, 6, 6), 3, colour, 255);
+        c.fill_alpha(Rect::new(x, y + dy + 1, 16, 4), colour, 110);
+        c.fill(Rect::new(x + knob, y + dy, 6, 6), colour);
     }
 }
 
@@ -290,7 +290,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
         let t = tile(r, now.sliders(), i);
         let lit = chosen == Some(i);
         if glass {
-            c.round(t, 14, WHITE, if lit { 58 } else { 26 });
+            controls::panel(c, t, if lit { mac::BUTTON } else { mac::CARD }, Some(if lit { mac::GREY } else { mac::CARD_EDGE }));
         } else {
             c.fill(t, if lit { BUTTON_BG } else { BLACK });
             c.frame(t, if lit { HOVER } else { DARK_LINE });
@@ -298,16 +298,15 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
         let (on, off) = (now.on(id), !now.enabled(id));
         let spot = Rect::new(t.x + 10, t.y + (t.h - 34) / 2, 34, 34);
         let back = match (glass, on) {
-            (true, true) => mac::deep(accent()),
-            (true, false) => mac::BUTTON,
-            (false, true) => accent(),
+            (_, true) => accent(),
+            (true, false) => mac::RAISED,
             (false, false) => LINE,
         };
-        c.round(spot, if glass { 17 } else { 0 }, back, if off { 110 } else { 255 });
-        icon(c, a, id, now, spot, back, if off { mac::GREY } else { WHITE });
+        c.fill_alpha(spot, back, if off { 110 } else { 255 });
+        icon(c, a, id, now, spot, back, if off { mac::GREY } else if glass { mac::on(back) } else { WHITE });
         let mut note = Buf::<32>::new();
         let _ = now.note(id, &mut note);
-        let (bright, dim) = if glass { (mac::TEXT, liquid::greys(a).0) } else { (TEXT_BRIGHT, DIM) };
+        let (bright, dim) = if glass { (mac::TEXT, neko::greys(a).0) } else { (TEXT_BRIGHT, DIM) };
         let font = a.label();
         let (x, bright) = (spot.right() + 10, if off { dim } else { bright });
         if let Some(at) = now.at_slider(i) {
@@ -345,7 +344,7 @@ fn slider(c: &mut Canvas, t: Rect, at: u8, glass: bool) {
 /// The picture of `id` in the middle of `r`, whose colour is `back`.
 fn icon(c: &mut Canvas, a: &Assets, id: Id, now: &Now, r: Rect, back: Color, ink: Color) {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
-    let mut part = |dx: i32, dy: i32, w: i32, h: i32, radius: i32, colour: Color| c.round(Rect::new(x + dx, y + dy, w, h), radius, colour, 255);
+    let mut part = |dx: i32, dy: i32, w: i32, h: i32, colour: Color| c.fill(Rect::new(x + dx, y + dy, w, h), colour);
     match id {
         Id::Volume | Id::Output => {
             let m = if id == Id::Volume && now.volume == 0 { &a.volume_off } else { &a.volume };
@@ -353,67 +352,72 @@ fn icon(c: &mut Canvas, a: &Assets, id: Id, now: &Now, r: Rect, back: Color, ink
         }
         // The sun: a disc and its rays.
         Id::Brightness => {
-            part(-4, -4, 8, 8, 4, ink);
+            part(-4, -4, 8, 8, ink);
             for (dx, dy) in [(-1, -9), (-1, 6)] {
-                part(dx, dy, 2, 3, 0, ink);
-                part(dy, dx, 3, 2, 0, ink);
+                part(dx, dy, 2, 3, ink);
+                part(dy, dx, 3, 2, ink);
             }
             for (dx, dy) in [(-7, -7), (5, -7), (-7, 5), (5, 5)] {
-                part(dx, dy, 2, 2, 0, ink);
+                part(dx, dy, 2, 2, ink);
             }
         }
         // A computer over two others.
         Id::Network => {
-            part(-3, -8, 6, 6, 1, ink);
-            part(-1, -2, 2, 4, 0, ink);
-            part(-7, 0, 14, 2, 0, ink);
-            part(-7, 0, 2, 3, 0, ink);
-            part(5, 0, 2, 3, 0, ink);
-            part(-9, 3, 6, 6, 1, ink);
-            part(3, 3, 6, 6, 1, ink);
+            part(-3, -8, 6, 6, ink);
+            part(-1, -2, 2, 4, ink);
+            part(-7, 0, 14, 2, ink);
+            part(-7, 0, 2, 3, ink);
+            part(5, 0, 2, 3, ink);
+            part(-9, 3, 6, 6, ink);
+            part(3, 3, 6, 6, ink);
         }
         // The strength of a signal.
-        Id::Wifi => (0..4).for_each(|i| part(-8 + 4 * i, 4 - 4 * i, 3, 4 + 4 * i, 1, ink)),
+        Id::Wifi => (0..4).for_each(|i| part(-8 + 4 * i, 4 - 4 * i, 3, 4 + 4 * i, ink)),
         // The rune: a line, and the two points that cross behind it.
         Id::Bluetooth => {
-            part(-1, -9, 2, 18, 0, ink);
+            part(-1, -9, 2, 18, ink);
             for i in 0..5 {
-                part(i - 1, i - 9, 2, 2, 0, ink);
-                part(i - 1, 7 - i, 2, 2, 0, ink);
+                part(i - 1, i - 9, 2, 2, ink);
+                part(i - 1, 7 - i, 2, 2, ink);
             }
             for i in 0..9 {
-                part(i - 5, 3 - i, 2, 2, 0, ink);
-                part(i - 5, i - 5, 2, 2, 0, ink);
+                part(i - 5, 3 - i, 2, 2, ink);
+                part(i - 5, i - 5, 2, 2, ink);
             }
         }
         // Asleep: a "z".
         Id::Suspend => {
-            part(-6, -7, 12, 3, 1, ink);
-            part(-6, 5, 12, 3, 1, ink);
-            (0..10).for_each(|i| part(2 - i * 8 / 9, i - 5, 4, 2, 0, ink));
+            part(-6, -7, 12, 3, ink);
+            part(-6, 5, 12, 3, ink);
+            (0..10).for_each(|i| part(2 - i * 8 / 9, i - 5, 4, 2, ink));
         }
         // The moon: a disc, less another.
         Id::Quiet => {
-            part(-8, -8, 16, 16, 8, ink);
-            part(-3, -10, 14, 14, 7, back);
+            for (dx, dy) in (-8..8).flat_map(|dy| (-8..8).map(move |dx| (dx, dy))) {
+                // Twice the distance from each middle, squared.
+                let from = |mx: i32, my: i32| (2 * dx + 1 - mx).pow(2) + (2 * dy + 1 - my).pow(2);
+                if from(0, 0) <= 256 && from(8, -6) > 196 {
+                    part(dx, dy, 1, 1, ink);
+                }
+            }
         }
         Id::Battery => {
             let level = now.battery.map_or(0, |b| b.percent.min(100)) as i32;
-            part(-10, -5, 18, 10, 3, ink);
-            part(-9, -4, 16, 8, 2, back);
-            part(9, -2, 2, 4, 0, ink);
-            part(-8, -3, (14 * level / 100).max(1), 6, 1, ink);
+            part(-10, -5, 18, 10, ink);
+            part(-9, -4, 16, 8, back);
+            part(9, -2, 2, 4, ink);
+            part(-8, -3, (14 * level / 100).max(1), 6, ink);
         }
         Id::Shot => {
-            part(-3, -8, 6, 5, 1, ink);
-            part(-9, -6, 18, 13, 3, ink);
-            part(-4, -3, 8, 8, 4, back);
-            part(-2, -1, 4, 4, 2, ink);
+            part(-3, -8, 6, 5, ink);
+            part(-9, -6, 18, 13, ink);
+            part(-4, -3, 8, 8, back);
+            part(-2, -1, 4, 4, ink);
         }
         Id::Lock => {
-            part(-5, -9, 10, 14, 5, ink);
-            part(-3, -7, 6, 12, 3, back);
-            part(-7, -2, 14, 10, 2, ink);
+            part(-5, -9, 10, 14, ink);
+            part(-3, -7, 6, 12, back);
+            part(-7, -2, 14, 10, ink);
         }
     }
 }

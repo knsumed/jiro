@@ -232,7 +232,7 @@ mod tests {
         for l in 0..4 {
             lang::set(l);
             for (w, h) in [(960, 580), (320, 200), (100, 45)] {
-                let mut a = Camera::new(w, h, look::JINX);
+                let mut a = Camera::new(w, h, look::GOLD);
                 for open in [Err(NoCamera::None), Err(NoCamera::Busy), Err(NoCamera::Asked), Err(NoCamera::No), Ok((Kind::Yuy2, Value::zeroed(16), 4, 2))] {
                     a.open = open;
                     assert!(w < 900 || ui::width(a.words()) < w);

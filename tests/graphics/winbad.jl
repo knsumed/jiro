@@ -15,7 +15,7 @@ fn main() {
     show("too-high", window(200, 721, "high"));
     show("negative", window(-5, 100, "neg"));
     show("narrow", window(100, 100, "narrow"));
-    show("jyu-title", window(200, 100, "jyu — jsh"));
+    show("jyu-title", window(200, 100, "terminal — jsh"));
     show("ok", window(120, 100, "winbad"));
     show("second", window(120, 100, "again"));
     show("short", draw(small));

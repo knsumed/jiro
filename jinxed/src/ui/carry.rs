@@ -82,7 +82,7 @@ fn moved(ui: &mut Ui) {
     if at != c.drawn {
         for r in [c.drawn, at] {
             if !r.is_empty() {
-                ui.desktop.damage_over(r.union(label(r)));
+                ui.desktop.damage(r.union(label(r)));
             }
         }
         c.drawn = at;
@@ -114,7 +114,7 @@ pub(super) fn end(ui: &mut Ui) {
         ui.desktop.uncarry();
         over(ui, None);
         let old = core::mem::replace(&mut carried().drawn, Rect::EMPTY);
-        ui.desktop.damage_over(old.union(label(old)));
+        ui.desktop.damage(old.union(label(old)));
     }
 }
 
@@ -140,7 +140,7 @@ fn open(item: Item) {
     let key = taskbar::file_name(item);
     let Some(args) = openers.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('\t')) else { return };
     match item {
-        Item::Browser => _ = launch(TABI, args),
+        Item::Browser => _ = launch(FLAT, args),
         Item::Listed(i) => {
             if let Some((program, _)) = launchers::run(i) {
                 launch(program, args);
@@ -159,10 +159,10 @@ pub(super) fn draw(c: &mut Canvas, a: &Assets, d: &Desktop) {
     c.image_over(r.x, r.y, SIDE, SIDE, &carried().picture);
     let under = label(r);
     if a.glass().is_some() {
-        c.round(under, 7, draw::accent(), 255);
+        c.fill(under, draw::accent());
     } else {
         c.fill(under, draw::TITLE_BG);
         c.frame(under, draw::accent());
     }
-    controls::label(c, &a.name(), under, name(), draw::WHITE);
+    controls::label(c, &a.name(), under, name(), if a.glass().is_some() { jinxed::mac::on(draw::accent()) } else { draw::WHITE });
 }

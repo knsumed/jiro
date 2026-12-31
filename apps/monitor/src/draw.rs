@@ -85,15 +85,15 @@ fn list<O: Os>(m: &Monitor<O>, c: &mut Canvas) {
         if glass {
             let bar = Rect::new(r.x + 7, r.y, m.w - jui::SCROLLBAR - 12, r.h);
             if chosen {
-                ui::round(c, bar, 6, mac::deep(m.accent), 255);
+                c.fill(bar, m.accent);
             } else if i % 2 == 0 {
-                ui::round(c, bar, 6, 0xffffff, 11);
+                c.fill_alpha(bar, 0xffffff, 11);
             }
         } else if chosen {
             c.fill(r, m.accent);
         }
         let (text, dim) = match (chosen, glass) {
-            (true, true) => (mac::TEXT, mac::TEXT),
+            (true, true) => (mac::on(m.accent), mac::on(m.accent)),
             (true, false) => (look::PANEL, look::PANEL),
             _ => (text, dim),
         };
@@ -141,7 +141,8 @@ fn graph<O: Os>(m: &Monitor<O>, c: &mut Canvas, r: Rect, (label, value): (&str, 
     ui::text(c, r.x + 2, r.y + 18, &ui::fit(value, r.w), dim);
     let b = Rect::new(r.x, r.y + 40, r.w, r.h - 40);
     if ui::glass() {
-        ui::round(c, b, 6, 0, 80);
+        c.fill(b, mac::FIELD);
+        c.frame(b, mac::CARD_EDGE);
     } else {
         c.fill(b, look::BLACK);
         c.frame(b, look::DARK_LINE);

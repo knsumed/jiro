@@ -5,7 +5,7 @@
 //! Masks (`.a8` files in jinxed/assets) give 8-bit coverage: 0 is clear,
 //! 255 is solid. The font is a mask of 8x16 cells, one glyph under the other.
 
-use crate::mac::{cover, Letters};
+use crate::mac::Letters;
 use crate::latin;
 use crate::screen::{self, Cell};
 
@@ -463,30 +463,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// A 1-pixel outline just inside `r`.
-    /// `r` with round corners, covered by `c` at `a`/255.
-    pub fn round(&mut self, r: Rect, radius: i32, c: Color, a: u8) {
-        self.corners(r, radius, |s, x, y, part| s.put(x, y, c, (part as u32 * a as u32 / 255) as u8));
-        // All of it between the corners.
-        let n = radius.clamp(0, r.w.min(r.h).max(0) / 2);
-        for part in [Rect::new(r.x + n, r.y, r.w - 2 * n, n), Rect::new(r.x, r.y + n, r.w, r.h - 2 * n), Rect::new(r.x + n, r.bottom() - n, r.w - 2 * n, n)] {
-            if a == 255 { self.fill(part, c) } else { self.fill_alpha(part, c, a) }
-        }
-    }
-
-    /// `each` pixel in the four corners of `r`, with how much of it is in.
-    fn corners(&mut self, r: Rect, radius: i32, each: impl Fn(&mut Self, i32, i32, u8)) {
-        let n = radius.clamp(0, r.w.min(r.h).max(0) / 2);
-        for (x, y) in [(r.x, r.y), (r.right() - n, r.y), (r.x, r.bottom() - n), (r.right() - n, r.bottom() - n)] {
-            let area = Rect::new(x, y, n, n).intersect(self.clip);
-            for y in area.y..area.bottom() {
-                for x in area.x..area.right() {
-                    each(self, x, y, cover(x - r.x, y - r.y, r.w, r.h, radius));
-                }
-            }
-        }
-    }
-
     /// A picture as large as `r` over what is there: blue, green, red (each
     /// at most the coverage, and times it) and coverage.
     pub fn over(&mut self, r: Rect, px: &[u8]) {
@@ -501,11 +477,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// `c` on what a round corner leaves out of `r`.
-    pub fn round_off(&mut self, r: Rect, radius: i32, c: Color) {
-        self.corners(r, radius, |s, x, y, part| s.put(x, y, c, 255 - part));
-    }
-
+    /// A 1-pixel outline just inside `r`.
     pub fn frame(&mut self, r: Rect, c: Color) {
         self.fill(Rect::new(r.x, r.y, r.w, 1), c);
         self.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), c);
@@ -650,8 +622,8 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// `image`, over glass already drawn: each pixel's top byte says how
-    /// much of the glass shows, and its colours are what is added to that.
+    /// `image`, over what is drawn already: each pixel's top byte says how
+    /// much of that shows, and its colours are what is added to that.
     pub fn image_over(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[Color]) {
         if w <= 0 || h <= 0 || px.len() < (w as i64 * h as i64) as usize {
             return;
@@ -688,13 +660,12 @@ impl<'a> Canvas<'a> {
 }
 
 /// Copies `data` (rows of `w` pixels, 4 bytes each: blue, green, red, and
-/// how much of the glass behind shows, if `clear`) to `px`, and returns the
+/// one that says nothing) to `px`, and returns the
 /// smallest rectangle that changed.
-pub fn update(px: &mut [Color], w: usize, data: &[u8], clear: bool) -> Rect {
-    let mask = if clear { u32::MAX } else { 0x00FF_FFFF };
+pub fn update(px: &mut [Color], w: usize, data: &[u8]) -> Rect {
     let mut changed = Rect::EMPTY;
     for (y, (row, new)) in px.chunks_exact_mut(w).zip(data.chunks_exact(4 * w)).enumerate() {
-        let at = |x: usize| u32::from_le_bytes([new[4 * x], new[4 * x + 1], new[4 * x + 2], new[4 * x + 3]]) & mask;
+        let at = |x: usize| u32::from_le_bytes([new[4 * x], new[4 * x + 1], new[4 * x + 2], new[4 * x + 3]]) & 0x00FF_FFFF;
         let Some(first) = (0..w).find(|&x| row[x] != at(x)) else { continue };
         let end = (first..w).rfind(|&x| row[x] != at(x)).map_or(w, |x| x + 1);
         for (x, p) in row[first..end].iter_mut().enumerate() {

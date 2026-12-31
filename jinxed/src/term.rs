@@ -467,7 +467,6 @@ impl Fg {
             Err(SpawnError::OutOfMemory) => sayln!(Out, "{}: not enough memory", cmd),
             Err(SpawnError::ReadError) => sayln!(Out, "{}: disk error", cmd),
             Ok(id) if background => {
-                ui::started(id, program.path.as_str());
                 return writeln!(Out, "[{}] {}", id, program.name()).is_ok();
             }
             Ok(id) => {

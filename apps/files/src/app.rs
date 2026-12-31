@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use lang::{t, text};
 
-use jui::{key, look, ui, Button, Canvas, Event, Field, List, Next, Picked, Popup, Rect, CELL_W};
+use jui::{key, look, Button, Canvas, Event, Field, List, Next, Picked, Popup, Rect, CELL_W};
 
 use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, BIN, BIN_LIST, HOME, STICKS};
@@ -165,7 +165,7 @@ fn read(os: &mut impl Os, folder: &str, (by, backwards): (Column, bool), dots: b
     if backwards {
         all.reverse();
     }
-    // Folders first; programs' own (`.tabi`) after the user's.
+    // Folders first; programs' own (`.config`) after the user's.
     all.sort_by_key(|e| (!e.folder, e.name.starts_with('.')));
     Some(all)
 }
@@ -755,7 +755,7 @@ impl<O: Os> Files<O> {
         };
         let mut all = String::new();
         for name in own {
-            let given = if *name == "browser" { kinds::argument(kind, path) } else { String::from(path) };
+            let given = if *name == "browser" { kinds::started("zen", path).1 } else { String::from(path) };
             all += &format!("{name}\t{given}\n");
         }
         for app in self.with() {
@@ -771,7 +771,7 @@ impl<O: Os> Files<O> {
         // Not what is chosen by a click beside it.
         let Some((path, e)) = self.path().zip(self.chosen().cloned()).filter(|_| self.list_area().contains(fx, fy)) else { return };
         let openers = self.openers(&path);
-        let mut px = alloc::vec![ui::CLEAR; (ICON * ICON) as usize];
+        let mut px = alloc::vec![0xFF00_0000; (ICON * ICON) as usize];
         draw::symbol(self, &mut Canvas::new(&mut px, ICON, ICON), &e, Rect::new(0, 0, ICON, ICON), look::TEXT);
         self.os.drag(&path, &openers, &px);
     }
@@ -808,10 +808,10 @@ impl<O: Os> Files<O> {
         let Some(opener) = kind.opener() else {
             return self.fail(text!("arcane has nothing that opens {} yet", name));
         };
-        let program = kinds::program_path(opener);
+        let (program, args) = kinds::started(opener, &path);
         if self.os.size(&program).is_none() {
             self.fail(text!("{} opens this, and it is not on this arcane yet", opener));
-        } else if self.os.launch(&program, &kinds::argument(kind, &path)) {
+        } else if self.os.launch(&program, &args) {
             self.say(text!("{}: opened in {}", name, opener));
         } else {
             self.fail(text!("{} could not start", opener));
@@ -1256,10 +1256,10 @@ mod tests {
 
     fn files() -> Files<Fake> {
         let mut os = Fake::with(&[
-            "/arcane/", "/arcane/home/", "/arcane/home/.tabi/", "/arcane/home/documents/", "/arcane/home/Zoo/", "/arcane/home/b.txt=bee", "/arcane/home/a b.html=<p>",
+            "/arcane/", "/arcane/home/", "/arcane/home/.games/", "/arcane/home/documents/", "/arcane/home/Zoo/", "/arcane/home/b.txt=bee", "/arcane/home/a b.html=<p>",
             "/arcane/home/song.wav=RIFF", "/arcane/home/game.jx=JX", "/arcane/home/README=read me", "/arcane/home/x.bin=\u{1}", "/arcane/home/pic.png=P",
             "/arcane/usb/", "/arcane/usb/usb0/", "/arcane/usb/usb0/bad.jx=JX", "/arcane/system/", "/arcane/system/version.txt=1",
-            "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/music.jx=", "/arcane/system/programs/edit.jx=",
+            "/arcane/system/programs/", "/arcane/system/programs/flat.jx=", "/arcane/system/programs/music.jx=", "/arcane/system/programs/edit.jx=",
         ]);
         os.now = 10_000;
         os.append(VIEW_FILE, b"view list\nhidden\n").unwrap();
@@ -1343,7 +1343,7 @@ mod tests {
     #[test]
     fn folders_first_then_names() {
         let mut f = files();
-        assert_eq!(names(&f), ["documents", "Zoo", ".tabi", "a b.html", "b.txt", "game.jx", "pic.png", "README", "song.wav", "x.bin"]);
+        assert_eq!(names(&f), ["documents", "Zoo", ".games", "a b.html", "b.txt", "game.jx", "pic.png", "README", "song.wav", "x.bin"]);
         // Letters find a name; a pause starts another word.
         text(&mut f, "so");
         assert_eq!(f.chosen().unwrap().name, "song.wav");
@@ -1370,7 +1370,7 @@ mod tests {
         assert_eq!(f.os.text(VIEW_FILE), "view icons\nhidden\n");
         // Four side by side.
         assert_eq!(f.list_area().w / CELL.0, 4);
-        for (k, name) in [(key::DOWN, "game.jx"), (key::RIGHT, "pic.png"), (key::UP, ".tabi"), (key::LEFT, "Zoo")] {
+        for (k, name) in [(key::DOWN, "game.jx"), (key::RIGHT, "pic.png"), (key::UP, ".games"), (key::LEFT, "Zoo")] {
             keys(&mut f, &[k]);
             assert_eq!(f.chosen().unwrap().name, name);
         }
@@ -1401,7 +1401,7 @@ mod tests {
         }
         let p = |n: &str| kinds::program_path(n);
         let want = [
-            (p("tabi"), "file:///arcane/home/a%20b.html"),
+            (p("flat"), "open app.zen_browser.zen /arcane/home/a b.html"),
             (p("edit"), "/arcane/home/b.txt"),
             (p("music"), "/arcane/home/song.wav"),
             (p("edit"), "/arcane/home/README"),
@@ -1498,10 +1498,10 @@ mod tests {
         };
         f.choose("README");
         click(&mut f, 1);
-        assert_eq!(names(&f), ["documents", "Zoo", ".tabi", "pic.png", "x.bin", "game.jx", "a b.html", "b.txt", "song.wav", "README"]);
+        assert_eq!(names(&f), ["documents", "Zoo", ".games", "pic.png", "x.bin", "game.jx", "a b.html", "b.txt", "song.wav", "README"]);
         assert_eq!(f.chosen().unwrap().name, "README", "still chosen");
         click(&mut f, 1);
-        assert_eq!(names(&f)[..5], ["Zoo", "documents", ".tabi", "README", "song.wav"], "backwards, folders first still");
+        assert_eq!(names(&f)[..5], ["Zoo", "documents", ".games", "README", "song.wav"], "backwards, folders first still");
         click(&mut f, 2);
         assert_eq!(names(&f)[3..], ["README", "x.bin", "pic.png", "game.jx", "song.wav", "b.txt", "a b.html"]);
         // As much in the next folder; no columns over icons.
@@ -1517,9 +1517,9 @@ mod tests {
         let r = f.list_area();
         f.event(Event::Menu { x: r.x + 50, y: r.bottom() - 60 });
         keys(&mut f, &[key::UP, key::ENTER]);
-        assert!(!names(&f).contains(&".tabi") && names(&f).contains(&"b.txt"));
+        assert!(!names(&f).contains(&".games") && names(&f).contains(&"b.txt"));
         let mut f = Files::new(f.os, HOME, W, H, 0);
-        assert!(!names(&f).contains(&".tabi"), "remembered");
+        assert!(!names(&f).contains(&".games"), "remembered");
         // In the bin nothing is.
         f.os.append("/arcane/home/.x", b"x").unwrap();
         assert!(f.throw("/arcane/home/.x"));
@@ -1527,7 +1527,7 @@ mod tests {
         assert_eq!(names(&f), [".x"]);
         keys(&mut f, &[key::ctrl('d')]);
         f.go(HOME, true);
-        assert!(names(&f).contains(&".tabi"));
+        assert!(names(&f).contains(&".games"));
     }
 
     #[test]

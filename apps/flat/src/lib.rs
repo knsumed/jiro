@@ -28,6 +28,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use jinxed::launchers::BROWSER;
 use lang::{t, text};
 
 use jrt::net::{self, Conn};
@@ -77,6 +78,10 @@ pub fn main(args: &str) -> i64 {
     }
 }
 
+fn is_link(a: &str) -> bool {
+    ["https://", "http://"].iter().any(|s| a.get(..s.len()).is_some_and(|b| b.eq_ignore_ascii_case(s)))
+}
+
 fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
     match words[..] {
         ["list"] => {
@@ -86,9 +91,14 @@ fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
         [how @ ("run" | "open"), id, ref rest @ ..] => {
             // A file's name may have spaces: then it is all there is.
             let line = args.trim_start()[how.len()..].trim_start()[id.len()..].trim();
-            let full = |a: &str| sys::file_size(a).and_then(|_| sys::full_path(a));
+            // A link is never a file: `https://a/../../b` would name one.
+            let full = |a: &str| sys::file_size(a).filter(|_| !is_link(a)).and_then(|_| sys::full_path(a));
             let whole = [line];
             let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
+            // What opens links and web pages may not be here yet.
+            if how == "open" && id == BROWSER && menu::owner(arcane, id).is_none() {
+                return sys::spawn("/arcane/system/programs/store.jx", id).map(drop).ok_or_else(|| t!("it could not start").into());
+            }
             let plan = if how == "run" {
                 run::plan(arcane, id, rest, &full)
             } else {

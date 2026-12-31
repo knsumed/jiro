@@ -3,6 +3,7 @@
 //! keeps it; the work is done by `flat` itself, run as `flat job ...`, which
 //! says how it goes in a file.
 //!
+//! It opens on the applications most people want; the kinds are at the left.
 //! Type to search; Enter or a click opens an application's page, which says
 //! what it may do before it is installed.
 //!
@@ -35,11 +36,63 @@ const FLAT: &str = "/arcane/system/programs/flat.jx";
 /// The side of an application's picture.
 const ICON: i32 = 48;
 const ROW: i32 = ICON + 12;
+/// The least a cell of the list is wide, and the kinds at the left.
+const CELL: i32 = 300;
+const SIDE: i32 = 150;
+const SIDE_ROW: i32 = CELL_H + 12;
 const LINE: i32 = CELL_H + 4;
 const PAD: i32 = 10;
 const BUTTON_H: i32 = CELL_H + 14;
 /// The longest arguments a program can have.
-const ARGS: usize = 255;
+const ARGS: usize = 287;
+
+/// What is shown first: known by many (Flathub's own counts, December 2026),
+/// and with nothing in them that is known not to work here.
+const POPULAR: [&str; 24] = [
+    "app.zen_browser.zen",
+    "org.videolan.VLC",
+    "org.libreoffice.LibreOffice",
+    "org.gimp.GIMP",
+    "org.telegram.desktop",
+    "org.mozilla.thunderbird",
+    "org.kde.krita",
+    "org.inkscape.Inkscape",
+    "org.keepassxc.KeePassXC",
+    "org.audacityteam.Audacity",
+    "org.kde.kdenlive",
+    "org.blender.Blender",
+    "org.qbittorrent.qBittorrent",
+    "io.freetubeapp.FreeTube",
+    "org.xfce.mousepad",
+    "org.gnome.Calculator",
+    "org.freecad.FreeCAD",
+    "org.kicad.KiCad",
+    "org.geany.Geany",
+    "org.gnome.Chess",
+    "net.supertuxkart.SuperTuxKart",
+    "org.openttd.OpenTTD",
+    "org.ppsspp.PPSSPP",
+    "org.libretro.RetroArch",
+];
+
+/// What the left has: the popular ones, all, then a kind each
+/// (`catalogue::KINDS`).
+fn groups() -> [&'static str; 12] {
+    [
+        t!("Popular"),
+        t!("All"),
+        t!("Internet"),
+        t!("Sound and video"),
+        t!("Games"),
+        t!("Pictures"),
+        t!("Office"),
+        t!("Education"),
+        t!("Science"),
+        t!("Programming"),
+        t!("System"),
+        t!("Tools"),
+    ]
+}
 
 /// arcane as the window sees it (the tests have their own).
 trait Os {
@@ -95,6 +148,10 @@ struct Store<O: Os> {
     summary: Vec<u8>,
     mine: BTreeMap<String, Mine>,
     find: Field,
+    /// The application asked for when it started, until its page shows.
+    wanted: String,
+    /// Which of `groups` is listed.
+    group: usize,
     /// Only what is installed is listed.
     only_mine: bool,
     rows: Vec<Offer<'static>>,
@@ -119,16 +176,18 @@ struct Store<O: Os> {
 }
 
 impl<O: Os> Store<O> {
-    fn new(os: O, (w, h): (i32, i32), accent: u32) -> Self {
+    fn new(os: O, (w, h): (i32, i32), accent: u32, wanted: &str) -> Self {
         let mut s = Store {
             os,
             offers: Vec::new(),
             summary: Vec::new(),
             mine: BTreeMap::new(),
             find: Field::new(""),
+            wanted: wanted.into(),
+            group: 0,
             only_mine: false,
             rows: Vec::new(),
-            list: List::new(ROW),
+            list: List::grid(CELL, ROW),
             page: None,
             icons: BTreeMap::new(),
             asked: BTreeSet::new(),
@@ -154,6 +213,10 @@ impl<O: Os> Store<O> {
         // Kept until the window closes: read twice at most.
         self.offers = catalogue::offers(text.leak()).collect();
         self.read_mine();
+        if let Some(&o) = self.offers.iter().find(|o| o.id == self.wanted) {
+            self.wanted.clear();
+            self.open(o);
+        }
     }
 
     fn read_mine(&mut self) {
@@ -181,24 +244,35 @@ impl<O: Os> Store<O> {
     /// Lists what has the words typed: first those whose name starts with
     /// them, then in their name, then elsewhere.
     fn search(&mut self) {
+        // Where the kinds have no room, one chosen before could not be seen.
+        let group = if self.side().is_some() { self.group } else { 1 };
+        let kind = group.checked_sub(2).map(|i| catalogue::KINDS[i].0);
+        // Words are looked for in all; so is a list with none of the popular.
+        let popular = group == 0 && self.find.text.is_empty() && self.offers.iter().any(|o| POPULAR.contains(&o.id));
         let text = self.find.text.to_lowercase();
         let text = text.trim();
         let mut found: Vec<_> = Vec::new();
-        for o in self.offers.iter().filter(|o| !self.only_mine || self.mine.contains_key(o.id)) {
+        let listed = |o: &&Offer| match kind {
+            _ if self.only_mine => self.mine.contains_key(o.id),
+            Some(k) => o.kinds.contains(k),
+            None => !popular || POPULAR.contains(&o.id),
+        };
+        for o in self.offers.iter().filter(listed) {
             let (name, id, summary) = (o.name.to_lowercase(), o.id.to_lowercase(), o.summary.to_lowercase());
             if text.split_whitespace().all(|w| [&name, &id, &summary].iter().any(|t| t.contains(w))) {
-                found.push((if name.starts_with(text) { 0 } else { 2 - name.contains(text) as i32 }, *o));
+                let place = POPULAR.iter().position(|p| popular && !self.only_mine && *p == o.id).unwrap_or(0);
+                found.push((place, if name.starts_with(text) { 0 } else { 2 - name.contains(text) as i32 }, *o));
             }
         }
         // Installed, but no longer offered, or before the list came.
         for id in self.mine.keys().filter(|id| self.only_mine && id.to_lowercase().contains(text)) {
             if !self.offers.iter().any(|o| o.id == id) {
                 let id: &str = id.clone().leak();
-                found.push((0, Offer { id, name: id, summary: "", icon: "", text: "" }));
+                found.push((0, 0, Offer { id, name: id, summary: "", icon: "", text: "", kinds: "" }));
             }
         }
-        found.sort_by_key(|f| f.0);
-        self.rows = found.into_iter().map(|f| f.1).collect();
+        found.sort_by_key(|f| (f.0, f.1));
+        self.rows = found.into_iter().map(|f| f.2).collect();
         self.list.choose(self.list.at, self.rows.len(), self.area());
     }
 
@@ -220,7 +294,7 @@ impl<O: Os> Store<O> {
                 }
             }
             match wants::cannot_run(e.metadata) {
-                Some(why) if mine.is_none() => say(text!("It would not start here: {}.", why), look::JINX),
+                Some(why) if mine.is_none() => say(text!("It would not start here: {}.", why), look::GOLD),
                 _ => mark = Some(wants::mark(e.metadata)),
             }
         } else if self.offers.is_empty() {
@@ -237,8 +311,8 @@ impl<O: Os> Store<O> {
             given.iter().for_each(|g| say(format!("- {g}"), look::DIM));
             let more = mine.zip(entry.as_ref()).map_or(Vec::new(), |(m, e)| wants::more(&m.metadata, e.metadata));
             if !more.is_empty() {
-                say(t!("Its new version also wants to:").into(), look::JINX);
-                more.iter().for_each(|g| say(format!("- {g}"), look::JINX));
+                say(t!("Its new version also wants to:").into(), look::GOLD);
+                more.iter().for_each(|g| say(format!("- {g}"), look::GOLD));
             }
             let missing = wants::missing(metadata);
             if !missing.is_empty() {
@@ -350,7 +424,15 @@ impl<O: Os> Store<O> {
     /// Where the list is, or an application's page.
     fn area(&self) -> Rect {
         let top = 2 * PAD + BUTTON_H;
-        Rect::new(PAD, top, self.w - 2 * PAD, self.h - top - 2 * PAD - LINE)
+        let left = self.side().map_or(0, |s| s.w + PAD);
+        Rect::new(PAD + left, top, self.w - 2 * PAD - left, self.h - top - 2 * PAD - LINE)
+    }
+
+    /// The kinds, where the window has room for them.
+    fn side(&self) -> Option<Rect> {
+        let top = 2 * PAD + BUTTON_H;
+        let h = self.h - top - 2 * PAD - LINE;
+        (self.w >= SIDE + CELL + 60 && h >= SIDE_ROW * groups().len() as i32).then(|| Rect::new(PAD, top, SIDE, h))
     }
 
     /// The text of a page, under its name and buttons.
@@ -419,6 +501,15 @@ impl<O: Os> Store<O> {
         Next::Redraw
     }
 
+    /// Lists group `i`.
+    fn show(&mut self, i: usize) -> Next {
+        (self.group, self.only_mine, self.page) = (i, false, None);
+        self.find = Field::new("");
+        self.list = List::grid(CELL, ROW);
+        self.search();
+        Next::Redraw
+    }
+
     fn open_row(&mut self) -> Next {
         match self.rows.get(self.list.at) {
             Some(&o) => {
@@ -434,13 +525,17 @@ impl<O: Os> Store<O> {
         if mine.contains(x, y) {
             self.only_mine = !self.only_mine;
             self.page = None;
-            self.list = List::new(ROW);
+            self.list = List::grid(CELL, ROW);
             self.search();
             return Next::Redraw;
         }
         if all.contains(x, y) && self.updates() > 0 && !self.busy() {
             self.start("update".into());
             return Next::Redraw;
+        }
+        if let Some(s) = self.side().filter(|s| s.contains(x, y)) {
+            let i = ((y - s.y) / SIDE_ROW) as usize;
+            return if i < groups().len() { self.show(i) } else { Next::Same };
         }
         if self.page.is_some() {
             if find.contains(x, y) {
@@ -466,7 +561,7 @@ impl<O: Os> Store<O> {
         let Some(px) = self.icons.get(o.id) else {
             let r = Rect::new(x, y, ICON, ICON);
             match ui::glass() {
-                true => ui::round(c, r, ICON / 4, 0xffffff, 44),
+                true => c.fill_alpha(r, 0xffffff, 44),
                 false => c.fill(r, look::BUTTON),
             }
             let first: String = o.name.chars().take(1).collect();
@@ -482,6 +577,23 @@ impl<O: Os> Store<O> {
         }
     }
 
+    fn draw_side(&self, c: &mut Canvas) {
+        let Some(s) = self.side() else { return };
+        for (i, name) in groups().into_iter().enumerate() {
+            let r = Rect::new(s.x, s.y + i as i32 * SIDE_ROW, s.w, SIDE_ROW);
+            let on = i == self.group && !self.only_mine;
+            if on {
+                c.fill(Rect::new(r.x, r.y + 1, r.w, r.h - 2), if ui::glass() { self.accent } else { look::CHOSEN });
+            }
+            let ink = match on {
+                true if ui::glass() => ui::mac::on(self.accent),
+                true => look::BLACK,
+                false => look::TEXT,
+            };
+            ui::words(c, r.x + PAD, r.y + 6, &ui::fit(name, r.w - 2 * PAD), ink);
+        }
+    }
+
     fn draw_rows(&self, c: &mut Canvas) {
         let area = self.area();
         ground(c, area);
@@ -490,7 +602,7 @@ impl<O: Os> Store<O> {
         for (i, r) in self.list.rows(self.rows.len(), area) {
             if i == self.list.at {
                 if ui::glass() {
-                    ui::round(c, Rect::new(r.x + 4, r.y + 2, r.w - 8, r.h - 4), 8, 0xffffff, 40);
+                    c.fill_alpha(Rect::new(r.x + 4, r.y + 2, r.w - 8, r.h - 4), 0xffffff, 40);
                 } else {
                     c.fill(r, look::BUTTON);
                     c.fill(Rect::new(r.x, r.y, 3, r.h), self.accent);
@@ -597,12 +709,12 @@ impl<O: Os> jui::App for Store<O> {
                     _ => Next::Same,
                 },
                 None if k == key::ENTER => self.open_row(),
-                None if matches!(k, key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN) => {
+                None if matches!(k, key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN) || self.find.text.is_empty() && matches!(k, key::LEFT | key::RIGHT) => {
                     self.list.key(k, self.rows.len(), area);
                     Next::Redraw
                 }
                 None if self.find.key(k) => {
-                    self.list = List::new(ROW);
+                    self.list = List::grid(CELL, ROW);
                     self.search();
                     Next::Redraw
                 }
@@ -627,7 +739,7 @@ impl<O: Os> jui::App for Store<O> {
 
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
-        self.list.choose(self.list.at, self.rows.len(), self.area());
+        self.search();
         self.lay_out();
     }
 
@@ -647,6 +759,7 @@ impl<O: Os> jui::App for Store<O> {
                 self.draw_rows(c);
             }
         }
+        self.draw_side(c);
         button(c, mine, if self.only_mine { t!("All") } else { t!("Installed") }, Button::Plain, self.accent);
         let kind = if self.updates() == 0 || self.busy() { Button::Off } else { Button::Main };
         button(c, all, t!("Update all"), kind, self.accent);
@@ -675,7 +788,7 @@ impl<O: Os> jui::App for Store<O> {
 /// What the list, or an application's page, is on.
 fn ground(c: &mut Canvas, r: Rect) {
     if ui::glass() {
-        ui::round(c, r, 9, ui::mac::FIELD, 150);
+        c.fill_alpha(r, ui::mac::FIELD, 150);
     } else {
         c.fill(r, look::BG);
     }
@@ -745,6 +858,6 @@ impl Os for Jinxed {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-fn main(_: &str) -> i64 {
-    jui::run(t!("applications"), 760, 520, |w, h, accent| Store::new(Jinxed(flat::Arcane::new()), (w, h), accent))
+fn main(args: &str) -> i64 {
+    jui::run(t!("applications"), 900, 580, |w, h, accent| Store::new(Jinxed(flat::Arcane::new()), (w, h), accent, args.trim()))
 }

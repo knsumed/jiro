@@ -792,6 +792,17 @@ fn a_view_shows_only_its_places() {
     for (folder, used) in [("/arcane/flat", true), ("/arcane/flat/app/a/1", true), ("/arcane/flat/app/a/10", false), ("/arcane/flat/app/a/1/f", false), ("/arcane/flat/data/a", true)] {
         assert_eq!(v.uses(folder), used, "{folder}");
     }
+    // Started once more, it is in the same view, with the file it is to open.
+    let running = parse(text).unwrap();
+    let again = |more: &str| parse(&text.replace("net\n", more)).unwrap();
+    assert!(running.show(&Path::from_str("/arcane/usb/usb1").unwrap(), true));
+    assert!(running.takes(&again("net\nfile\t/arcane/usb/usb0/c\t/arcane/usb/usb0/c\n")) && running.open("/arcane/usb/usb0/c"));
+    for other in ["", "net\nsound\n", "net\nsee\t/x\t/arcane/flat/x\n", "net\nfile\t/arcane/system/x\t/arcane/system/x\n"] {
+        assert!(!running.takes(&again(other)), "{other}");
+    }
+    assert!(!running.takes(&parse(&text.replace("a/1", "a/2")).unwrap()), "a new version");
+    assert!(!running.takes(&parse(&text.replace("data/a", "data/b")).unwrap()));
+
     let root = Path::from_str("/arcane/flat/data/a").unwrap();
     let links = [
         ("/arcane/flat/data/a/lib", "usr/lib"),

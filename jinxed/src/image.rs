@@ -1,4 +1,4 @@
-//! Pictures from files (`ENDINGS`), for wallpapers, view and tabi, and
+//! Pictures from files (`ENDINGS`), for wallpapers and view, and
 //! PNG files from pixels.
 //!
 //! Files come from the user or the web, so nothing in them is trusted: a

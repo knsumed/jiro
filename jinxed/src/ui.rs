@@ -61,7 +61,7 @@ const STATUS_H: i32 = 21;
 const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
 const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
 const PROMPT: &str = "jsh> ";
-const TITLE: &str = "jyu — jsh";
+const TITLE: &str = "terminal — jsh";
 /// Program windows: at most this many (their sizes: `Desktop::app_size`).
 const MAX_APPS: usize = desktop::MAX_WINDOWS;
 /// A window opened later than this after jsh started its program goes
@@ -70,21 +70,19 @@ const FOCUS_MS: u64 = 3000;
 /// What the menu opens.
 const PAINT: &str = "/arcane/system/programs/paint.jx";
 /// The browser.
-const TABI: &str = "/arcane/system/programs/tabi.jx";
 /// The file manager, from the menu, the taskbar and the menu's places.
 const FILES: &str = "/arcane/system/programs/files.jx";
 /// The text editor.
 const EDIT: &str = "/arcane/system/programs/edit.jx";
 /// Finds and installs applications.
 const STORE: &str = "/arcane/system/programs/store.jx";
+const FLAT: &str = "/arcane/system/programs/flat.jx";
 /// The music player, the monitor, the calculator and the camera.
 const MUSIC: &str = "/arcane/system/programs/music.jx";
 const MONITOR: &str = "/arcane/system/programs/monitor.jx";
 const CALC: &str = "/arcane/system/programs/calc.jx";
 const CAMERA: &str = "/arcane/system/programs/camera.jx";
 const FIND: &str = "/arcane/system/programs/find.jx";
-/// Firefox for arcane, when the disk has it: the browser opens it first.
-const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
 /// A program's window.
 struct App {
@@ -197,7 +195,7 @@ struct Ui {
     /// Late windows of foreground programs already let in front.
     late_front: desktop::LateFront,
     front: desktop::Front,
-    /// The task `go jifox` started (0: none yet).
+    /// The browser's last task (0: none yet).
     browser: u32,
     /// The cell of jyu's window the button went down on, and what a drag
     /// from there chose.
@@ -397,23 +395,6 @@ pub fn take_typed() -> Option<char> {
     Some(c)
 }
 
-/// Queues `s` for jsh, after a Ctrl+C (byte 3) that drops what the user
-/// had half typed. Nothing is queued unless all of it fits.
-fn type_for_jsh(ui: &mut Ui, s: &str) {
-    if ui.typed_at == ui.typed_len {
-        ui.typed_at = 0;
-        ui.typed_len = 0;
-    }
-    if ui.typed_len + 1 + s.len() > ui.typed.len() {
-        return;
-    }
-    for &b in [3u8].iter().chain(s.as_bytes()) {
-        ui.typed[ui.typed_len] = b;
-        ui.typed_len += 1;
-    }
-    sched::wake_key();
-}
-
 /// The user started task `id` from the desktop, or from a program's window.
 pub fn launched(id: u32) {
     if let Some(ui) = ui() {
@@ -421,10 +402,12 @@ pub fn launched(id: u32) {
     }
 }
 
-/// jsh started the program at `path` in the background, as task `id`.
-pub fn started(id: u32, path: &str) {
-    if let (Some(ui), JIFOX) = (ui(), path) {
-        ui.browser = id;
+/// The running task starts once more what task `first` answers for: the window
+/// the user waits for will be one of `first`'s program.
+pub fn joined(first: u32) {
+    let Some(ui) = ui() else { return };
+    if comes_in_front(ui, sched::current_id()) {
+        ui.late_front.launched(sched::group_of(first).unwrap_or(0));
     }
 }
 
@@ -539,7 +522,7 @@ pub fn poll() {
             ui.time = t.time();
             ui.date = t.date();
             let r = ui.desktop.clock_rect();
-            ui.desktop.damage_above(r);
+            ui.desktop.damage(r);
             prefs::tick(ui);
             if let Some(Gate::Installer(..)) = ui.gate {
                 ui.desktop.damage(installer::area());
@@ -553,7 +536,7 @@ pub fn poll() {
     if sound::volume() != ui.volume {
         ui.volume = sound::volume();
         let r = ui.desktop.volume_rect();
-        ui.desktop.damage_above(r);
+        ui.desktop.damage(r);
     }
     if launchers::take_changed() {
         read_launchers();
@@ -582,21 +565,12 @@ pub fn poll() {
         ui.desktop.set_title(id, if title.is_empty() { TITLE } else { title });
     }
     let damage = ui.desktop.take_damage();
-    let cells = ui.desktop.take_cells();
-    if let Some(k) = &ui.assets.kit {
-        k.follow(&mut ui.desktop);
-    }
-    damage.iter().chain(cells.iter()).for_each(|r| ui.pending.add(r));
+    damage.iter().for_each(|r| ui.pending.add(r));
     let mut copy = Region::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
         let parts = core::mem::replace(&mut ui.pending, Region::EMPTY);
-        // Those that are the same part once grown are drawn once.
-        let mut grown = Region::EMPTY;
-        parts.iter().for_each(|r| grown.add(grow(ui, r)));
-        for r in grown.iter() {
-            let r = grow(ui, r);
-            let parts = ui.desktop.parts(r, |r| grow(ui, r), |w| ui.assets.glass().is_some_and(|k| k.keeps(w)));
-            parts.into_iter().filter(|p| !p.is_empty()).for_each(|p| render(ui, p));
+        for r in parts.iter() {
+            render(ui, r);
             copy.add(r);
         }
         ui.last_frame = now;
@@ -735,10 +709,9 @@ fn text_screen(c: &mut Canvas, a: &Assets) {
 
 /// `cell` at `x, y`, `k` times as large, in the colours `fg` and `bg`.
 fn draw_cell(c: &mut Canvas, a: &Assets, (x, y): (i32, i32), k: i32, cell: &Cell, (fg, bg): (Color, Color)) {
-    // On glass, black is what is behind.
-    if bg != 0 || a.glass().is_none() {
-        c.fill(Rect::new(x, y, CELL_W * k, CELL_H * k), bg);
-    }
+    // The window's own back, in place of black.
+    let back = if bg == 0 && a.glass().is_some() { jinxed::mac::BACK } else { bg };
+    c.fill(Rect::new(x, y, CELL_W * k, CELL_H * k), back);
     if cell.ch() == ' ' && !cell.has(UNDERLINE | STRIKE) {
         return;
     }
@@ -789,18 +762,6 @@ fn cell_at(x: i32, y: i32) -> (usize, usize) {
     (of(y - PAD_Y, CELL_H, grid().0), of(x - PAD_X, CELL_W, grid().1))
 }
 
-/// `r` with all that is to be drawn with it.
-fn grow(ui: &Ui, r: Rect) -> Rect {
-    let Some(k) = ui.assets.glass().filter(|_| !ui.text) else { return r };
-    let sheet = match &ui.gate {
-        Some(Gate::Login(..)) => login::area(),
-        Some(Gate::Installer(..)) => installer::area(),
-        None => return ui.desktop.grow(r, &notes::panes(&ui.desktop), |w| k.keeps(w), |r| k.lays(r)),
-    };
-    // Programs go on behind it, and it is glass too.
-    if k.lays(sheet) || sheet.intersect(r).is_empty() { r } else { r.union(sheet) }
-}
-
 fn render(ui: &mut Ui, r: Rect) {
     let mut back = fb::back();
     back.set_clip(r);
@@ -840,10 +801,7 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         None => {}
     }
     let (me, assets) = (&*ui, &ui.assets);
-    let clip = back.clip();
-    if assets.glass().is_some_and(|k| notes::panes(&ui.desktop).iter().any(|&p| k.lays(p) && p.intersect(clip) == clip)) {
-        // All of it is on glass that is kept.
-    } else if overview::is_open() {
+    if overview::is_open() {
         overview::draw(back, &ui.desktop);
     } else {
         draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| content(me, w, c));
@@ -887,8 +845,8 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
     // The status line.
     let sy = origin.bottom() - STATUS_H;
     let grey = if a.glass().is_some() {
-        draw::liquid::line(c, Rect::new(origin.x, sy, origin.w, 1));
-        0xb4bed6
+        draw::neko::line(c, Rect::new(origin.x, sy, origin.w, 1));
+        jinxed::mac::GREY
     } else {
         c.fill(Rect::new(origin.x, sy, origin.w, 1), 0x333333);
         0x8a8a8a
@@ -908,11 +866,7 @@ fn content(ui: &Ui, w: &Window, c: &mut Canvas) {
         prefs::draw(ui, c, w.content());
     } else if let Some(app) = ui.apps.iter().flatten().find(|a| a.win == Some(w.id)) {
         let r = w.content();
-        if w.clear {
-            c.image_over(r.x, r.y, app.w, app.h, app.pixels());
-        } else {
-            c.image(r.x, r.y, app.w, app.h, app.pixels());
-        }
+        c.image(r.x, r.y, app.w, app.h, app.pixels());
     }
 }
 
@@ -1059,24 +1013,14 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Open(Item::Jyu) => open_jyu(ui),
         Action::Open(Item::Paint) => _ = launch(PAINT, ""),
         Action::Open(Item::Browser) => {
-            if crate::process::Files::size(disk::files(), JIFOX).is_some() {
-                // Already running (one profile, so only one): its window.
-                if sched::group_of(ui.browser).is_some() {
-                    if let Some(win) = ui.apps.iter().flatten().filter(|a| sched::group_of(a.task) == Some(ui.browser)).find_map(|a| a.win) {
-                        ui.desktop.raise(win);
-                    }
-                    return;
-                }
-                open_jyu(ui);
-                type_for_jsh(ui, "go /arcane/linux/usr/bin/jifox\n");
-                return;
+            // Running already (one profile, so only one): its window, if it
+            // has one by now.
+            let win = ui.desktop.windows().find(|w| w.kind == Kind::Browser).map(|w| w.id);
+            if let Some(win) = win {
+                ui.desktop.raise(win);
+            } else if sched::group_of(ui.browser).is_none() {
+                ui.browser = launch_browser();
             }
-            // Not on this disk (yet): nothing opens.
-            if crate::process::Files::size(disk::files(), TABI).is_none() {
-                crate::serial::write_str("tabi: not installed\n");
-                return;
-            }
-            launch(TABI, "");
         }
         Action::Open(Item::Files | Item::Home) => _ = launch(FILES, "/arcane/home"),
         Action::Open(Item::System) => _ = launch(FILES, "/arcane/system"),
@@ -1175,6 +1119,15 @@ fn launch(program: &str, args: &str) -> bool {
     started
 }
 
+/// Starts Zen; where it is not installed, its page in the
+/// store. Its task, 0 if it is not running.
+fn launch_browser() -> u32 {
+    // Not in the list: not installed, which `flat` sees to, or no place there.
+    let zen = launchers::find(launchers::BROWSER).and_then(launchers::run);
+    let (program, args) = zen.unwrap_or(("/arcane/system/programs/flat.jx", "open app.zen_browser.zen"));
+    process::launch(program, args).unwrap_or(0)
+}
+
 fn open_jyu(ui: &mut Ui) {
     match ui.jyu {
         Some(id) => ui.desktop.raise(id),
@@ -1211,8 +1164,8 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 
 /// Does a new window of `task` come in front? Yes for a program just
 /// started; another window of the program with the keys (a dialog); and
-/// once, while jyu has the focus, for the one jsh waits for, or Firefox:
-/// Wine's windows and its come long after they start. And what the user
+/// once, while jyu has the focus, for the one jsh waits for:
+/// Wine's windows come long after they start. And what the user
 /// started from the desktop, if they wait for it.
 ///
 /// Never one of a program kept apart over the question it asked.
@@ -1225,16 +1178,18 @@ fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
         return false;
     }
     let jyu_focused = win.and_then(|f| ui.desktop.get(f)).is_some_and(|w| w.owner == Owner::Jyu);
-    let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
+    let waited = sched::jsh_foreground_group(task);
     sched::started_by_jsh_within(task, FOCUS_MS)
         || (with.is_some() && with == sched::group_of(task))
         || sched::group_of(task).is_some_and(|g| ui.late_front.awaited(g))
         || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused))
 }
 
-/// A window of a program started from a launcher is that launcher's.
+/// A window of a program started from a launcher is that launcher's; so is
+/// one of a Flatpak application with its name, wherever it was started from.
 fn listed_kind(task: u32) -> Kind {
-    sched::group_of(task).and_then(launchers::of_group).map_or(Kind::App, Kind::Listed)
+    let flat = || launchers::find(sched::slot_of(task).and_then(crate::lx::app_in)?);
+    sched::group_of(task).and_then(launchers::of_group).or_else(flat).map_or(Kind::App, |i| if launchers::id(i) == Some(launchers::BROWSER) { Kind::Browser } else { Kind::Listed(i) })
 }
 
 /// Where the next window's program goes; if there is no place the user is
@@ -1371,14 +1326,15 @@ fn draw_layer(px: &mut [u32], aw: i32, clip: Rect, l: &jinxed::wl::server::Layer
     }
 }
 
-/// Titles a program may not use: they would pass for jyu.
+/// Titles a program may not use: they would pass for arcane's own terminal
+/// (another terminal may well be called one).
 fn reserved_title(title: &str) -> bool {
-    title.trim_start().get(..3).is_some_and(|t| t.eq_ignore_ascii_case("jyu"))
+    title.trim_start().get(..TITLE.len()).is_some_and(|t| t.eq_ignore_ascii_case(TITLE))
 }
 
 /// Syscall `window(w, h, title)` from task `task`. False with no graphics
 /// screen, a second window, a size out of range, a title starting with
-/// "jyu", or no room. A window larger than the screen holds is made
+/// `TITLE`, or no room. A window larger than the screen holds is made
 /// smaller (`window_size` tells). `comes_in_front` says if it takes
 /// the keys.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
@@ -1393,7 +1349,6 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(pixels) = process::frames().alloc_contiguous(pages) else { return false };
     let kind = match sched::program_of(task) {
         Some("paint") => Kind::Paint,
-        Some("tabi") => Kind::Browser,
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
         Some("store") => Kind::Store,
@@ -1430,19 +1385,16 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
 }
 
 /// Syscall `draw(pixels)`: the window's new content, w * h pixels of 4
-/// bytes (blue, green, red, and how much of the glass shows if the window
-/// is clear), row after row.
+/// bytes (blue, green, red, and one that says nothing), row after row.
 pub fn draw_window(task: u32, data: &[u8]) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(app) = app_of_task(ui, task) else { return false };
     let Some(win) = app.win else { return false };
-    let clear = ui.desktop.get(win).is_some_and(|w| w.clear);
-    let Some(app) = app_of_task(ui, task) else { return false };
     let px = app.pixels();
     if data.len() < px.len() * 4 {
         return false;
     }
-    let r = jinxed::gfx::update(px, app.w as usize, data, clear);
+    let r = jinxed::gfx::update(px, app.w as usize, data);
     if !r.is_empty() {
         ui.desktop.content_changed(win, r);
         sched::wake_jsh();
@@ -1451,17 +1403,12 @@ pub fn draw_window(task: u32, data: &[u8]) -> bool {
 }
 
 /// Syscall `resize(w, h)`: the size `task` was asked to draw its window
-/// at; or 0, 0: it wants to be asked (the maximize button shows); or 0, 1:
-/// its window is clear, glass where its pixels say so.
+/// at; or 0, 0: it wants to be asked (the maximize button shows).
 pub fn resize_window(task: u32, w: u64, h: u64) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(win) = app_of_task(ui, task).and_then(|a| a.win) else { return false };
     if (w, h) == (0, 0) {
         ui.desktop.set_sizable(win);
-        return true;
-    }
-    if (w, h) == (0, 1) {
-        ui.desktop.set_clear(win);
         return true;
     }
     // The size it has: only to draw again (`event::WORDS`).
@@ -1816,11 +1763,8 @@ pub fn power_changed(bar: bool) {
     let Some(ui) = ui() else { return };
     prefs::power_changed(ui);
     if bar {
-        // The battery is on the one along the top, on glass.
-        let l = ui.desktop.layout();
-        for r in [l.bar, l.top] {
-            ui.desktop.damage_above(r);
-        }
+        let bar = ui.desktop.layout().bar;
+        ui.desktop.damage(bar);
     }
 }
 
@@ -1928,7 +1872,6 @@ fn gate_click(ui: &mut Ui, x: i32, y: i32) {
             }
         }
         Some(Gate::Installer(i, _)) => {
-            i.set_glass(ui.assets.glass().is_some());
             let a = i.click(x, y);
             installer_action(ui, a);
         }

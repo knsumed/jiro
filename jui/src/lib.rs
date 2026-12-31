@@ -1,4 +1,4 @@
-//! jui: what arcane's own apps share, over jrt's window and tabi's canvas:
+//! jui: what arcane's own apps share, over jrt's window: a canvas,
 //! the window loop (`App`, `run`), the look (`look`, `accent`), a list, a
 //! text field, buttons and small pictures.
 //!
@@ -26,12 +26,14 @@ use alloc::vec::Vec;
 use lang::text;
 
 pub use jrt::window::{key, Event};
-pub use tabi::app::chrome::{fit, fit_left};
-pub use tabi::font::{CELL_H, CELL_W};
-pub use tabi::paint::{text_width, Canvas, Rect};
+pub use font::{CELL_H, CELL_W};
+pub use paint::{fit, fit_left, text_width, Canvas, Rect};
 
 mod field;
+mod font;
+mod glass;
 mod list;
+mod paint;
 mod popup;
 pub mod ui;
 pub use field::{word_after, word_before, Field};
@@ -56,7 +58,7 @@ pub mod look {
     /// Something chosen (a place, a page): light, with `PANEL` text.
     pub const CHOSEN: u32 = 0xa99ac4;
     /// The accent when the settings name none.
-    pub const JINX: u32 = 0x48b4dc;
+    pub const GOLD: u32 = 0xdbc46a;
 }
 
 fn appearance() -> Vec<u8> {
@@ -65,7 +67,7 @@ fn appearance() -> Vec<u8> {
     b
 }
 
-/// Is it the glass look? For an app whose window depends on it; `run` sets
+/// Is it the neko look? For an app whose window depends on it; `run` sets
 /// `ui::glass`.
 pub fn styled() -> bool {
     ui::glass_in(&appearance())
@@ -79,7 +81,7 @@ pub fn accent() -> u32 {
 fn accent_in(file: &[u8]) -> u32 {
     let text = String::from_utf8_lossy(file);
     let colour = |v: &str| if v.len() == 6 { u32::from_str_radix(v, 16).ok() } else { None };
-    text.lines().filter_map(|l| l.trim().strip_prefix("accent ")).filter_map(|v| colour(v.trim())).next_back().unwrap_or(look::JINX)
+    text.lines().filter_map(|l| l.trim().strip_prefix("accent ")).filter_map(|v| colour(v.trim())).next_back().unwrap_or(look::GOLD)
 }
 
 /// What to do after an event or a tick.
@@ -129,9 +131,6 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
     let (mut w, mut h) = (px.width() as i32, px.height() as i32);
     let look = appearance();
     ui::set_glass(ui::glass_in(&look));
-    if ui::glass() {
-        jrt::window::clear();
-    }
     let mut app = make(w, h, accent_in(&look));
     let mut next = Next::Redraw;
     loop {
@@ -228,8 +227,8 @@ mod tests {
 
     #[test]
     fn the_accent_is_the_settings() {
-        assert_eq!(accent_in(b""), look::JINX);
+        assert_eq!(accent_in(b""), look::GOLD);
         assert_eq!(accent_in(b"wallpaper arcane\naccent 3a7bd5\n"), 0x3a7bd5);
-        assert_eq!(accent_in(b"accent 12\naccent red\n"), look::JINX);
+        assert_eq!(accent_in(b"accent 12\naccent red\n"), look::GOLD);
     }
 }

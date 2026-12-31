@@ -68,7 +68,7 @@ struct Page<'a, 'b> {
     c: &'a mut Canvas<'b>,
     a: &'a Assets,
     o: Rect,
-    /// The glass look's page: round groups, switches, Inter.
+    /// The neko look's page: groups, switches, Cozette.
     mac: bool,
 }
 
@@ -108,11 +108,11 @@ impl Page<'_, '_> {
         self.c.text(self.o.x + x, self.o.y + y, s, col, font) - self.o.x
     }
 
-    /// The round box a page's rows are in, from `y0` to `y1`.
+    /// The box a page's rows are in, from `y0` to `y1`.
     fn group(&mut self, y0: i32, y1: i32) {
         if self.mac {
             let r = self.at(Rect::new(PX - 14, y0, PR - PX + 28, y1 - y0));
-            controls::panel(self.c, r, 10, mac::CARD, Some(mac::CARD_EDGE));
+            controls::panel(self.c, r, mac::CARD, Some(mac::CARD_EDGE));
         }
     }
 
@@ -232,7 +232,7 @@ impl Page<'_, '_> {
     fn field(&mut self, r: Rect, value: &str, enabled: bool) {
         if self.mac {
             let at = self.at(r);
-            controls::panel(self.c, at, 7, mac::FIELD, Some(mac::CARD_EDGE));
+            controls::panel(self.c, at, mac::FIELD, Some(mac::CARD_EDGE));
             self.raw(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { mac::TEXT } else { mac::GREY });
             return;
         }
@@ -258,7 +258,7 @@ impl Page<'_, '_> {
     fn selector(&mut self, r: Rect, value: &str) {
         if self.mac {
             let at = self.at(r);
-            controls::panel(self.c, at, 7, mac::FIELD, Some(mac::CARD_EDGE));
+            controls::panel(self.c, at, mac::FIELD, Some(mac::CARD_EDGE));
         } else {
             self.fill(r, BLACK);
             self.frame(r, LINE);
@@ -293,7 +293,7 @@ impl Page<'_, '_> {
             // As wide as a group, unless it is in one.
             let r = if r.x == PX { Rect::new(r.x - 14, r.y, r.w + 28, r.h) } else { r };
             let at = self.at(r);
-            controls::panel(self.c, at, 9, mac::CARD, Some(mac::CARD_EDGE));
+            controls::panel(self.c, at, mac::CARD, Some(mac::CARD_EDGE));
             self.fill(Rect::new(r.x + 1, r.y + 24, r.w - 2, 1), mac::RULE);
         } else {
             self.fill(r, BLACK);
@@ -310,7 +310,7 @@ impl Page<'_, '_> {
         let d = Rect::new(x, y, 6, 6);
         if self.mac {
             let d = self.at(d.inset(-1));
-            return self.c.round(d, 4, if lit { 0x30d158 } else { mac::OFF }, 255);
+            return self.c.fill(d, if lit { mac::GREEN } else { mac::OFF });
         }
         if lit {
             self.fill(d, accent());
@@ -397,32 +397,32 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     p.text(W - 8 - w, MAIN_H + 2, name, DIM);
 }
 
-/// The sections' icons, 24 then 48 pixels wide (tools/make-settings-icons.js):
-/// blue, green, red, each times the coverage, and coverage.
-const ICONS: &[u8] = include_bytes!("../../assets/settings.icons");
-
 /// The icon of section `i` at `x, y`, `size` (24 or 48) pixels wide.
 fn tile(p: &mut Page, i: usize, x: i32, y: i32, size: i32) {
     let one = |size: i32| (size * size * 4) as usize;
     let from = i * one(size) + if size == 24 { 0 } else { SECTIONS.len() * one(24) };
     let at = p.at(Rect::new(x, y, size, size));
-    p.c.over(at, &ICONS[from..from + one(size)]);
+    if let Some(px) = p.a.glass().and_then(|k| k.sections.get(from..from + one(size))) {
+        p.c.over(at, px);
+    }
 }
+
+/// How long the file of those icons is (`neko::SECTIONS_FILE`).
+pub const ICONS_LEN: usize = SECTIONS.len() * (24 * 24 + 48 * 48) * 4;
 
 fn side(p: &mut Page, on: Section) {
     if p.mac {
-        // The window is glass: the list is on a lighter part of it.
         let all = p.at(Rect::new(0, 0, SIDE_W, H));
-        p.c.fill_alpha(all, WHITE, mac::SIDE_A);
-        p.c.fill_alpha(Rect::new(all.right() - 1, all.y, 1, all.h), 0, 90);
+        p.c.fill(all, mac::CARD);
+        p.c.fill(Rect::new(all.right() - 1, all.y, 1, all.h), mac::CARD_EDGE);
         for (i, (sec, name, _)) in SECTIONS.iter().enumerate() {
             let r = side_row(i);
             if *sec == on {
                 let at = p.at(Rect::new(r.x + 9, r.y + 1, r.w - 19, r.h - 2));
-                p.c.round(at, 7, mac::deep(accent()), 255);
+                p.c.fill(at, accent());
             }
             tile(p, i, 16, r.y + 4, 24);
-            p.text(49, r.y + (SIDE_ROW_H - CELL_H) / 2, name, mac::TEXT);
+            p.text(49, r.y + (SIDE_ROW_H - CELL_H) / 2, name, if *sec == on { mac::on(accent()) } else { mac::TEXT });
         }
         return;
     }
@@ -548,7 +548,7 @@ fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
     }
 }
 
-/// The glass look's grey for one of the classic look's.
+/// The neko look's grey for one of the classic look's.
 fn light(col: Color) -> Color {
     match col {
         DIM => mac::DIM,
@@ -570,10 +570,10 @@ fn appearance(p: &mut Page, v: &View) {
         if p.mac {
             let at = p.at(r);
             if lit {
-                p.c.round(at.inset(-3), 15, mac::TEXT, 255);
-                p.c.round(at.inset(-1), 13, mac::CARD, 255);
+                p.c.fill(at.inset(-3), mac::TEXT);
+                p.c.fill(at.inset(-1), mac::CARD);
             }
-            p.c.round(at, 12, *col, 255);
+            p.c.fill(at, *col);
         } else {
             p.fill(r, *col);
             if lit {
@@ -609,10 +609,8 @@ fn appearance(p: &mut Page, v: &View) {
                     for side in [Rect::new(ring.x, ring.y, ring.w, n), Rect::new(ring.x, ring.bottom() - n, ring.w, n), Rect::new(ring.x, ring.y, n, ring.h), Rect::new(ring.right() - n, ring.y, n, ring.h)] {
                         p.c.fill(side, col);
                     }
-                    p.c.round_off(ring, 6 + n, if n == 4 { mac::CARD } else { accent() });
                 }
             }
-            p.c.round_off(screen, 6, mac::CARD);
         } else {
             p.frame(r, if lit { HOVER } else { OFF });
             if lit {
@@ -644,8 +642,8 @@ fn appearance(p: &mut Page, v: &View) {
             let lit = look.wall == Wall::Picture && look.picture().rsplit('/').next() == Some(name.as_str());
             if p.mac {
                 let at = p.at(r);
-                p.c.round(at, 6, if lit { mac::deep(accent()) } else { mac::BUTTON }, if lit { 255 } else { 110 });
-                p.raw(r.x + 10, r.y + 4, name.as_str(), mac::TEXT);
+                p.c.fill(at, if lit { accent() } else { mac::BUTTON });
+                p.raw(r.x + 10, r.y + 4, name.as_str(), if lit { mac::on(accent()) } else { mac::TEXT });
                 continue;
             }
             p.fill(r, if lit { HOVER } else { BLACK });
@@ -655,8 +653,8 @@ fn appearance(p: &mut Page, v: &View) {
     }
 
     p.row(y(4), "style", false);
-    p.segments(&[style_seg(0), style_seg(1)], &["glass", "classic"], if look.glass { 0 } else { 1 }, true);
-    p.text(CX + 170, y(4) + 17, "liquid glass, or flat and dark", DIM);
+    p.segments(&[style_seg(0), style_seg(1)], &["neko", "classic"], if look.glass { 0 } else { 1 }, true);
+    p.text(CX + 170, y(4) + 17, "cream and gold, or dark and plain", DIM);
     match v.note {
         Some(why) => p.warn(why),
         None => p.foot("changes apply at once", t!("fonts and scale come later")),
@@ -697,8 +695,8 @@ fn taskbar_page(p: &mut Page, v: &View) {
     }
 
     p.row(y(5), "corners", false);
-    // Glass is always round.
-    p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], (bar.rounded || p.mac) as usize, !p.mac);
+    // The neko look is always square.
+    p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], (bar.rounded && !p.mac) as usize, !p.mac);
 
     p.row(y(6), "pinned", false);
     let pinned = &bar.pinned()[..bar.pinned().len().min(PINS_SHOWN)];
@@ -722,7 +720,7 @@ fn taskbar_page(p: &mut Page, v: &View) {
             };
             if p.mac {
                 let at = p.at(b);
-                p.c.round(at, 5, WHITE, if enabled { 40 } else { 14 });
+                p.c.fill(at, if enabled { mac::RAISED } else { mac::BUTTON });
             } else {
                 p.frame(b, if enabled { LINE } else { DARK_LINE });
             }
@@ -764,7 +762,7 @@ fn display(p: &mut Page, s: &Settings, v: &View) {
     paint_wall(p.c, p.a, crate::appearance::wall(), screen);
     p.c.set_clip(clip);
     if p.mac {
-        p.c.round_off(screen, 8, mac::CARD);
+        p.c.frame(screen, mac::CARD_EDGE);
     } else {
         p.frame(pre, LINE);
     }
@@ -991,9 +989,9 @@ fn wifi(p: &mut Page, s: &Settings, v: &View) {
         let r = near_row(i);
         let lit = chosen == Some(*n);
         if lit {
-            p.fill(r, if p.mac { mac::deep(accent()) } else { HOVER });
+            p.fill(r, if p.mac { accent() } else { HOVER });
         }
-        let (col, dim) = if lit && !p.mac { (BLACK, BLACK) } else { (TEXT_BRIGHT, DIM) };
+        let (col, dim) = if lit { (BLACK, BLACK) } else { (TEXT_BRIGHT, DIM) };
         let mut name = Buf::<100>::new();
         let _ = write!(name, "{}", n.name);
         let x = p.raw(r.x + 12, r.y + 5, name.as_str(), col);

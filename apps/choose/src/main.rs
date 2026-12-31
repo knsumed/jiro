@@ -225,12 +225,13 @@ impl<O: Os> Choose<O> {
             }
             Want::Link | Want::File | Want::Where => {
                 let (program, with) = match self.want {
-                    Want::Link => ("tabi", self.folder.clone()),
+                    Want::Link => ("zen", self.folder.clone()),
                     // A program is not started because another says so.
-                    Want::File if self.kind().opener().is_some() => (self.kind().opener().unwrap_or(""), kinds::argument(self.kind(), &self.folder)),
+                    Want::File if self.kind().opener().is_some() => (self.kind().opener().unwrap_or(""), self.folder.clone()),
                     _ => ("files", self.folder.rsplit_once('/').map_or("", |(up, _)| up).into()),
                 };
-                let ok = self.os.open(&kinds::program_path(program), &with);
+                let (program, with) = kinds::started(program, &with);
+                let ok = self.os.open(&program, &with);
                 self.os.answer(if ok { &self.folder } else { "" });
                 return Next::Quit;
             }
@@ -356,7 +357,7 @@ impl<O: Os> jui::App for Choose<O> {
         ui::text(c, PAD, PAD, &ui::fit(&self.who, self.w - 2 * PAD), look::TEXT);
         let area = self.area();
         if glass {
-            ui::round(c, area, 9, ui::mac::FIELD, 150);
+            c.fill_alpha(area, ui::mac::FIELD, 150);
         } else {
             c.fill(area, look::BG);
         }
@@ -377,19 +378,19 @@ impl<O: Os> jui::App for Choose<O> {
             }
             let on = i == self.list.at;
             if on && glass {
-                ui::round(c, Rect::new(r.x + 4, r.y, r.w - 8, r.h), 6, ui::mac::deep(self.accent), 255);
+                c.fill(Rect::new(r.x + 4, r.y, r.w - 8, r.h), self.accent);
             } else if on {
                 c.fill(r, look::BUTTON);
                 c.fill(Rect::new(r.x, r.y, 3, r.h), self.accent);
             }
             let name = &self.names[i];
-            let colour = if name.ends_with('/') && !(on && glass) { self.accent } else { look::TEXT };
+            let colour = if on && glass { ui::mac::on(self.accent) } else if name.ends_with('/') { self.accent } else { look::TEXT };
             let mut x = r.x + PAD;
             if self.want == Want::Several {
                 let b = Rect::new(x, r.y + 7, 10, 10);
                 c.frame(b, look::LINE);
                 if !name.ends_with('/') && self.marked.contains(&joined(&self.folder, name)) {
-                    c.fill(b, if on && glass { look::TEXT } else { self.accent });
+                    c.fill(b, if on && glass { ui::mac::on(self.accent) } else { self.accent });
                 }
                 x = r.x + BOX;
             }
@@ -539,7 +540,7 @@ mod tests {
                 "/arcane" => &["flat/", "home/", "system/", "usb/"],
                 "/arcane/home" => &["b.txt", ".x", "A.txt", "docs/"],
                 "/arcane/usb" | "/arcane/usb/usb0" => &["NOTES.TXT", "usb0/"],
-                "/arcane/flat" | "/arcane/home/.tabi" => &["app/"],
+                "/arcane/flat" | "/arcane/home/.games" => &["app/"],
                 "/arcane/home/docs" => &[],
                 _ => return None,
             };
@@ -608,7 +609,7 @@ mod tests {
     #[test]
     fn only_the_users_files() {
         assert_eq!(window(Want::Open, "", "").who, "org.x: Pick");
-        for at in ["/arcane/flat", "/arcane/home/.tabi", "/arcane/home/../flat", "/", ""] {
+        for at in ["/arcane/flat", "/arcane/home/.games", "/arcane/home/../flat", "/", ""] {
             let c = window(Want::Folder, at, "");
             assert!(c.folder == HOME || c.folder == TOP, "{at}");
         }
@@ -629,7 +630,7 @@ mod tests {
         assert_eq!((c.os.said.as_deref(), &c.os.opened), (Some(""), &None));
         let mut c = window(Want::Link, "https://a.b/", "");
         assert_eq!(keys(&mut c, &[key::TAB, key::ENTER]), Next::Quit);
-        assert_eq!(c.os.opened.as_deref(), Some("/arcane/system/programs/tabi.jx https://a.b/"));
+        assert_eq!(c.os.opened.as_deref(), Some("/arcane/system/programs/flat.jx open app.zen_browser.zen https://a.b/"));
         // Nobody asks any more.
         let mut c = window(Want::Link, "https://a.b/", "");
         assert!((0..100).all(|_| c.tick() == Next::Same));
@@ -662,7 +663,7 @@ mod tests {
     fn a_file_is_opened_by_what_opens_it() {
         for (want, at, opened) in [
             (Want::File, "/arcane/home/a b.txt", "edit.jx /arcane/home/a b.txt"),
-            (Want::File, "/arcane/home/a b.html", "tabi.jx file:///arcane/home/a%20b.html"),
+            (Want::File, "/arcane/home/a b.html", "flat.jx open app.zen_browser.zen /arcane/home/a b.html"),
             // Never started: shown.
             (Want::File, "/arcane/home/x.jx", "files.jx /arcane/home"),
             (Want::Where, "/arcane/home/docs/a.txt", "files.jx /arcane/home/docs"),

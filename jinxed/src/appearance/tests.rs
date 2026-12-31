@@ -14,13 +14,13 @@ fn the_accent_comes_from_the_file() {
 }
 
 #[test]
-fn rose_until_changed() {
-    assert_eq!(accent(), JINX);
+fn gold_until_changed() {
+    assert_eq!(accent(), GOLD);
     set_accent(0x3a7bd5);
     assert_eq!(accent(), 0x3a7bd5);
     set_accent(0xff00_0000 | 0x123456);
     assert_eq!(accent(), 0x123456, "no stray alpha byte");
-    set_accent(JINX);
+    set_accent(GOLD);
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn the_look_from_the_file() {
     let l = Look::parse(b"accent 3a7bd5\nwallpaper arcane\n");
     assert_eq!((l.accent, l.wall), (0x3a7bd5, Wall::Arcane));
     let l = Look::parse(b"wallpaper /arcane/home/pictures/sea.png\n");
-    assert_eq!((l.accent, l.wall, l.picture()), (JINX, Wall::Picture, "/arcane/home/pictures/sea.png"));
+    assert_eq!((l.accent, l.wall, l.picture()), (GOLD, Wall::Picture, "/arcane/home/pictures/sea.png"));
     assert_eq!(Look::parse(b"wallpaper picture\n").wall, Wall::Arcane, "a picture needs a path");
     assert_eq!(Look::parse(b"wallpaper sea.png\n").wall, Wall::Arcane, "absolute paths only");
     assert_eq!(Look::parse(b"").wall, Wall::Arcane);
@@ -72,7 +72,7 @@ fn the_look_goes_back_to_the_file() {
     l.accent = 0x2aa6ad;
     let mut out = [0u8; FILE_MAX];
     let n = l.write(&mut out);
-    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper arcane\nlogin arcane\nstyle glass\n");
+    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper arcane\nlogin arcane\nstyle neko\n");
     assert_eq!(Look::parse(&out[..n]), l);
     l.login = Front::Wall;
     let n = l.write(&mut out);

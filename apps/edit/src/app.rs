@@ -613,12 +613,11 @@ impl<O: Os> Edit<O> {
         let glass = ui::glass();
         let back = Rect::new(0, a.y, self.w, a.h);
         if glass {
-            // Dark enough to read on, whatever is behind.
-            c.fill_alpha(back, ui::mac::FIELD, 120);
+            c.fill(back, ui::mac::BACK);
         } else {
             c.fill(back, look::BG);
         }
-        let (on, ink) = if glass { (ui::mac::deep(self.accent), ui::mac::TEXT) } else { (look::CHOSEN, look::PANEL) };
+        let (on, ink) = if glass { (self.accent, ui::mac::on(self.accent)) } else { (look::CHOSEN, look::PANEL) };
         c.set_clip(a);
         let sel = self.text.selected().unwrap_or((0, 0));
         let at = self.text.row_of(self.text.cursor);
@@ -646,7 +645,7 @@ impl<O: Os> Edit<O> {
             let y = a.y + ((a.h - h) as i64 * self.top as i64 / (all - fits) as i64) as i32;
             let bar = Rect::new(a.right() + 2, y.min(a.bottom() - h), jui::SCROLLBAR - 4, h);
             if glass {
-                ui::round(c, bar, 2, 0xffffff, 90);
+                c.fill_alpha(bar, 0xffffff, 90);
             } else {
                 c.fill(bar, look::LINE);
             }
@@ -721,7 +720,7 @@ impl<O: Os> jui::App for Edit<O> {
         if self.changed() {
             let dot = Rect::new(14 + end.max(ui::width(&name)).min(room) + 10, 17, 7, 7);
             if glass {
-                ui::round(c, dot, 4, self.accent, 255);
+                c.fill(dot, self.accent);
             } else {
                 c.fill(dot, self.accent);
             }
@@ -819,7 +818,7 @@ mod tests {
 
     fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {
         let files = files.iter().map(|(p, t)| (String::from(*p), t.as_bytes().to_vec())).collect();
-        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::JINX)
+        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::GOLD)
     }
 
     impl Edit<Fake> {

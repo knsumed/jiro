@@ -217,7 +217,10 @@ impl<O: Os> Find<O> {
                     kind = Kind::Text;
                 }
                 match kind.opener() {
-                    Some(program) => self.os.launch(&kinds::program_path(program), &kinds::argument(kind, path)),
+                    Some(program) => {
+                        let (program, args) = kinds::started(program, path);
+                        self.os.launch(&program, &args)
+                    }
                     // The folder it is in: files knows what else to do.
                     None => {
                         let folder = if *folder { path } else { path.rsplit_once('/').map_or(HOME, |p| p.0) };
@@ -305,8 +308,8 @@ impl<O: Os> jui::App for Find<O> {
             let chosen = i == self.list.at;
             let (mut name, mut kind) = (text, dim);
             if chosen && glass {
-                ui::round(c, r, 7, mac::deep(self.accent), 255);
-                kind = text;
+                c.fill(r, self.accent);
+                (name, kind) = (mac::on(self.accent), mac::on(self.accent));
             } else if chosen {
                 c.fill(r, self.accent);
                 (name, kind) = (look::PANEL, look::PANEL);
@@ -358,9 +361,9 @@ mod tests {
     impl Os for Fake {
         fn list(&mut self, folder: &str) -> Vec<String> {
             let names: &[&str] = match folder {
-                HOME => &["documents/", ".tabi/", "notes.txt", "README"],
+                HOME => &["documents/", ".games/", "notes.txt", "README"],
                 "/arcane/home/documents" => &["Budget notes.ods", "song.wav"],
-                "/arcane/home/.tabi" => &["notes-of-tabi"],
+                "/arcane/home/.games" => &["notes-of-games"],
                 MENU => &["org.gimp.GIMP"],
                 _ => &[],
             };
@@ -404,7 +407,7 @@ mod tests {
         assert_eq!(find("song").1, did("/arcane/system/programs/music.jx /arcane/home/documents/song.wav"));
         assert_eq!(find("documents").1, did("/arcane/system/programs/files.jx /arcane/home/documents"));
         assert_eq!(find("gim").1, did("show org.gimp.GIMP"));
-        assert_eq!(find("tabi").1, did("show browser"), "nothing hidden");
+        assert_eq!(find("zen").1, did("show browser"), "nothing hidden");
         assert_eq!(find("display").1, did("show settings/2"));
         assert_eq!(find("2*(3+4)"), (Vec::from(["14".into()]), did("copy 14")));
         for none in ["", "42", "e", "1/0", "zzz"] {

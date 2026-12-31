@@ -61,8 +61,8 @@ pub(super) fn is_open() -> bool {
     view().open.is_some()
 }
 
-/// What shows, for `Desktop::grow`.
-pub(super) fn pane(d: &Desktop) -> Rect {
+/// Where it is, if it is open.
+fn pane(d: &Desktop) -> Rect {
     view().open.map_or(Rect::EMPTY, |n| control::area(d, &n))
 }
 
@@ -77,11 +77,8 @@ fn damage(ui: &mut Ui) {
     let v = view();
     let r = pane(&ui.desktop);
     let at = if r.is_empty() { r } else { r.inset(-ROUND) };
-    if !at.is_empty() && at == v.drawn {
-        return ui.desktop.change_on(r, r);
-    }
-    ui.desktop.damage_above(core::mem::replace(&mut v.drawn, at));
-    ui.desktop.damage_above(at);
+    ui.desktop.damage(core::mem::replace(&mut v.drawn, at));
+    ui.desktop.damage(at);
 }
 
 pub(super) fn close(ui: &mut Ui) {
@@ -90,7 +87,7 @@ pub(super) fn close(ui: &mut Ui) {
         (v.open, v.chosen, v.drag) = (None, None, None);
         damage(ui);
         let button = ui.desktop.layout().control;
-        ui.desktop.damage_above(button);
+        ui.desktop.damage(button);
     }
 }
 
@@ -103,7 +100,7 @@ pub(super) fn toggle(ui: &mut Ui, key: bool) {
     let v = view();
     (v.open, v.chosen) = (Some(now(ui)), key.then_some(0));
     let button = ui.desktop.layout().control;
-    ui.desktop.damage_above(button);
+    ui.desktop.damage(button);
     damage(ui);
     crate::serial::write_str("control: open\n");
 }

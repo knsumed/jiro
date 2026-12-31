@@ -1,22 +1,26 @@
-//! The glass look for apps: tabi's (`tabi::glass`), with buttons and the
-//! system's icons.
+//! The neko look for apps: letters and colours (`glass`), buttons and
+//! the system's icons.
 
 use alloc::vec::Vec;
 
 use crate::{Button, Canvas, Rect};
 
-pub use tabi::glass::*;
+pub use crate::glass::*;
 
 pub(crate) fn button(c: &mut Canvas, r: Rect, label: &str, kind: Button, accent: u32) {
     match kind {
-        Button::Main => round(c, r, 7, mac::deep(accent), 255),
-        Button::Plain => round(c, r, 7, 0xffffff, 44),
-        Button::Off => round(c, r, 7, 0xffffff, 16),
+        Button::Main => c.fill(r, accent),
+        Button::Plain => c.fill_alpha(r, 0xffffff, 44),
+        Button::Off => c.fill_alpha(r, 0xffffff, 16),
     }
-    centred(c, r, &fit(label, r.w - 8), if kind == Button::Off { mac::OFF } else { mac::TEXT });
+    centred(c, r, &fit(label, r.w - 8), match kind {
+        Button::Main => mac::on(accent),
+        Button::Plain => mac::TEXT,
+        Button::Off => mac::OFF,
+    });
 }
 
-/// `p`, times its coverage already, over `back`, glass or not.
+/// `p`, times its coverage already, over `back`, clear (0xFF in its top byte) or not.
 pub fn over(p: u32, back: u32) -> u32 {
     let bare = 255 - (p >> 24);
     let ch = |k: u32| ((p >> k & 0xFF) + ((back >> k & 0xFF) * bare + 127) / 255).min(255) << k;
@@ -90,8 +94,8 @@ mod tests {
         p.draw(&mut Canvas::new(&mut px, 10, 10), -15, 5);
         assert_eq!((px[0], px[99]), (0xffffff, 0xffffff));
         assert_eq!(px[50], 0x9d9389);
-        // On glass, half of it still shows.
-        px[50] = CLEAR;
+        // Over nothing, half of nothing still shows.
+        px[50] = 0xFF00_0000;
         p.draw(&mut Canvas::new(&mut px, 10, 10), -15, 5);
         assert_eq!(px[50], 0x7f1e140a);
     }

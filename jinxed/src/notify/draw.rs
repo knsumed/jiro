@@ -3,7 +3,7 @@
 use lang::t;
 use super::{wrap, Note, Notes, BODY, KEPT};
 use crate::desktop::draw::bar::{check, panel, segment, POPUP_R};
-use crate::desktop::draw::{controls, liquid, Assets, BLACK, DARK_LINE, GREY, LINE, ROW_HOVER, TEXT, TEXT_BRIGHT};
+use crate::desktop::draw::{controls, neko, Assets, BLACK, DARK_LINE, GREY, LINE, ROW_HOVER, TEXT, TEXT_BRIGHT};
 use crate::desktop::{self, Desktop};
 use crate::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
 use crate::taskbar::Edge;
@@ -20,7 +20,7 @@ const LIST_H: i32 = 460;
 const HEAD: i32 = 34;
 
 /// How far the shadow of a box goes.
-pub const ROUND: i32 = crate::glass::SHADOW + 6;
+pub const ROUND: i32 = 6;
 
 /// What is under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +58,7 @@ fn buttons_h(n: &Note) -> i32 {
 pub fn toasts<'a>(notes: &'a Notes, d: &Desktop) -> impl Iterator<Item = (&'a Note, Rect)> {
     // A hiding taskbar comes out over them.
     let l = d.layout();
-    let (work, up) = (l.work, l.top.is_empty() && d.bar.edge != Edge::Top);
+    let (work, up) = (l.work, d.bar.edge != Edge::Top);
     let mut y = if up { work.bottom() - GAP } else { work.y + GAP };
     notes.shown().map(move |n| {
         let h = toast_h(n);
@@ -110,13 +110,13 @@ pub fn draw_toasts(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, hover
         if a.glass().is_none() {
             c.fill(Rect::new(r.x + 1, r.y + 1, 3, r.h - 2), if n.urgent { crate::appearance::accent() } else { LINE });
         } else if n.urgent {
-            c.round(Rect::new(r.x + 5, r.y + 14, 3, r.h - 28), 1, crate::appearance::accent(), 255);
+            c.fill(Rect::new(r.x + 5, r.y + 14, 3, r.h - 28), crate::appearance::accent());
         }
         head(c, a, n, r);
         let x = cross(r);
         let on = hover == Some(Hit::Close(n.id));
         for (x0, x1) in [(x.x + 6, x.x + 13), (x.x + 13, x.x + 6)] {
-            c.line(x0, x.y + 6, x1, x.y + 13, if on { TEXT_BRIGHT } else { liquid::greys(a).0 });
+            c.line(x0, x.y + 6, x1, x.y + 13, if on { TEXT_BRIGHT } else { neko::greys(a).0 });
         }
         text(c, a, n, r.x + PAD, r.y + 8 + CELL_H + 4, cols(r.w), TOAST_LINES);
         buttons(c, a, n, r, hover);
@@ -152,8 +152,8 @@ fn cut(c: &mut Canvas, a: &Assets, x: i32, y: i32, s: &str, n: usize, colour: Co
 /// Who it is from, and when.
 fn head(c: &mut Canvas, a: &Assets, n: &Note, r: Rect) {
     let time = core::str::from_utf8(&n.time).unwrap_or("");
-    cut(c, a, r.x + PAD, r.y + 8, n.who.as_str(), cols(r.w) - 10, liquid::greys(a).0);
-    c.text(r.right() - 32 - 5 * CELL_W, r.y + 8, time, liquid::greys(a).1, &a.name());
+    cut(c, a, r.x + PAD, r.y + 8, n.who.as_str(), cols(r.w) - 10, neko::greys(a).0);
+    c.text(r.right() - 32 - 5 * CELL_W, r.y + 8, time, neko::greys(a).1, &a.name());
 }
 
 /// The title and the text, `lines` of it.
@@ -225,18 +225,18 @@ pub fn draw_list(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, top: us
     let (under, shade) = panel(c, d, a, r, POPUP_R);
     let glass = a.glass().is_some();
     let line = |c: &mut Canvas, y: i32| match glass {
-        true => liquid::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
+        true => neko::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
         false => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
     };
     c.text(r.x + PAD, r.y + (HEAD - CELL_H) / 2, if glass { t!("Notifications") } else { t!(">notifications") }, TEXT_BRIGHT, &a.name());
     line(c, r.y + HEAD - 1);
     if notes.all().is_empty() {
-        c.text(r.x + PAD, r.y + HEAD + 12, t!("nothing yet"), liquid::greys(a).1, &a.label());
+        c.text(r.x + PAD, r.y + HEAD + 12, t!("nothing yet"), neko::greys(a).1, &a.label());
     }
     for (n, row) in rows(notes, r, top) {
         if hover == Some(Hit::Press(n.id, BODY)) {
             match glass {
-                true => c.round(row.inset(3), 9, crate::desktop::draw::WHITE, 40),
+                true => neko::row(c, row.inset(3)),
                 false => c.fill(row, ROW_HOVER),
             }
         }

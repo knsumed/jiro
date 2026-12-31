@@ -72,12 +72,12 @@ impl Popup {
             let r = self.row(i);
             if self.over == Some(i) {
                 if glass {
-                    ui::round(c, r, 6, ui::mac::deep(accent), 255);
+                    c.fill(r, accent);
                 } else {
                     c.fill(r, look::BUTTON);
                 }
             }
-            ui::words(c, r.x + 12, r.y + (r.h - CELL_H) / 2, name, look::TEXT);
+            ui::words(c, r.x + 12, r.y + (r.h - CELL_H) / 2, name, if glass && self.over == Some(i) { ui::mac::on(accent) } else { look::TEXT });
         }
     }
 }

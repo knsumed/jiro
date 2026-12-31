@@ -1,4 +1,4 @@
-//! The same window in the glass look: places on the left, a striped list,
+//! The same window in the neko look: places on the left, a striped list,
 //! what is chosen on the right with a large icon.
 
 use super::*;
@@ -27,8 +27,8 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
         } else if act == Act::List {
             // The two halves of the switch in one.
             let both = Rect::new(r.x, r.y, 2 * r.w, r.h);
-            ui::round(c, both, 7, WHITE, 26);
-            ui::round(c, inset(f.switch(f.grid as i32), 2, 2), 5, mac::RAISED, 255);
+            c.fill_alpha(both, WHITE, 26);
+            c.fill(inset(f.switch(f.grid as i32), 2, 2), mac::RAISED);
             icon_at(c, r.x + 9, r.y + 6, &ROWS, mac::TEXT);
             icon_at(c, r.x + r.w + 9, r.y + 6, &CELLS, mac::TEXT);
         } else if act == Act::Grid {
@@ -44,12 +44,12 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let count = text!("{} item{|s}", f.entries.len());
     let line = ui::fit(if text.is_empty() { &count } else { text }, s.w - 40);
     let x = (s.w - ui::width(&line)) / 2;
-    ui::words(c, x, s.y + 4, &line, if *wrong { 0xff8d85 } else { mac::DIM });
+    ui::words(c, x, s.y + 4, &line, if *wrong { mac::PINK } else { mac::DIM });
 }
 
 /// Back or up: an arrow's head.
 fn arrow(c: &mut Canvas, r: Rect, up: bool, on: bool) {
-    ui::round(c, r, 7, WHITE, if on { 36 } else { 14 });
+    c.fill_alpha(r, WHITE, if on { 36 } else { 14 });
     let (cx, cy, colour) = (r.x + r.w / 2, r.y + r.h / 2, if on { mac::TEXT } else { mac::OFF });
     for k in -4..=4i32 {
         let (x, y) = if up { (cx + k, cy - 2 + k.abs()) } else { (cx - 2 + k.abs(), cy + k) };
@@ -61,7 +61,7 @@ fn toolbar<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let r = f.toolbar();
     ui::side(c, r);
     ui::rule(c, Rect::new(0, r.bottom() - 1, r.w, 1));
-    ui::round(c, f.path_bar(), 7, mac::FIELD, 170);
+    c.fill_alpha(f.path_bar(), mac::FIELD, 170);
     let crumbs = f.crumbs();
     let last = crumbs.len() - 1;
     for (i, (r, name, _)) in crumbs.iter().enumerate() {
@@ -84,7 +84,7 @@ fn places<O: Os>(f: &Files<O>, c: &mut Canvas) {
             continue;
         }
         if *path == f.folder {
-            ui::round(c, inset(r, 7, 1), 7, WHITE, 40);
+            c.fill_alpha(inset(r, 7, 1), WHITE, 40);
         }
         let home = f.icons.home.as_ref().filter(|_| path == HOME);
         match home.or(f.icons.get(Kind::Folder)) {
@@ -121,16 +121,16 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
         let bar = Rect::new(area.x + 7, r.y, edge - area.x - 9, r.h);
         let chosen = f.is_chosen(i);
         if chosen {
-            ui::round(c, bar, 6, mac::deep(f.accent), 255);
+            c.fill(bar, f.accent);
         } else if i % 2 == 0 {
-            ui::round(c, bar, 6, WHITE, 11);
+            c.fill_alpha(bar, WHITE, 11);
         }
-        let dim = if chosen { mac::TEXT } else { mac::DIM };
+        let (text, dim) = if chosen { (mac::on(f.accent), mac::on(f.accent)) } else { (mac::TEXT, mac::DIM) };
         match f.icons.get(e.kind()) {
             Some(p) => p[0].draw(c, area.x + 14, r.y + 3),
-            None => icon_at(c, area.x + 16, y, picture(e.kind()), mac::TEXT),
+            None => icon_at(c, area.x + 16, y, picture(e.kind()), text),
         }
-        ui::text(c, area.x + 42, y, &ui::fit(&e.name, size_x - 72 - area.x - 42), mac::TEXT);
+        ui::text(c, area.x + 42, y, &ui::fit(&e.name, size_x - 72 - area.x - 42), text);
         if let Some(Some(n)) = e.size {
             right(c, size_x, y, &size_text(n), dim);
         }
@@ -180,7 +180,7 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     }
     if !d.lines.is_empty() {
         let r = Rect::new(x, y + 2, w, d.lines.len() as i32 * CELL_H + 12);
-        ui::round(c, r, 7, mac::FIELD, 255);
+        c.fill(r, mac::FIELD);
         for (i, l) in d.lines.iter().enumerate() {
             // A file's text keeps its columns.
             c.text(x + 8, r.y + 6 + i as i32 * CELL_H, l, mac::DIM, 1, false);

@@ -121,11 +121,12 @@ pub fn app_name(item: Item) -> Option<&'static str> {
     }
 }
 
-/// An app's name in the file: the menu's, but tabi is "browser", as it
-/// was before tabi came (files already written keep working).
+/// An app's name in the file: the menu's, but the browser and
+/// the terminal keep those of files already written.
 pub fn file_name(item: Item) -> &'static str {
     match item {
         Item::Browser => "browser",
+        Item::Jyu => "jyu",
         Item::Listed(l) => launchers::id(l).unwrap_or(""),
         _ => app_name(item).unwrap_or(""),
     }
@@ -133,7 +134,7 @@ pub fn file_name(item: Item) -> &'static str {
 
 pub fn app_named(name: &str) -> Option<Item> {
     let own = APPS.iter().map(|a| a.0).chain(MORE.map(|m| m.0));
-    own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| launchers::find(name).map(Item::Listed))
+    own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| if name == launchers::BROWSER { Some(Item::Browser) } else { launchers::find(name).map(Item::Listed) })
 }
 
 impl Config {
@@ -347,29 +348,15 @@ pub struct Layout {
     pub signs: [Option<Rect>; 2],
     /// The sign of which desktop is shown.
     pub desks: Rect,
-    /// Glass: the bar along the top, with the menu and the widgets (`bar` is
-    /// the dock then). Empty in the classic look.
-    pub top: Rect,
     /// Where windows go: the screen, less a taskbar that always shows.
     pub work: Rect,
     first: i32,
     /// Launchers stop before this (the first widget).
     end: i32,
-    /// A launcher's length along the taskbar.
-    side: i32,
 }
 
-/// Glass: the top bar, and the dock's room round its icons, between two of
-/// them, and to the screen's edge.
-pub const TOP_H: i32 = 28;
-pub const DOCK_PAD: i32 = 11;
-pub const DOCK_GAP: i32 = 10;
-pub const DOCK_EDGE: i32 = 8;
-pub const TOP_CLOCK_W: i32 = 17 * 8 + 20;
-/// How much an icon grows under the pointer.
-pub const GROW: i32 = 10;
-/// The name over an icon: its height, and the room for the longest.
-pub const TIP_H: i32 = 26;
+/// The neko look: the name by a launcher's height.
+pub const TIP_H: i32 = 24;
 
 /// Whether the camera is on, and the microphone.
 static RECORDS: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
@@ -389,7 +376,7 @@ pub fn draw_signs(c: &mut Canvas, signs: &[Option<Rect>; 2]) {
     const RED: Color = 0xff4d4d;
     if let Some(r) = signs[1] {
         let (x, y) = (r.x + (r.w - 11) / 2, r.y + (r.h - 14) / 2);
-        c.round(Rect::new(x + 3, y, 5, 9), 2, RED, 255);
+        c.fill(Rect::new(x + 3, y, 5, 9), RED);
         c.fill(Rect::new(x, y + 5, 1, 4), RED);
         c.fill(Rect::new(x + 10, y + 5, 1, 4), RED);
         c.fill(Rect::new(x + 1, y + 9, 1, 1), RED);
@@ -400,73 +387,13 @@ pub fn draw_signs(c: &mut Canvas, signs: &[Option<Rect>; 2]) {
     }
     let Some(r) = signs[0] else { return };
     let (x, y) = (r.x + (r.w - 17) / 2, r.y + (r.h - 10) / 2);
-    c.round(Rect::new(x, y, 12, 10), 2, RED, 255);
+    c.fill(Rect::new(x, y, 12, 10), RED);
     for i in 0..4 {
         c.fill(Rect::new(x + 13 + i, y + 4 - i, 1, 2 + 2 * i), RED);
     }
 }
 
-fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
-    let n = launchers.max(1) as i32;
-    let long = if c.edge.vertical() { h - TOP_H } else { w };
-    let side = (c.size.clamp(MIN_SIZE, MAX_SIZE) + 12).min((long - 2 * DOCK_EDGE - 2 * DOCK_PAD) / n - DOCK_GAP).max(16);
-    let (len, deep) = (n * (side + DOCK_GAP) - DOCK_GAP + 2 * DOCK_PAD, side + 2 * DOCK_PAD);
-    let bar = match c.edge {
-        Edge::Bottom => Rect::new((w - len) / 2, h - DOCK_EDGE - deep, len, deep),
-        Edge::Top => Rect::new((w - len) / 2, TOP_H + DOCK_EDGE, len, deep),
-        Edge::Left => Rect::new(DOCK_EDGE, TOP_H + (h - TOP_H - len) / 2, deep, len),
-        Edge::Right => Rect::new(w - DOCK_EDGE - deep, TOP_H + (h - TOP_H - len) / 2, deep, len),
-    };
-    let mut x = w - 6;
-    let mut take = |on: bool, len: i32| {
-        on.then(|| {
-            x -= len;
-            Rect::new(x, 0, len, TOP_H)
-        })
-    };
-    let show_desktop = take(c.show_desktop, 2 * SHOW_DESKTOP);
-    let clock = take(c.clock, TOP_CLOCK_W);
-    let battery = take(crate::battery::shown().is_some(), crate::battery::WIDGET_W);
-    let volume = take(c.volume, VOLUME_W);
-    let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
-    let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
-    let signs = records().map(|on| take(on, CONTROL));
-    let desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
-    let shown = shown || c.visibility == Visibility::Always;
-    let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
-    let work = match c.edge {
-        Edge::Bottom => Rect::new(0, TOP_H, w, h - TOP_H - taken),
-        Edge::Top => Rect::new(0, TOP_H + taken, w, h - TOP_H - taken),
-        Edge::Left => Rect::new(taken, TOP_H, w - taken, h - TOP_H),
-        Edge::Right => Rect::new(0, TOP_H, w - taken, h - TOP_H),
-    };
-    let first = if c.edge.vertical() { bar.y } else { bar.x } + DOCK_PAD;
-    Layout {
-        edge: c.edge,
-        screen: (w, h),
-        bar,
-        shown,
-        arcane: Rect::new(6, 0, if c.label { ARCANE_W } else { ARCANE_W_SHORT }, TOP_H),
-        volume,
-        battery,
-        clock,
-        show_desktop,
-        bell,
-        control,
-        signs,
-        desks,
-        top: Rect::new(0, 0, w, TOP_H),
-        work,
-        first,
-        end: 0,
-        side,
-    }
-}
-
 pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
-    if glass() {
-        return dock(c, w, h, shown, launchers);
-    }
     let s = c.size.clamp(MIN_SIZE, MAX_SIZE);
     let bar = match c.edge {
         Edge::Bottom => Rect::new(0, h - s, w, s),
@@ -485,7 +412,6 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         battery: None,
         clock: None,
         show_desktop: None,
-        top: Rect::EMPTY,
         bell: Rect::EMPTY,
         control: Rect::EMPTY,
         signs: [None; 2],
@@ -493,7 +419,6 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
-        side: LAUNCHER,
     };
     let battery = crate::battery::shown().is_some();
     let inner = l.inner();
@@ -560,12 +485,12 @@ impl Layout {
         self.edge.vertical()
     }
 
-    /// Is the pointer at `x, y` on the taskbar (or the top bar)?
+    /// Is the pointer at `x, y` on the taskbar?
     pub fn takes(&self, x: i32, y: i32) -> bool {
-        self.top.contains(x, y) || self.shown && self.bar.contains(x, y)
+        self.shown && self.bar.contains(x, y)
     }
 
-    /// Glass: where the name `letters` long goes, by launcher `i`.
+    /// The neko look: where the name `letters` long goes, by launcher `i`.
     pub fn tip(&self, i: usize, letters: usize) -> Rect {
         let l = self.launcher(i);
         let w = letters as i32 * 8 + 24;
@@ -575,10 +500,7 @@ impl Layout {
     /// What changes when the pointer comes to launcher `i` or leaves it.
     pub fn hover_area(&self, i: usize) -> Rect {
         let l = self.launcher(i);
-        if self.top.is_empty() {
-            return l;
-        }
-        l.inset(-GROW).union(self.tip(i, TITLE_MAX))
+        if glass() { l.union(self.tip(i, TITLE_MAX)) } else { l }
     }
 
     /// The 1-pixel line on the side of the screen's middle.
@@ -625,11 +547,6 @@ impl Layout {
 
     /// Launcher `i`; empty when it does not fit before the widgets.
     pub fn launcher(&self, i: usize) -> Rect {
-        if !self.top.is_empty() {
-            let at = self.first + i as i32 * (self.side + DOCK_GAP);
-            let (x, y) = if self.vertical() { (self.bar.x + DOCK_PAD, at) } else { (at, self.bar.y + DOCK_PAD) };
-            return Rect::new(x, y, self.side, self.side);
-        }
         let at = self.first + i as i32 * (LAUNCHER + LAUNCHER_GAP);
         if at + LAUNCHER > self.end - 4 {
             return Rect::EMPTY;
@@ -644,15 +561,6 @@ impl Layout {
 
     /// The running mark of a launcher: `long` for the window with the keys.
     pub fn mark(&self, launcher: Rect, long: bool) -> Rect {
-        if !self.top.is_empty() {
-            let (cx, cy) = (launcher.x + launcher.w / 2, launcher.y + launcher.h / 2);
-            let len = if long { 12 } else { 4 };
-            return match self.edge {
-                Edge::Bottom | Edge::Top => Rect::new(cx - len / 2, launcher.bottom() + 3, len, 4),
-                Edge::Left => Rect::new(launcher.x - 7, cy - len / 2, 4, len),
-                Edge::Right => Rect::new(launcher.right() + 3, cy - len / 2, 4, len),
-            };
-        }
         let len = if long { 20 } else { 12 };
         let (w, h) = self.screen;
         match self.edge {
@@ -667,17 +575,6 @@ impl Layout {
     /// a button, or the pointer), kept on the screen.
     pub fn beside(&self, anchor: Rect, w: i32, h: i32) -> Rect {
         let (sw, sh) = self.screen;
-        if !self.top.is_empty() {
-            let b = self.bar.inset(-DOCK_EDGE);
-            let (x, y) = match self.edge {
-                _ if anchor.y < self.top.bottom() => (anchor.x.max(DOCK_EDGE), self.top.bottom() + 6),
-                Edge::Bottom => (anchor.x, b.y - h),
-                Edge::Top => (anchor.x, b.bottom()),
-                Edge::Left => (b.right(), anchor.y),
-                Edge::Right => (b.x - w, anchor.y),
-            };
-            return Rect::new(x.clamp(0, (sw - w).max(0)), y.clamp(0, (sh - h).max(0)), w, h);
-        }
         let b = self.bar;
         let (x, y) = match self.edge {
             Edge::Bottom => (anchor.x, b.y - h),
@@ -696,10 +593,6 @@ impl Layout {
     /// The edit box, in the middle of the screen's side of the taskbar.
     pub fn edit_box(&self) -> Rect {
         let (sw, sh) = self.screen;
-        if !self.top.is_empty() {
-            let mid = Rect::new((sw - EDIT_W) / 2, (sh - EDIT_H) / 2, EDIT_W, EDIT_H);
-            return if self.vertical() { mid } else { self.beside(Rect::new(mid.x, sh, 0, 0), EDIT_W, EDIT_H) };
-        }
         let b = self.bar;
         let (x, y) = match self.edge {
             Edge::Bottom => ((sw - EDIT_W) / 2, b.y - EDIT_H),

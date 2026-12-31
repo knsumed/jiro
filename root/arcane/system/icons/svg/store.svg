@@ -1,13 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <!-- Drawn for arcane, MIT. -->
-  <defs>
-    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.8" flood-opacity=".3"/></filter>
-    <linearGradient id="t" x2="0" y2="1"><stop offset="0" stop-color="#2fd0c8"/><stop offset="1" stop-color="#0c6fb5"/></linearGradient>
-    <linearGradient id="b" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dfeaf3"/></linearGradient>
-  </defs>
-  <rect x="8" y="8" width="112" height="112" rx="27" fill="url(#t)" filter="url(#s)"/>
-  <path d="M48 52V42A16 16 0 0 1 80 42V52" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
-  <path d="M38 46H90A5 5 0 0 1 95 50.600L99 95A8 8 0 0 1 91 104H37A8 8 0 0 1 29 95L33 50.600A5 5 0 0 1 38 46Z" fill="url(#b)" filter="url(#s)"/>
-  <path d="M48 53V49M80 53V49" stroke="#0c6fb5" stroke-opacity=".45" stroke-width="6" stroke-linecap="round"/>
-  <path d="M64 61V85M53.500 75.500 64 86 74.500 75.500M50 94H78" fill="none" stroke="#0f7fbd" stroke-width="6.500" stroke-linecap="round" stroke-linejoin="round"/>
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g clip-path="url(#clip0_105_2)">
+<g opacity="0.16" filter="url(#filter0_f_105_2)">
+<rect x="4" y="5" width="56" height="56" rx="16" fill="#666569"/>
+</g>
+<rect x="4" y="4" width="56" height="56" rx="16" fill="#86B6EB"/>
+<circle cx="31.5" cy="20.5" r="6.5" stroke="#FFFAFA" stroke-width="2"/>
+<path d="M15 26.4C15 24.1598 15 23.0397 15.436 22.184C15.8195 21.4314 16.4314 20.8195 17.184 20.436C18.0397 20 19.1598 20 21.4 20H42.6C44.8402 20 45.9603 20 46.816 20.436C47.5686 20.8195 48.1805 21.4314 48.564 22.184C49 23.0397 49 24.1598 49 26.4V41.6C49 43.8402 49 44.9603 48.564 45.816C48.1805 46.5686 47.5686 47.1805 46.816 47.564C45.9603 48 44.8402 48 42.6 48H21.4C19.1598 48 18.0397 48 17.184 47.564C16.4314 47.1805 15.8195 46.5686 15.436 45.816C15 44.9603 15 43.8402 15 41.6V26.4Z" fill="#FFFAFA"/>
+</g>
+<defs>
+<filter id="filter0_f_105_2" x="0" y="1" width="64" height="64" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/>
+<feGaussianBlur stdDeviation="2" result="effect1_foregroundBlur_105_2"/>
+</filter>
+<clipPath id="clip0_105_2">
+<rect width="64" height="64" fill="white"/>
+</clipPath>
+</defs>
 </svg>

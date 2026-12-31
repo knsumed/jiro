@@ -119,7 +119,7 @@ impl List {
         let y = area.y + ((area.h - h) as i64 * self.top as i64 / last) as i32;
         let thumb = Rect::new(bar.x + 1, y, SCROLLBAR - 3, h);
         if glass {
-            crate::ui::round(c, thumb, 2, 0xffffff, 90);
+            c.fill_alpha(thumb, 0xffffff, 90);
         } else {
             c.fill(Rect::new(bar.x + 2, y, SCROLLBAR - 4, h), look::LINE);
         }

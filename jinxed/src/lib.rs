@@ -18,7 +18,7 @@ pub mod ext4;
 pub mod fat;
 pub mod fs;
 pub mod gfx;
-pub mod glass;
+pub mod icon;
 pub mod gpt;
 pub mod mac;
 pub mod hda;

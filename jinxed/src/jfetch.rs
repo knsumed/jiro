@@ -225,7 +225,7 @@ fn value(out: &mut impl Write, key: &str, f: &Facts) -> fmt::Result {
         "kernel" => out.write_str("jinxed 0.1"),
         "uptime" => write!(out, "{}", Uptime(f.uptime_ms)),
         "shell" => out.write_str("jsh"),
-        "terminal" => out.write_str("jyu"),
+        "terminal" => out.write_str("arcane"),
         "init" => out.write_str("hajime"),
         "resolution" => match f.screen {
             Some((w, h)) => write!(out, "{}x{}", w, h),

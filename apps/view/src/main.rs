@@ -457,7 +457,7 @@ mod tests {
 
     fn view(path: &str) -> View {
         let list: List = |_| Some(["small.bmp", "notes.txt", "a.PNG", "big.bmp", "docs/"].map(String::from).to_vec());
-        let mut v = View::new(read, now, list, path, 1000, 680, look::JINX);
+        let mut v = View::new(read, now, list, path, 1000, 680, look::GOLD);
         v.tick();
         v
     }

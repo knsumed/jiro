@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use lang::{key, say, sayln, t, tr};
 use jinxed::notify::draw::{self, Hit};
-use jinxed::notify::{Button, Line, Notes, SHOWN};
+use jinxed::notify::{Button, Line, Notes};
 use jinxed::settings::draw::Buf;
 
 use super::*;
@@ -194,18 +194,6 @@ pub(super) fn draw(c: &mut Canvas, a: &Assets, d: &Desktop) {
     }
 }
 
-/// What shows, for `Desktop::grow`.
-pub(super) fn panes(d: &Desktop) -> [Rect; SHOWN + 1] {
-    let mut out = [Rect::EMPTY; SHOWN + 1];
-    out[SHOWN] = control::pane(d);
-    if view().open {
-        out[0] = draw::list(d);
-    } else {
-        out[..SHOWN].iter_mut().zip(draw::toasts(notes(), d)).for_each(|(o, (_, r))| *o = r);
-    }
-    out
-}
-
 /// The toasts and the list are elsewhere on a screen of another size.
 pub(super) fn screen_changed() {
     let v = view();
@@ -215,13 +203,13 @@ pub(super) fn screen_changed() {
 fn damage(ui: &mut Ui) {
     let v = view();
     let bell = ui.desktop.layout().bell;
-    ui.desktop.damage_above(bell);
+    ui.desktop.damage(bell);
     if v.open {
-        ui.desktop.damage_above(draw::list(&ui.desktop).inset(-draw::ROUND));
+        ui.desktop.damage(draw::list(&ui.desktop).inset(-draw::ROUND));
     }
     let now = if v.open { Rect::EMPTY } else { draw::toasts_area(notes(), &ui.desktop) };
-    ui.desktop.damage_above(core::mem::replace(&mut v.drawn, now));
-    ui.desktop.damage_above(now);
+    ui.desktop.damage(core::mem::replace(&mut v.drawn, now));
+    ui.desktop.damage(now);
     v.changed = false;
 }
 
@@ -229,7 +217,7 @@ fn damage(ui: &mut Ui) {
 fn list_changed(ui: &mut Ui) {
     if view().open {
         let r = draw::list(&ui.desktop);
-        ui.desktop.change_on(r, r);
+        ui.desktop.damage(r);
     } else {
         damage(ui);
     }
@@ -242,7 +230,7 @@ fn set_open(ui: &mut Ui, open: bool) {
     (v.open, v.top, v.hover) = (open, 0, None);
     notes().unread = 0;
     damage(ui);
-    ui.desktop.damage_above(draw::list(&ui.desktop).inset(-draw::ROUND));
+    ui.desktop.damage(draw::list(&ui.desktop).inset(-draw::ROUND));
 }
 
 /// The list goes: the control centre takes its place.

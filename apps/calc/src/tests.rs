@@ -172,7 +172,7 @@ fn typed(c: &mut Calc, s: &str) {
 #[test]
 fn typed_and_clicked() {
     lang::set(0);
-    let mut c = Calc::new(460, 500, look::JINX);
+    let mut c = Calc::new(460, 500, look::GOLD);
     typed(&mut c, "2*3=");
     assert_eq!((c.past[0].typed.as_str(), c.past[0].result.as_str()), ("2×3", "6"));
     // It goes on with the result.
@@ -214,7 +214,7 @@ fn everything_has_its_place_in_each_language_and_look() {
         for l in 0..4 {
             lang::set(l);
             for (w, h) in [(460, 500), (360, 300), (1278, 735)] {
-                let mut c = Calc::new(w, h, look::JINX);
+                let mut c = Calc::new(w, h, look::GOLD);
                 for _ in 0..12 {
                     typed(&mut c, "2/3=");
                 }

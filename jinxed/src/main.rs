@@ -469,7 +469,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     input::read_taste();
     hajime::boot(&mut log, safe);
     report::begin(&mut log, start == Start::Report);
-    let _ = writeln!(log, "jyu: ready - type help\n");
+    let _ = writeln!(log, "terminal: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
     match account {

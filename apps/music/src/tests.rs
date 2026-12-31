@@ -85,7 +85,7 @@ fn files() -> Fake {
 }
 
 fn music(start: &str) -> Music<Fake> {
-    Music::new(files(), start, 900, 600, look::JINX)
+    Music::new(files(), start, 900, 600, look::GOLD)
 }
 
 fn ticks(m: &mut Music<Fake>, n: usize) {
@@ -176,11 +176,11 @@ fn volume_shuffle_and_repeat_are_remembered() {
     m.act(Act::Repeat);
     ticks(&mut m, 1);
     assert_eq!(m.os.files[KEPT], b"volume 50\nshuffle on\nrepeat all\n");
-    let mut m = Music::new(m.os, "/m", 900, 600, look::JINX);
+    let mut m = Music::new(m.os, "/m", 900, 600, look::GOLD);
     assert_eq!((m.volume, m.shuffle, m.repeat, m.order.len()), (50, true, Repeat::All, 4));
     // A file that someone spoilt.
     m.os.files.insert(KEPT.into(), b"volume 900\nrepeat \xff\nx".to_vec());
-    let m = Music::new(m.os, "/m", 900, 600, look::JINX);
+    let m = Music::new(m.os, "/m", 900, 600, look::GOLD);
     assert_eq!((m.volume, m.shuffle, m.repeat), (100, false, Repeat::Off));
 }
 
@@ -248,7 +248,7 @@ fn everything_has_its_place_in_each_language_and_look() {
         for l in 0..4 {
             lang::set(l);
             for (w, h) in [(900, 600), (680, 420), (560, 360), (1278, 735)] {
-                let mut m = Music::new(files(), "/m/live/c.mp3", w, h, look::JINX);
+                let mut m = Music::new(files(), "/m/live/c.mp3", w, h, look::GOLD);
                 m.repeat = Repeat::One;
                 ticks(&mut m, 3);
                 paint(&mut m);

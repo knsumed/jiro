@@ -290,7 +290,7 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
     match a.glass() {
         Some(_) => {
             let words = a.label().width(t!("picture: ")) + a.name().width(which) + a.name().width(rest);
-            c.round(Rect::new(n.x, n.y, words + 20, n.h), n.h / 2, draw::BLACK, 110);
+            c.fill_alpha(Rect::new(n.x, n.y, words + 20, n.h), draw::BLACK, 110);
         }
         None => c.fill(n, 0x140e0e),
     }
@@ -301,16 +301,16 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
 
     let p = panel();
     match a.glass() {
-        Some(k) => draw::liquid::sheet(c, k, p, draw::liquid::SHEET_R),
+        Some(_) => draw::neko::sheet(c, p),
         None => {
             c.fill(p, PANEL);
             c.frame(p, LINE);
         }
     }
     let glass = a.glass().is_some();
-    let (dim, link, hint) = if glass { (0xc3cfe6, 0xe3e9f5, 0x9fb0d0) } else { (DIM, LINK, PLACEHOLDER) };
+    let (dim, link, hint) = if glass { (mac::DIM, mac::TEXT, mac::GREY) } else { (DIM, LINK, PLACEHOLDER) };
     if glass {
-        c.text(p.x + PAD, p.y + PAD, "arcane", draw::WHITE, &Font::of(mac::TITLE.capital()));
+        c.text(p.x + PAD, p.y + PAD, "arcane", mac::TEXT, &Font::of(mac::TITLE.capital()));
     } else {
         c.text_big(p.x + PAD, p.y + PAD, "arcane", TEXT_BRIGHT, &a.font);
     }
@@ -318,7 +318,7 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
 
     let u = user_field();
     if glass {
-        c.round(u, 9, draw::WHITE, 26);
+        c.fill(u, mac::CARD);
     } else {
         c.fill(u, FIELD);
     }
@@ -328,7 +328,7 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
     let f = field();
     let ring = l.wrong || l.damaged;
     if glass {
-        draw::controls::panel(c, f, 9, 0x14264f, Some(if ring { 0xff6b61 } else { 0x7fa6dd }));
+        draw::controls::panel(c, f, mac::FIELD, Some(if ring { mac::PINK } else { accent() }));
     } else {
         c.fill(f, FIELD);
         c.frame(f, if ring { accent() } else { FOCUS });
@@ -351,11 +351,11 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
 
     let b = log_in();
     if glass {
-        c.round(b, 9, mac::deep(accent()), 255);
+        c.fill(b, accent());
     } else {
         c.fill(b, BUTTON);
     }
-    centred(c, b, t!("Log in"), if glass { draw::WHITE } else { BUTTON_TEXT }, a);
+    centred(c, b, t!("Log in"), if glass { mac::on(accent()) } else { BUTTON_TEXT }, a);
 
     let message = if l.damaged {
         t!("account file damaged")
@@ -364,10 +364,10 @@ fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
     } else {
         tr(l.note)
     };
-    c.text(p.x + PAD, p.y + MESSAGE_Y, message, if glass { 0xffa39c } else { accent() }, &a.label());
+    c.text(p.x + PAD, p.y + MESSAGE_Y, message, if glass { mac::PINK } else { accent() }, &a.label());
 
     let s = session();
-    let label = if l.text { t!("Session: jyu (text) >") } else { t!("Session: desktop >") };
+    let label = if l.text { t!("Session: terminal (text) >") } else { t!("Session: desktop >") };
     c.text(s.x, s.y + 3, label, link, &a.label());
     let [restart, shut] = buttons();
     c.text(restart.x, restart.y + 3, t!("Reboot"), link, &a.label());

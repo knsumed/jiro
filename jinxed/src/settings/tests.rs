@@ -1,5 +1,5 @@
 use super::*;
-use crate::appearance::{RED, JINX};
+use crate::appearance::{RED, GOLD};
 use crate::desktop::draw::Assets;
 use crate::gfx::Canvas;
 use crate::keyboard::Key;
@@ -128,10 +128,10 @@ fn the_list_opens_each_section() {
 fn accents_and_wallpapers() {
     let w = World::new();
     let mut s = Settings::new();
-    assert_eq!(click(&mut s, &w, accent_swatch(0)), Effect::None, "rose is already the accent");
-    let Effect::Look(l) = click(&mut s, &w, accent_swatch(5)) else { panic!() };
+    assert_eq!(click(&mut s, &w, accent_swatch(0)), Effect::None, "gold is already the accent");
+    let Effect::Look(l) = click(&mut s, &w, accent_swatch(6)) else { panic!() };
     assert_eq!(l.accent, 0x3a7bd5);
-    let Effect::Look(l) = click(&mut s, &w, accent_swatch(1)) else { panic!() };
+    let Effect::Look(l) = click(&mut s, &w, accent_swatch(2)) else { panic!() };
     assert_eq!(l.accent, RED, "arcane's first red is still there");
     assert_eq!(click(&mut s, &w, wall_thumb(0)), Effect::None, "arcane's picture is already the wallpaper");
     // The login's picture.
@@ -381,7 +381,7 @@ fn the_accent_is_on_the_chosen_section() {
     let mut c = Canvas::new(&mut px, W as usize, H as usize);
     draw::draw(&mut c, &a, &s, &w.view(), Rect::new(0, 0, W, H));
     let row = side_row(SECTIONS.len() - 1);
-    assert_eq!(c.get(row.right() - 20, row.y + 15), JINX);
+    assert_eq!(c.get(row.right() - 20, row.y + 15), GOLD);
     assert_eq!(c.get(row.x + 2, row.y + 2), crate::desktop::draw::HOVER);
 }
 
@@ -425,7 +425,7 @@ fn the_firewall_is_turned_off_and_ports_are_closed() {
 
 #[test]
 fn every_section_has_its_icon() {
-    let icons = include_bytes!("../../assets/settings.icons");
+    let icons = std::fs::read(format!("../root{}", crate::desktop::draw::neko::SECTIONS_FILE)).unwrap();
     let (small, large) = (24 * 24 * 4, 48 * 48 * 4);
     assert_eq!(icons.len(), SECTIONS.len() * (small + large));
     // Never more colour than coverage; no two the same.

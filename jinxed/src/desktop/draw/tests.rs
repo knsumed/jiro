@@ -94,7 +94,7 @@ fn the_empty_desktop() {
 #[test]
 fn a_window_and_its_content() {
     let mut d = desk();
-    let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    let id = d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 664, 441).unwrap();
     let mut px = screen();
     render(&mut px, &d, full());
     let w = d.get(id).unwrap();
@@ -156,7 +156,7 @@ fn the_pointer() {
 fn preview() {
     let Ok(path) = std::env::var("ARCANE_PREVIEW") else { return };
     let mut d = desk();
-    d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 664, 441).unwrap();
     d.add(Owner::Task(3), Kind::Paint, "paint", 320, 240).unwrap();
     d.pointer(10, h() - 10, true, false, 0);
     d.pointer(10, h() - 10, false, false, 0);
@@ -192,7 +192,7 @@ fn a_full_hd_desktop_draws() {
     let mut px = vec![0x123456; 1920 * 1080];
     let a = Assets::load();
     let mut d = desk();
-    d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 664, 441).unwrap();
     let mut c = Canvas::new(&mut px, 1920, 1080);
     draw(&mut c, &d, &a, &Status { time: "12:00", date: "2026-12-16", volume: 80, news: false, list: false, control: false }, &mut |_, _| {});
     assert_eq!(px[1044 * 1920 + 960], LINE, "taskbar top line");
@@ -242,7 +242,7 @@ mod taskbar_drawing {
     #[test]
     fn launchers_and_their_marks() {
         let mut d = desk();
-        d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 300, 200).unwrap();
         let mut px = screen();
         render(&mut px, &d, full());
         let l = d.layout();
@@ -260,7 +260,7 @@ mod taskbar_drawing {
     #[test]
     fn square_corners_by_default() {
         let mut d = desk();
-        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let id = d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 300, 200).unwrap();
         let mut px = screen();
         render(&mut px, &d, full());
         let f = d.get(id).unwrap().frame;
@@ -271,7 +271,7 @@ mod taskbar_drawing {
     #[test]
     fn rounded_corners() {
         let mut d = with(|c| c.rounded = true);
-        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let id = d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 300, 200).unwrap();
         let mut px = screen();
         render(&mut px, &d, full());
         let f = d.get(id).unwrap().frame;
@@ -321,7 +321,7 @@ mod taskbar_drawing {
     #[test]
     fn a_right_click_menu() {
         let mut d = desk();
-        d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        d.add(Owner::Jyu, Kind::Jyu, "terminal — jsh", 300, 200).unwrap();
         let r = d.layout().launcher(0);
         let (x, y) = (r.x + 10, r.y + 10);
         d.pointer(x, y, false, true, 0);
@@ -391,14 +391,14 @@ fn the_hatch_draws_what_the_long_lines_drew() {
     for r in [Rect::new(3, 700, 300, 36), Rect::new(0, 0, 40, 300), Rect::new(17, 5, 9, 9), Rect::new(5, 5, 1, 1)] {
         let mut a = vec![0u32; 400 * 800];
         let mut b = vec![0u32; 400 * 800];
-        bar::hatch(&mut Canvas::new(&mut a, 400, 800), r);
+        bar::hatch(&mut Canvas::new(&mut a, 400, 800), r, bar::HATCH);
         long_hatch(&mut Canvas::new(&mut b, 400, 800), r);
         assert!(a == b, "{r:?}");
         assert!(r.w < 30 || a.iter().any(|&p| p != 0), "{r:?} has stripes");
     }
     // Nothing at all for an empty rect.
     let mut a = vec![0u32; 16];
-    bar::hatch(&mut Canvas::new(&mut a, 4, 4), Rect::EMPTY);
+    bar::hatch(&mut Canvas::new(&mut a, 4, 4), Rect::EMPTY, bar::HATCH);
     assert!(a.iter().all(|&p| p == 0));
 }
 

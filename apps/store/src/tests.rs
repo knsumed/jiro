@@ -112,7 +112,7 @@ fn window() -> Store<Fake> {
     for f in ["/arcane", "/arcane/flat", "/arcane/flat/app", "/arcane/flat/runtime", "/arcane/menu"] {
         os.make_folder(f).unwrap();
     }
-    let mut s = Store::new(os, (760, 520), 0x3a7bd5);
+    let mut s = Store::new(os, (900, 580), 0x3a7bd5, "");
     wait(&mut s);
     s
 }
@@ -242,6 +242,47 @@ fn says_how_it_goes() {
     assert_eq!(s.note, "a.B: the disk is full");
 }
 
+/// The kinds at the left, the popular ones first, and one asked for.
+#[test]
+fn groups_what_is_offered() {
+    let mut s = window();
+    let line = |id: &str, kinds: &str| format!("{id}\t{id}\t\t\t\t{kinds}\n");
+    let list = ["catalogue 2 x en\n".into(), line("a.b.Chess", "g"), line("org.gimp.GIMP", "iu"), line("app.zen_browser.zen", "n")].concat();
+    s.os.write(catalogue::FILE, list.as_bytes());
+    s.read_offers();
+    assert_eq!(ids(&s), ["app.zen_browser.zen", "org.gimp.GIMP"], "popular, in their order");
+    let side = s.side().unwrap();
+    let pick = |s: &mut Store<Fake>, i: i32| {
+        s.click(side.x + 5, side.y + i * SIDE_ROW + 5);
+        ids(s)
+    };
+    assert_eq!(pick(&mut s, 1).len(), 3);
+    assert_eq!(pick(&mut s, 2), ["app.zen_browser.zen"]);
+    assert_eq!(pick(&mut s, 4), ["a.b.Chess"]);
+    assert_eq!(pick(&mut s, 5), ["org.gimp.GIMP"]);
+    assert_eq!(pick(&mut s, 11), ["org.gimp.GIMP"]);
+    assert_eq!(pick(&mut s, 0).len(), 2);
+    type_in(&mut s, "ches");
+    assert_eq!(ids(&s), ["a.b.Chess"], "words are looked for in all");
+    assert_eq!(s.click(side.x + 5, side.bottom() - 1), Next::Same);
+    s.find.text.clear();
+    pick(&mut s, 4);
+    let (w, h) = (s.w, s.h);
+    s.resize(300, 300);
+    assert!(s.side().is_none());
+    assert_eq!(s.rows.len(), 3, "all, as no kind shows");
+    s.resize(w, h);
+    assert_eq!(ids(&s), ["a.b.Chess"]);
+    s.resize(300, 300);
+    // Started for one: its page, once.
+    s.wanted = "app.zen_browser.zen".into();
+    s.read_offers();
+    assert_eq!(s.page.as_ref().unwrap().offer.id, "app.zen_browser.zen");
+    s.page = None;
+    s.read_offers();
+    assert!(s.page.is_none() && s.wanted.is_empty());
+}
+
 /// Every size, with a page or not, and with nothing at all.
 #[test]
 fn draws_at_any_size() {
@@ -260,7 +301,7 @@ fn draws_at_any_size() {
             s.draw(&mut Canvas::new(&mut px, w, h));
         }
     }
-    let mut s = Store::new(Fake { slow: true, ..Fake::default() }, (300, 200), 0);
+    let mut s = Store::new(Fake { slow: true, ..Fake::default() }, (300, 200), 0, "");
     s.draw(&mut Canvas::new(&mut [0; 60000], 300, 200));
     assert!(s.rows.is_empty() && s.event(Event::Key(key::ENTER)) == Next::Same);
 }

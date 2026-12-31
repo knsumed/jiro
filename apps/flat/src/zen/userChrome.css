@@ -1,0 +1,43 @@
+/* arcane's look in Zen: written once, yours to change. The colours are those
+   of jinxed/src/mac.rs. */
+:root {
+  --zen-primary-color: #dbc46a !important;
+  --zen-main-browser-background: #1b1912 !important;
+  --zen-main-browser-background-toolbar: #1b1912 !important;
+  --zen-themed-toolbar-bg-transparent: #1b1912 !important;
+  --zen-colors-border: #4b4636 !important;
+  --zen-colors-input-bg: #12110c !important;
+  --zen-input-border-color: #4b4636 !important;
+  --zen-branding-bg: #1b1912 !important;
+  --zen-branding-bg-reverse: #e4dac0 !important;
+  --toolbox-textcolor: #e4dac0 !important;
+  --toolbar-color-scheme: dark !important;
+  --arrowpanel-background: #23211a !important;
+  --arrowpanel-border-color: #4b4636 !important;
+  --arrowpanel-color: #e4dac0 !important;
+  --toolbar-field-focus-background-color: #12110c !important;
+  --tab-selected-bgcolor: #d3c6aa !important;
+  --tab-selected-textcolor: #1b1912 !important;
+}
+.zen-browser-generic-background {
+  --zen-main-browser-background: #1b1912 !important;
+  --zen-main-browser-background-toolbar: #1b1912 !important;
+}
+/* No round corner, as everywhere in arcane. */
+*, *::before, *::after {
+  border-radius: 0 !important;
+}
+.tabbrowser-tab[selected] .tab-background {
+  background: #d3c6aa !important;
+}
+.tabbrowser-tab[selected] .tab-label {
+  color: #1b1912 !important;
+}
+/* Its messages are written on the main colour. */
+.zen-toast, .zen-toast *, #zen-little-window-intro, #zen-little-window-intro * {
+  color: #1b1912 !important;
+}
+#zen-little-window-open-in-space {
+  background: #3a3526 !important;
+  color: #e4dac0 !important;
+}

@@ -68,7 +68,7 @@ impl Kind {
     /// The program that opens it.
     pub fn opener(self) -> Option<&'static str> {
         match self {
-            Kind::Page => Some("tabi"),
+            Kind::Page => Some("zen"),
             Kind::Picture => Some("view"),
             Kind::Sound => Some("music"),
             Kind::Text => Some("edit"),
@@ -81,20 +81,13 @@ pub fn program_path(name: &str) -> String {
     format!("{PROGRAMS}/{name}.jx")
 }
 
-/// What the opener is given for `path`: tabi reads a web address.
-pub fn argument(kind: Kind, path: &str) -> String {
-    if kind != Kind::Page {
-        return String::from(path);
+/// What starts `opener` with `what` (a path; for zen an address too), and its
+/// arguments.
+pub fn started(opener: &str, what: &str) -> (String, String) {
+    match opener {
+        "zen" => (program_path("flat"), format!("open {} {what}", jinxed::launchers::BROWSER)),
+        _ => (program_path(opener), String::from(what)),
     }
-    let mut a = String::from("file://");
-    for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
-            a.push(b as char);
-        } else {
-            a.push_str(&format!("%{b:02X}"));
-        }
-    }
-    a
 }
 
 /// Whether a file that starts with `b` (cut anywhere) looks like text.
@@ -192,7 +185,7 @@ mod tests {
     #[test]
     fn kinds_and_openers() {
         for (name, kind, opener) in [
-            ("a.HTML", Kind::Page, Some("tabi")),
+            ("a.HTML", Kind::Page, Some("zen")),
             ("a.b.jpeg", Kind::Picture, Some("view")),
             ("a.WebP", Kind::Picture, Some("view")),
             ("chime.wav", Kind::Sound, Some("music")),
@@ -205,8 +198,6 @@ mod tests {
             assert_eq!((Kind::of(name, false), Kind::of(name, false).opener()), (kind, opener), "{name}");
         }
         assert_eq!(Kind::of("site.html", true), Kind::Folder);
-        assert_eq!(argument(Kind::Page, "/arcane/home/été 1#.html"), "file:///arcane/home/%C3%A9t%C3%A9%201%23.html");
-        assert_eq!(argument(Kind::Text, "/arcane/home/a b.txt"), "/arcane/home/a b.txt");
     }
 
     #[test]

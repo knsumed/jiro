@@ -19,6 +19,8 @@ use crate::fs::{self, Path};
 use crate::gfx::Color;
 
 pub const FOLDER: &str = "/arcane/menu";
+/// Zen: the menu has a row of its own for it, installed or not.
+pub const BROWSER: &str = "app.zen_browser.zen";
 /// shortcut: what comes after these is not in the menu (the store window
 /// lists everything), until the menu scrolls.
 pub const MAX: usize = 36;
@@ -224,6 +226,8 @@ pub fn reload(pinned: impl Fn(&str) -> bool, names: impl Fn(&mut dyn FnMut(&str)
     for i in 0..MAX {
         if !at[i].seen {
             at[i].id.len = 0;
+        }
+        if !at[i].seen || at[i].id.get() == BROWSER {
             continue;
         }
         let key = |i: usize| at[i].name.get().chars().flat_map(char::to_lowercase);
@@ -234,10 +238,14 @@ pub fn reload(pinned: impl Fn(&str) -> bool, names: impl Fn(&mut dyn FnMut(&str)
     }
 }
 
-/// The launchers' places, in the menu's order.
+/// The launchers' places, in the menu's order; the browser's is not there.
 pub fn order() -> &'static [u8] {
     let l = list();
     &l.order[..l.n]
+}
+
+fn all() -> core::ops::Range<u8> {
+    0..MAX as u8
 }
 
 fn get(i: u8) -> Option<&'static mut Launcher> {
@@ -263,21 +271,21 @@ pub fn run(i: u8) -> Option<(&'static str, &'static str)> {
 }
 
 pub fn find(id: &str) -> Option<u8> {
-    order().iter().copied().find(|&i| self::id(i) == Some(id))
+    all().find(|&i| self::id(i) == Some(id))
 }
 
 /// `path` was started with `args`, as task `task`: from which launcher, or
 /// as one would (a file opened with its application)?
 pub fn started(path: &str, args: &str, task: u32) {
     let same = |i: u8| run(i).is_some_and(|(p, a)| p == path && args.strip_prefix(a).is_some_and(|r| r.is_empty() || r.starts_with(' ')));
-    if let Some(l) = order().iter().copied().find(|&i| same(i)).and_then(get) {
+    if let Some(l) = all().find(|&i| same(i)).and_then(get) {
         l.group = task;
     }
 }
 
 /// The launcher the program `group` was started from.
 pub fn of_group(group: u32) -> Option<u8> {
-    order().iter().copied().find(|&i| group != 0 && get(i).is_some_and(|l| l.group == group))
+    all().find(|&i| group != 0 && get(i).is_some_and(|l| l.group == group))
 }
 
 #[cfg(test)]

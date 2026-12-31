@@ -506,7 +506,7 @@ fn arguments_have_a_limit() {
     assert_eq!(p.args().len(), MAX_ARGS);
     let (e, out) = s.run(&format!("run hello {}", "x".repeat(MAX_ARGS + 1)));
     assert!(matches!(e, Effect::None));
-    assert_eq!(out, "run: arguments too long (255 characters at most)\n");
+    assert_eq!(out, "run: arguments too long (287 characters at most)\n");
 }
 
 #[test]

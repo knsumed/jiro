@@ -82,6 +82,11 @@ impl View {
         Path::from_str("/dev/input").is_some_and(|p| self.arcane(&p).is_ok_and(|p| within(p.as_str(), abi::PADS).is_some()))
     }
 
+    /// The arcane folder it sees as `/`.
+    pub fn root(&self) -> &str {
+        self.root.as_str()
+    }
+
     pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, sound: false, camera: false, bus: 0 };
 
     /// Reads what `flat` asks for, one thing a line, its parts between
@@ -144,6 +149,21 @@ impl View {
         }
         let right = if folder { Right::Open } else { Right::File };
         self.open(p.as_str()) && self.shown(p.as_str()) == *p || self.add(Mount { at: *p, to: *p, right })
+    }
+
+    /// Lets what would start in the view `new` start in this one, of the same
+    /// application: the files it was to be given are shown here too. False:
+    /// it may do something else (a new version, say), or there is no room.
+    pub fn takes(&self, new: &View) -> bool {
+        let same = |a: &Mount, b: &Mount| (a.at, a.to, a.right) == (b.at, b.to, b.right);
+        let file = |m: &Mount| m.right == Right::File;
+        let has = |v: &View, m: &Mount| v.all().any(|o| same(&o, m));
+        let rights = |v: &View| (v.root, v.net, v.sound, v.camera, v.bus != 0);
+        rights(self) == rights(new)
+            && new.all().all(|m| file(&m) || has(self, &m))
+            // More was shown to this one while it ran.
+            && self.all().all(|m| m.right != Right::See || has(new, &m))
+            && new.all().filter(file).all(|m| has(self, &m) || self.show(&m.to, false))
     }
 
     /// Does the program's `p` name its bus?

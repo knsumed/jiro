@@ -20,8 +20,8 @@ if ! cmp -s build/jlc2.jx build/jlc3.jx; then
 fi
 rm -rf build/root && cp -r root build/root
 mkdir -p build/root/arcane/system/programs build/root/arcane/system/source
-# The home folders tabi and the files app use (git keeps no empty folder).
-mkdir -p build/root/arcane/home/downloads build/root/arcane/home/documents build/root/arcane/home/pictures build/root/arcane/home/.tabi
+# The home folders the files app uses (git keeps no empty folder).
+mkdir -p build/root/arcane/home/downloads build/root/arcane/home/documents build/root/arcane/home/pictures
 for src in programs/*.jl; do
   build/jxrun build/jlc3.jx "$src" "build/root/arcane/system/programs/$(basename "$src" .jl).jx"
   cp "$src" build/root/arcane/system/source/

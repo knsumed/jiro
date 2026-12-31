@@ -335,7 +335,7 @@ impl jui::App for Calc {
             let digit = matches!(p, Type(s) if s.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
             // The digits are a little lighter.
             if digit && glass {
-                ui::round(c, r, 7, 0xffffff, 26);
+                c.fill_alpha(r, 0xffffff, 26);
             }
             // As they are typed: no capital on glass either.
             button(c, r, "", kind, self.accent);

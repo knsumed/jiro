@@ -16,7 +16,7 @@ use crate::mbr;
 use crate::settings::draw::Buf;
 use lang::{key, say, t, tr};
 
-mod glass;
+mod neko;
 #[cfg(test)]
 mod tests;
 
@@ -168,8 +168,6 @@ pub struct Installer {
     tried: Text<32>,
     /// The CMOS clock, for the time zone's time.
     utc: Option<DateTime>,
-    /// Drawn in glass: its close button is at the left, as the windows'.
-    glass: bool,
 }
 
 impl Installer {
@@ -199,7 +197,6 @@ impl Installer {
             pick: Pick::Language,
             tried: Text::new(),
             utc: None,
-            glass: false,
             error: None,
         };
         i.error = i.disk_error();
@@ -255,10 +252,6 @@ impl Installer {
     /// What was typed in the keyboard's try box.
     pub fn tried(&self) -> &str {
         core::str::from_utf8(self.tried.get()).unwrap_or("")
-    }
-
-    pub fn set_glass(&mut self, on: bool) {
-        self.glass = on;
     }
 
     pub fn set_time(&mut self, utc: DateTime) {
@@ -495,7 +488,7 @@ impl Installer {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> Action {
-        if close_button(self.glass).contains(x, y) && self.can_close() {
+        if close_button().contains(x, y) && self.can_close() {
             self.clear_passwords();
             return Action::Close;
         }
@@ -572,15 +565,14 @@ pub fn window() -> Rect {
     Rect::new(draw::sx(720) - WIN_W / 2, draw::sy(170), WIN_W, WIN_H)
 }
 
-/// The window with its shadow, that of glass being the larger: what a key
-/// changes.
+/// The window with its shadow: what a key changes.
 pub fn area() -> Rect {
-    window().inset(-(crate::glass::SHADOW + 6))
+    window().inset(-6)
 }
 
-pub fn close_button(glass: bool) -> Rect {
+pub fn close_button() -> Rect {
     let w = window();
-    Rect::new(if glass { w.x + 16 } else { w.right() - 4 - 16 }, w.y + if glass { 12 } else { 4 }, 16, 16)
+    Rect::new(w.right() - 4 - 16, w.y + 4, 16, 16)
 }
 
 fn pane() -> Rect {
@@ -766,8 +758,8 @@ fn str_of(b: &[u8]) -> &str {
 /// Draws the screen inside the canvas's clip.
 pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     draw::wallpaper(c, a);
-    if let Some(k) = a.glass() {
-        return glass::draw(c, a, k, i);
+    if a.glass().is_some() {
+        return neko::draw(c, a, i);
     }
     let w = window();
     c.fill_alpha(Rect::new(w.x + 6, w.bottom(), w.w, 6), BLACK, 153);
@@ -781,7 +773,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     c.fill(Rect::new(w.x, w.y + TITLE_H, w.w, 1), LINE);
     c.fill(Rect::new(w.x + 8, w.y + 10, 6, 6), accent());
     c.text(w.x + 22, w.y + (TITLE_H - CELL_H) / 2 + 1, t!("install arcane"), TEXT, &a.font);
-    let x = close_button(false);
+    let x = close_button();
     c.fill(x, BLACK);
     c.frame(x, if i.can_close() { LINE } else { DARK_LINE });
     let cross = if i.can_close() { TEXT } else { DARK_LINE };

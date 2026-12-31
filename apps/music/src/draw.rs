@@ -116,15 +116,15 @@ fn list<O: Os>(m: &Music<O>, c: &mut Canvas) {
         if glass {
             let bar = Rect::new(r.x + 7, r.y, edge + 8 - r.x - 9, r.h);
             if chosen {
-                ui::round(c, bar, 6, mac::deep(m.accent), 255);
+                c.fill(bar, m.accent);
             } else if i % 2 == 0 {
-                ui::round(c, bar, 6, 0xffffff, 11);
+                c.fill_alpha(bar, 0xffffff, 11);
             }
         } else if chosen {
             c.fill(r, m.accent);
         }
         let (text, dim) = match (chosen, glass) {
-            (true, true) => (mac::TEXT, mac::TEXT),
+            (true, true) => (mac::on(m.accent), mac::on(m.accent)),
             (true, false) => (look::PANEL, look::PANEL),
             _ if t.bad => (grey, grey),
             _ => (text, dim),
@@ -151,8 +151,8 @@ fn list<O: Os>(m: &Music<O>, c: &mut Canvas) {
 /// A note, where no cover is.
 fn note(c: &mut Canvas, r: Rect, colour: u32) {
     let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
-    ui::round(c, Rect::new(x - 42, y + 18, 34, 26), 13, colour, 255);
-    ui::round(c, Rect::new(x + 12, y + 8, 34, 26), 13, colour, 255);
+    c.fill(Rect::new(x - 42, y + 18, 34, 26), colour);
+    c.fill(Rect::new(x + 12, y + 8, 34, 26), colour);
     c.fill(Rect::new(x - 15, y - 36, 7, 66), colour);
     c.fill(Rect::new(x + 39, y - 46, 7, 66), colour);
     // The beam between them goes up a little.
@@ -174,7 +174,7 @@ fn side<O: Os>(m: &Music<O>, c: &mut Canvas) {
         let (w, h) = (p.w as i32, p.h as i32);
         c.picture(Rect::new(square.x + (COVER - w) / 2, square.y + (COVER - h) / 2, w, h), (&p.px, p.w, p.h));
     } else if ui::glass() {
-        ui::round(c, square, 12, 0xffffff, 20);
+        c.fill_alpha(square, 0xffffff, 20);
         note(c, square, mac::OFF);
     } else {
         c.fill(square, look::BLACK);
@@ -209,12 +209,12 @@ fn side<O: Os>(m: &Music<O>, c: &mut Canvas) {
 fn bar(c: &mut Canvas, r: Rect, part: i32, colour: u32, knob: bool) {
     let part = part.clamp(0, r.w);
     if ui::glass() {
-        ui::round(c, r, 3, 0xffffff, 50);
+        c.fill_alpha(r, 0xffffff, 50);
         if part > 0 {
-            ui::round(c, Rect::new(r.x, r.y, part.max(6), r.h), 3, colour, 255);
+            c.fill(Rect::new(r.x, r.y, part.max(6), r.h), colour);
         }
         if knob {
-            ui::round(c, Rect::new(r.x + part - 6, r.y - 3, 12, 12), 6, 0xffffff, 255);
+            c.fill(Rect::new(r.x + part - 6, r.y - 3, 12, 12), 0xffffff);
         }
     } else {
         c.fill(r, look::BLACK);

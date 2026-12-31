@@ -66,7 +66,7 @@ fn it_is_on_the_screen_and_answers_on_every_edge() {
                 let r = area(&d, &now);
                 assert_eq!(r, r.intersect(Rect::new(0, 0, desktop::w(), desktop::h())), "{edge:?}");
                 let l = d.layout();
-                assert!(r.intersect(if glass { l.top } else { l.bar }).is_empty());
+                assert!(r.intersect(l.bar).is_empty());
                 let mut hits = 0;
                 for i in 0..now.count() {
                     let t = tile(r, now.sliders(), i);

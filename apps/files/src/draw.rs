@@ -225,7 +225,7 @@ fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
         let chosen = f.is_chosen(i);
         let spot = Rect::new(r.x + (r.w - ICON - 8) / 2, r.y + 2, ICON + 8, ICON + 8);
         if chosen && glass {
-            ui::round(c, spot, 9, 0xffffff, 44);
+            c.fill_alpha(spot, 0xffffff, 44);
         } else if chosen {
             c.fill(spot, look::CHOSEN);
         }
@@ -237,11 +237,11 @@ fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
             let at = Rect::new(r.x + (r.w - w) / 2, spot.bottom() + 3 + k as i32 * (CELL_H + 1), w, CELL_H + 1);
             let under = Rect::new(at.x - 5, at.y, w + 10, at.h);
             if chosen && glass {
-                ui::round(c, under, 5, mac::deep(f.accent), 255);
+                c.fill(under, f.accent);
             } else if chosen {
                 c.fill(under, f.accent);
             }
-            ui::text(c, at.x, at.y, line, if glass { mac::TEXT } else if chosen { look::PANEL } else { look::TEXT });
+            ui::text(c, at.x, at.y, line, if chosen && glass { mac::on(f.accent) } else if glass { mac::TEXT } else if chosen { look::PANEL } else { look::TEXT });
         }
     }
     f.list.scrollbar(c, f.entries.len(), area);

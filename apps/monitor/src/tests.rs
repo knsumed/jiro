@@ -24,7 +24,7 @@ impl Os for Fake {
 const FIRST: &str = "1000\t100\t100\t800\t1073741824\t536870912\t0\t0\t0\t0\t0\n0\tj\t10\t4096\tjsh\n5\ta\t50\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t40\t9000000\tfirefox a b";
 
 fn monitor() -> Monitor<Fake> {
-    let mut m = Monitor::new(Fake { now: 0, text: FIRST.into(), ended: Vec::new() }, 860, 600, look::JINX);
+    let mut m = Monitor::new(Fake { now: 0, text: FIRST.into(), ended: Vec::new() }, 860, 600, look::GOLD);
     // A second later: half of it used, 400 of it by firefox, and a new one.
     m.os.now = 1000;
     m.os.text = "3000\t500\t700\t1800\t1073741824\t268435456\t2048\t0\t0\t4096\t523\n0\tj\t10\t4096\tjsh\n5\ta\t150\t1048576\tfiles\n6\tm\t0\t2097152\tmonitor\n9\tl\t440\t9000000\tfirefox a b\n12\ts\t500\t70\tntp".into();
@@ -96,7 +96,7 @@ fn it_ends_only_what_the_user_says_yes_to() {
 #[test]
 fn nothing_told_or_nonsense() {
     for text in ["", "1\t2", "x\n1\ta", "1\t1\t1\t1\t1\t1\t1\t1\t1\t1\n7\n-1\ta\t1\t1\tx\n7\t\t1\t1\tx"] {
-        let mut m = Monitor::new(Fake { now: 0, text: text.into(), ended: Vec::new() }, 860, 600, look::JINX);
+        let mut m = Monitor::new(Fake { now: 0, text: text.into(), ended: Vec::new() }, 860, 600, look::GOLD);
         m.os.now = 5000;
         m.tick();
         assert!(m.all.is_empty(), "{text}");

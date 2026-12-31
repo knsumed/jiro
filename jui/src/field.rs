@@ -131,8 +131,8 @@ impl Field {
     /// accent outline if it gets the keys.
     pub fn draw(&self, c: &mut Canvas, r: Rect, keys: bool, accent: u32) {
         if crate::ui::glass() {
-            crate::ui::round(c, r, 7, if keys { accent } else { look::LINE }, 255);
-            crate::ui::round(c, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 6, crate::ui::mac::FIELD, 255);
+            c.fill(r, if keys { accent } else { look::LINE });
+            c.fill(Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), crate::ui::mac::FIELD);
         } else {
             c.fill(r, look::BLACK);
             c.frame(r, if keys { accent } else { look::LINE });

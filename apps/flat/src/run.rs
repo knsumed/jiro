@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use lang::{t, text};
 
 use desk::make_folders;
+use jinxed::launchers::BROWSER;
 use desk::serve::{serve, App};
 use jrt::sys;
 
@@ -138,6 +139,24 @@ pub fn start(plan: &str) -> Option<i64> {
     Some(sys::wait(task))
 }
 
+/// The first profile of Zen, with arcane's look, in its folder.
+fn zen(host: &mut dyn Host, folder: &str) -> Done<()> {
+    if host.read(&format!("{folder}/profiles.ini")).is_some() {
+        return Ok(());
+    }
+    make_folders(&format!("{folder}/arcane/chrome"), |p| host.make_folder(p))?;
+    let files: [(&str, &[u8]); 3] = [
+        ("arcane/user.js", include_bytes!("zen/user.js")),
+        ("arcane/chrome/userChrome.css", include_bytes!("zen/userChrome.css")),
+        // Last: with it, all of it is there.
+        ("profiles.ini", b"[Profile0]\nName=arcane\nIsRelative=1\nPath=arcane\nDefault=1\n\n[General]\nStartWithLastProfile=1\nVersion=2\n"),
+    ];
+    match files.iter().all(|(name, text)| host.write(&format!("{folder}/{name}"), text)) {
+        true => Ok(()),
+        false => Err(t!("the disk is full").into()),
+    }
+}
+
 /// Gets `id` ready to start, and says how: what jinxed reads
 /// (`jrt::sys::run_apart`). `full` gives a file's whole path.
 pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
@@ -208,6 +227,10 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
     make_folders(&gtk, |p| host.make_folder(p))?;
     if host.read(&format!("{gtk}/settings.ini")).is_none() {
         host.write(&format!("{gtk}/settings.ini"), b"[Settings]\ngtk-application-prefer-dark-theme=1\n");
+    }
+
+    if id == BROWSER {
+        zen(host, &format!("{root}/var/config/zen"))?;
     }
 
     // Where the user's folders are: by default they have a capital, and what
@@ -310,11 +333,16 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
         ("XDG_DATA_DIRS", "/app/share:/usr/share"),
         ("XDG_CONFIG_DIRS", "/app/etc/xdg:/etc/xdg"),
         ("container", "flatpak"),
+        ("FLATPAK_ID", id.as_str()),
     ];
     let mut all: Vec<(&str, &str)> = env.into();
     if language != "en" {
         // The name alone still serves GLib, KDE and others.
         all.push(("LANGUAGE", language));
+    }
+    if id == BROWSER {
+        // Its profile is the one made here.
+        all.push(("MOZ_LEGACY_PROFILES", "1"));
     }
     for (k, v) in pairs(&base, "Environment").chain(pairs(&its, "Environment")) {
         all.retain(|(name, _)| *name != k);

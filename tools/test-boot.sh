@@ -30,7 +30,7 @@
 #     the host's GPU (virgl)
 # 17. procfs: /proc, /sys and /dev, by a test and by ps, top, lsof...
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
-# 14. net, inet, tls, tabi, ipv6: the network (arcane's programs, then Linux
+# 14. net, inet, tls, ipv6: the network (arcane's programs, then Linux
 #     programs through the socket API); net-cards, net-cable: every card
 #     QEMU has, the cable pulled, two cards
 # 17. notify: toasts, the bell's list, D-Bus notifications and the portal
@@ -48,7 +48,7 @@
 set -u
 cd "$(dirname "$0")/.."
 ok=1
-# Most parts click on the flat desktop; "glass" has the other.
+# Most parts click on the classic desktop; "neko" has the other.
 export ARCANE_STYLE=classic
 
 # boot IMG NAME [KEYS...]: boots IMG, types KEYS (QEMU key names, one
@@ -128,7 +128,7 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
     send ${BOOT_MENU-ret}
     sleep "$start"
     # On a busy machine jinxed may need longer; the keys would be lost.
-    for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
+    for _ in $(seq 200); do grep -aq "terminal: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
     [ "$vga" = cirrus ] || echo "screendump build/$name.ppm"
@@ -325,7 +325,7 @@ serial_has normal "disk: $(disk_mib) MiB, $(disk_files) files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal " at once, 4 ms turns)"
-serial_has normal "jyu: ready"
+serial_has normal "terminal: ready"
 serial_has normal "screen: text 80x25"
 if grep -q "jinxed panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
@@ -362,13 +362,13 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/arcane.img
     $(keys "go late") pause5 shot:g-late $(keys "where"))
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
-serial_has graphics ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has graphics "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel g-start 640 790 161020
 pixel g-start 640 764 54486a
-pixel g-start 40 763 48b4dc
+pixel g-start 40 763 dbc46a
 pixel g-start 300 57 54486a
 # The wallpaper: arcane's logo and cables in rose and sand on near-black.
-colours_in g-start 970 0 310 760 232323 48b4dc c9b98f
+colours_in g-start 970 0 310 760 232323 dbc46a c9b98f
 pixel g-start 100 600 232323
 pixel g-menu 200 319 161020
 pixel g-menu 599 500 54486a
@@ -391,7 +391,7 @@ serial_has graphics "paint done"
 pixel g-paint-closed 400 200 ffffff not
 # A window opened 3.5 s after its program started goes behind jyu.
 serial_has graphics "late window 0"
-pixel g-late 312 70 48b4dc
+pixel g-late 312 70 dbc46a
 serial_has graphics "jsh> where"
 if grep -q "jinxed panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
@@ -416,64 +416,66 @@ BOOT_VGA=std boot build/arcane.img power-restart $(mouse 40,780 click 210,738 cl
 serial_has power-restart "power: restart"
 off power-restart-on
 
-# glass: the desktop as it comes, in liquid glass: the bar along the top, the
-# dock, jyu's window over the wallpaper. The rose opens the menu, the dock
-# starts settings, a window is dragged by its title and closed by its red
-# button; the settings go to the flat look and back.
-rm -rf build/glass-root && cp -r build/root build/glass-root && rm build/glass-root/arcane/system/appearance.txt
-rm -f build/glass-disk.img
-jfs/target/release/mkjfs build/glass-disk.img build/glass-root >/dev/null
+# neko: the desktop as it comes: the taskbar, jyu's window over the
+# wallpaper. The rose opens the menu, the taskbar starts settings, a window is
+# dragged by its title and closed by its button; the settings go to the
+# classic look and back.
+rm -rf build/neko-root && cp -r build/root build/neko-root && rm build/neko-root/arcane/system/appearance.txt
+rm -f build/neko-disk.img
+jfs/target/release/mkjfs build/neko-disk.img build/neko-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass pause2 shot:gl-start $(keys "ls") pause1 \
-  $(mouse 40,14 click pause1 shot:gl-menu 900,400 click pause1 785,755 pause1 shot:gl-tip click pause2 shot:gl-settings \
-    668,495 click pause3 shot:gl-flat 668,508 pause1 580,475 click pause3 shot:gl-again 640,72 down 700,142 up pause1 shot:gl-moved 271,143 click pause1 shot:gl-closed)
-serial_has glass "wallpaper: /arcane/system/wallpaper.jpg (1920x1200)"
-serial_has glass "settings: open"
-# The terminal's black square in the dock, and the wallpaper round jyu.
-pixel_near gl-start 495 765 232323
-pixel gl-start 640 790 161020 not
-same_box gl-start gl-menu 20 60 370 400 not
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/neko-disk.img boot build/arcane.img neko pause2 shot:gl-start $(keys "ls") pause1 \
+  $(mouse 40,782 click pause1 shot:gl-menu 900,400 click pause1 302,782 pause1 shot:gl-tip click pause2 shot:gl-settings \
+    668,495 click pause3 shot:gl-flat 668,508 pause1 580,498 click pause3 shot:gl-again 640,84 down 700,154 up pause1 shot:gl-moved 1138,154 click pause1 shot:gl-closed)
+serial_has neko "wallpaper: /arcane/system/wallpaper.png (1920x1200)"
+serial_has neko "settings: open"
+# The cream of the title bar, the dark of the taskbar, the gold of the chosen
+# row; the classic look has none of them.
+pixel gl-start 640 60 d3c6aa
+pixel gl-start 640 782 1b1912
+pixel gl-menu 640 782 1b1912
+same_box gl-start gl-menu 20 450 370 200 not
 same_box gl-start gl-closed 20 200 100 400
-same_box gl-settings gl-moved 200 100 40 40 not
-pixel gl-settings 210 73 ff5f57
+pixel gl-settings 370 155 dbc46a
+pixel gl-flat 370 155 dbc46a not
 pixel gl-flat 640 790 161020
-pixel gl-again 640 790 161020 not
-pixel gl-moved 270 143 ff5f57
-pixel gl-closed 270 143 ff5f57 not
+pixel gl-again 640 790 1b1912
+pixel gl-moved 430 225 dbc46a
+pixel gl-closed 430 225 dbc46a not
 # files as icons: small copies of the pictures, the switch in the toolbar and
 # Ctrl+G, and the next window is as this one was. "go settings" opens them.
 # Then the control centre: by its button (louder, notifications silent) and by
 # Super+A and the keys (the screenshot, taken without the panel).
-mkdir -p build/glass-root/arcane/home/pictures
-python3 - build/glass-root/arcane/home/pictures <<'PY'
+mkdir -p build/neko-root/arcane/home/pictures
+python3 - build/neko-root/arcane/home/pictures <<'PY'
 import sys
 from PIL import Image
 Image.new("RGB", (300, 200), (230, 40, 40)).save(sys.argv[1] + "/a red one with a very long name indeed, longer than two lines.png")
 Image.new("RGB", (5000, 3000), (40, 230, 40)).save(sys.argv[1] + "/b.png")
 PY
-rm -f build/glass-disk.img
-jfs/target/release/mkjfs build/glass-disk.img build/glass-root >/dev/null
+rm -f build/neko-disk.img
+jfs/target/release/mkjfs build/neko-disk.img build/neko-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass-files \
-  $(keys "go files /arcane/home/pictures") pause4 shot:gf-list $(mouse 1019,133 click pause3 shot:gf-grid right pause1 shot:gf-next \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/neko-disk.img boot build/arcane.img neko-files \
+  $(keys "go files /arcane/home/pictures") pause4 shot:gf-list $(mouse 1019,171 click pause3 shot:gf-grid right pause1 shot:gf-next \
     213,96 click pause1) $(keys "go files /arcane/home/pictures") pause4 shot:gf-again ctrl-g pause2 shot:gf-back
-pixel_near gf-grid 434 199 e62828
-same_box gf-grid gf-next 384 160 100 90 not
-pixel_near gf-again 434 199 e62828
-pixel gf-back 434 199 e62828 not
+pixel_near gf-grid 434 238 e62828
+same_box gf-grid gf-next 384 200 100 90 not
+pixel_near gf-again 434 238 e62828
+pixel gf-back 434 238 e62828 not
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass-control \
-  $(mouse 1067,14 click pause1 shot:gc-open 1050,91 click 980,151 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/neko-disk.img boot build/arcane.img neko-control \
+  $(mouse 1125,782 click pause1 shot:gc-open 1080,539 click 1037,596 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
   meta_l-a pause1 down down ret until:screen-20 pause2 shot:gc-shot $(keys "ls /arcane/home/pictures" "go settings") pause3
-pixel gc-open 720 60 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((720, 60)))')" not
-same_box gc-open gc-set 750 70 300 40 not
-same_box gc-open gc-set 895 130 170 45 not
+pixel gc-open 1000 700 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((1000, 700)))')" not
+same_box gc-open gc-set 800 525 320 28 not
+same_box gc-open gc-set 950 575 180 45 not
 # (above the lines of text that move when jyu has one more)
 same_box gc-shot gc-closed 690 60 380 140
-serial_has glass-control "screen-20"
-serial_has glass-control "settings: open"
-if grep -q "jinxed panic\|crashed\|^glass: " build/glass.serial build/glass-files.serial build/glass-control.serial 2>/dev/null; then
-  echo "FAIL [glass] a panic or no glass"; ok=0; fi
+serial_has neko-control "screen-20"
+serial_has neko-control "settings: open"
+if grep -q "jinxed panic\|crashed\|^neko: " build/neko.serial build/neko-files.serial build/neko-control.serial 2>/dev/null; then
+  echo "FAIL [neko] a panic or no icons"; ok=0; fi
 
 # comfort: a command line longer than its row; jyu's past with Page Up and
 # the wheel, on VGA text and in its window; Alt+Tab between jyu and the
@@ -486,7 +488,7 @@ boot build/arcane.img past $(keys "help" "help" "echo $long") vga:past-end pgup 
 serial_has past "jsh> echo $long"
 if tr -d '\r' <build/past.serial | grep -qx "$long"; then echo "PASS [past] a line of 125 characters was run whole"
 else echo "FAIL [past] a long line was cut"; ok=0; fi
-screen_has past-up "jyu: ready - type help"
+screen_has past-up "terminal: ready - type help"
 if cmp -s build/past-end.vga build/past-down.vga; then echo "PASS [past] Page Down comes back to the end"
 else echo "FAIL [past] Page Down does not come back to the end"; ok=0; fi
 screen_has past-key "jsh> y"
@@ -501,11 +503,11 @@ same_box c-end c-up 700 100 240 300 not
 same_box c-end c-key 700 100 240 380
 same_box c-end c-wheel 700 100 240 300 not
 same_box c-end c-wheel-back 700 100 240 380
-pixel c-settings 200 84 48b4dc
-pixel c-settings 310 69 48b4dc not
-pixel c-tab 310 69 48b4dc
-pixel c-tab 200 84 48b4dc not
-pixel c-tab2 200 84 48b4dc
+pixel c-settings 200 84 dbc46a
+pixel c-settings 310 69 dbc46a not
+pixel c-tab 310 69 dbc46a
+pixel c-tab 200 84 dbc46a not
+pixel c-tab2 200 84 dbc46a
 serial_has comfort "screenshot: /arcane/home/pictures/screen-2"
 if python3 -c '
 import io, re, sys
@@ -530,7 +532,7 @@ done
 # a move, a click and its release, a drag, the wheel both ways, then q.
 # Then 200 MiB taken and freed 1 MiB at a time (jinxed's heap is 64 MiB), a
 # panic, what jinxed must refuse, and an jinx-lang program still runs. The
-# arcane menu's tabi starts tabi.
+# arcane menu's browser, which is not installed, opens the store.
 python3 tools/test-make-jx.py || ok=0
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
@@ -547,8 +549,6 @@ done
 pixel rust-window 193 148 000040
 pixel rust-window 512 347 fefd40
 pixel rust-window 203 168 ffffff
-if grep -qE "^tabi: [0-9]+ blocker rules" build/rust.serial; then echo "PASS [rust] the arcane menu started tabi"
-else echo "FAIL [rust] the arcane menu did not start tabi"; ok=0; fi
 if grep -q "jinxed panic" build/rust.serial 2>/dev/null; then echo "FAIL [rust] unexpected panic"; ok=0; fi
 
 # taskbar: unpin paint from its launcher's right-click menu, then the
@@ -563,9 +563,9 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/arcane.img 
 pixel tb-popup 175 700 161020
 pixel tb-popup 170 700 54486a
 pixel tb-unpinned 175 700 161020 not
-pixel tb-edit 640 764 48b4dc
-pixel tb-edit 600 450 48b4dc
-pixel tb-edit-top 640 35 48b4dc
+pixel tb-edit 640 764 dbc46a
+pixel tb-edit 600 450 dbc46a
+pixel tb-edit-top 640 35 dbc46a
 pixel tb-top 640 10 161020
 pixel tb-top 640 35 54486a
 pixel tb-top 640 790 161020 not
@@ -606,7 +606,7 @@ serial_has files-app "notes-41.txt"
 serial_has files-app "welcome 2.txt"
 if grep -qE "^ *[0-9]+ .* music$" build/files-app.serial; then echo "PASS [files-app] music opened the sound"
 else echo "FAIL [files-app] music did not open"; ok=0; fi
-serial_has files-app ".bin/  .files/  .tabi/  chime.wav  documents/  downloads/  m41/  notes.txt"
+serial_has files-app ".bin/  .files/  chime.wav  documents/  downloads/  m41/  notes.txt"
 # The grid of icons and the control centre in the flat look.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.img files-grid \
@@ -618,19 +618,19 @@ if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrot
 else echo "PASS [files-app] files cannot write in /arcane/system"; fi
 if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
-# files-bin: in glass, a file thrown in the bin by its key, the rows in the
+# files-bin: in the neko look, a file thrown in the bin by its key, the rows in the
 # order of their sizes, then the bin and the file put back; two chosen with
 # Ctrl and thrown together.
 rm -rf build/desk-root && cp -r build/root build/desk-root
-echo "style glass" > build/desk-root/arcane/system/appearance.txt
+echo "style neko" > build/desk-root/arcane/system/appearance.txt
 rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img files-bin $(keys "go files") pause4 shot:fb-list \
-  w e delete pause2 shot:fb-thrown $(mouse 775,166 click pause1 shot:fb-sorted 260,415 click pause2 shot:fb-bin f2 pause2 shot:fb-back \
-    260,205 click pause2 450,269 click mon:sendkey:ctrl:3000 450,321 click shot:fb-two pause3) delete pause2 \
+  w e delete pause2 shot:fb-thrown $(mouse 775,204 click pause1 shot:fb-sorted 245,455 click pause2 shot:fb-bin f2 pause2 shot:fb-back \
+    245,245 click pause2 450,309 click mon:sendkey:ctrl:3000 450,361 click shot:fb-two pause3) delete pause2 \
   alt-tab pause1 $(keys "ls .bin" "cat welcome.txt")
 same_box fb-list fb-thrown 420 255 460 90 not
-same_box fb-thrown fb-sorted 411 262 80 40 not
+same_box fb-thrown fb-sorted 411 300 80 40 not
 serial_has files-bin "Welcome to arcane 0.1."
 serial_has files-bin "chime.wav  notes.txt"
 
@@ -640,9 +640,9 @@ serial_has files-bin "chime.wav  notes.txt"
 for look in "" classic; do
   n=desk${look:+-$look}
   # The rows of downloads, notes.txt and welcome.txt, and edit in the dock.
-  if [ -z "$look" ]; then down=217 notes=295 welcome=321 edit=640,757; else down=267 notes=345 welcome=371 edit=226,782; fi
+  down=267 notes=345 welcome=371 edit=226,782
   rm -rf build/desk-root && cp -r build/root build/desk-root
-  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  echo "style ${look:-neko}" > build/desk-root/arcane/system/appearance.txt
   rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go rhello") pause3 alt-tab pause1 \
@@ -664,7 +664,7 @@ done
 for look in "" classic; do
   n=desktops${look:+-$look}
   rm -rf build/desk-root && cp -r build/root build/desk-root
-  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  echo "style ${look:-neko}" > build/desk-root/arcane/system/appearance.txt
   rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go calc") pause3 alt-tab pause1 "shot:$n-one" \
@@ -682,9 +682,9 @@ done
 # upper right corner (a preview shows) and off it again.
 for look in "" classic; do
   n=snap${look:+-$look}
-  if [ -z "$look" ]; then title=90; else title=135; fi
+  title=135
   rm -rf build/desk-root && cp -r build/root build/desk-root
-  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  echo "style ${look:-neko}" > build/desk-root/arcane/system/appearance.txt
   rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go files") pause4 "shot:$n-before" \
@@ -719,13 +719,13 @@ if grep -q "unsaved" build/paint-back.serial; then echo "FAIL [paint] the kept d
 for look in "" classic; do
   n=find${look:+-$look}
   rm -rf build/desk-root && cp -r build/root build/desk-root
-  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  echo "style ${look:-neko}" > build/desk-root/arcane/system/appearance.txt
   rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" pause4 "shot:$n-none" meta_l-spc pause3 "shot:$n-empty" meta_l-spc pause1 "shot:$n-gone" \
     meta_l-spc pause3 n o t pause1 "shot:$n-names" ret pause4 "shot:$n-edit" \
     meta_l-spc pause3 meta_l pause1 d i s p l a y pause3 ret pause3 "shot:$n-page" \
-    meta_l pause1 meta_l-spc pause3 2 shift-8 2 1 pause1 "shot:$n-sum" ret pause1 meta_l-spc pause3 j y u ret pause2 e c h o spc ctrl-shift-v ret pause1 \
+    meta_l pause1 meta_l-spc pause3 2 shift-8 2 1 pause1 "shot:$n-sum" ret pause1 meta_l-spc pause3 t e r m i n a l ret pause2 e c h o spc ctrl-shift-v ret pause1 \
     meta_l-spc pause3 c a l c ret pause4 "shot:$n-calc"
   same_box "$n-none" "$n-empty" 320 200 600 200 not
   same_box "$n-none" "$n-gone" 0 100 1000 600
@@ -787,7 +787,7 @@ done
 cp build/graphics-disk.img build/settings-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/arcane.img settings \
-  $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
+  $(mouse 302,782 click pause1 shot:set-appearance 770,207 click pause1 shot:set-blue \
     931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
     290,537 click pause1 shot:set-about 290,441 click pause1 572,288 click pause1 shot:set-clock) $(keys "where")
@@ -800,7 +800,7 @@ serial_has settings "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /arcane/home/pictures/dusk.jpg"
 pixel set-appearance 190 97 161020
 pixel set-appearance 210 140 a99ac4
-pixel set-appearance 200 84 48b4dc
+pixel set-appearance 200 84 dbc46a
 pixel set-blue 200 84 3a7bd5
 # The wallpaper follows the accent: blue in place of rose.
 colours_in set-blue 1150 0 130 700 232323 3a7bd5 c9b98f
@@ -868,18 +868,18 @@ shot_size res-small 800 600
 shot_size res-again2 1024 768
 pixel res-again 600 732 54486a
 pixel res-again2 600 732 54486a
-# The glass look has more that is as large as the screen; 112 MiB are enough
+# The neko look has more that is as large as the screen; 100 MiB are enough
 # for arcane, not for four times that.
 rm -rf build/res-root && cp -r build/root build/res-root && rm build/res-root/arcane/system/appearance.txt
 jfs/target/release/mkjfs build/resolution-disk.img build/res-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=virtio BOOT_EXTRA="-m 112" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
-  $(mouse 785,755 click pause1 250,218 click pause1 568,317 click click click click click 820,317 click 640,400) pause2 shot:res-no \
-  $(mouse 740,317 click click 820,317 click) until:1440x900:now pause3 shot:res-glass
+BOOT_VGA=virtio BOOT_EXTRA="-m 100" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
+  $(mouse 302,782 click pause1 250,218 click pause1 568,317 click click click click click 820,317 click 640,400) pause2 shot:res-no \
+  $(mouse 740,317 click click 820,317 click) until:1440x900:now pause3 shot:res-neko
 serial_has resolution-low "screen: not 2560x1440: not enough memory for that size"
 serial_has resolution-low "screen: 1440x900 now"
 shot_size res-no 1280 800
-shot_size res-glass 1440 900
+shot_size res-neko 1440 900
 rm -rf build/res-root
 for f in resolution resolution-sleep resolution-std resolution-low; do
   if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
@@ -904,7 +904,7 @@ for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,407 click pause1 931,407 click pa
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/arcane.img settings-huge \
   $(mouse 302,782 click pause1 $turns)
 serial_has settings-huge "wallpaper: /arcane/home/pictures/huge.bmp: the picture is too big"
-serial_has settings-huge "jyu: ready"
+serial_has settings-huge "terminal: ready"
 serial_has settings-huge "wallpaper: /arcane/home/pictures/dots.png (320x200)"
 serial_has settings-huge "settings: accent e8331c, wallpaper /arcane/home/pictures/dusk.jpg"
 for s in settings settings2 settings-huge; do
@@ -922,11 +922,11 @@ serial_has uefi "arcane-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
 serial_has uefi "disk: in memory, $(disk_files) files (changes are lost at power off)"
-serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has uefi "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 54486a
 pixel uefi 300 57 54486a
-pixel uefi 40 763 48b4dc
+pixel uefi 40 763 dbc46a
 if grep -q "jinxed panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
 # iso-cd, iso-usb: build/arcane.iso as a CD and as a USB stick (xHCI), with
@@ -936,7 +936,7 @@ for how in cd usb; do
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "arcane-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
-  serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  serial_has "iso-$how" "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 54486a
 done
 # The same on a BIOS: the desktop at once, on a screen of the VBE's.
@@ -946,7 +946,7 @@ for how in cd usb; do
   serial_has "bios-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
   serial_has "bios-$how" "installer: none, this PC did not start with UEFI"
   serial_has "bios-$how" "screen: 1280x800"
-  serial_has "bios-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  serial_has "bios-$how" "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "bios-$how" 640 764 54486a
 done
 
@@ -955,7 +955,7 @@ done
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
   boot build/arcane.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 0 hubs"
-serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 161020
 
 # usb-hub: the keyboard and the mouse behind a hub, and the mouse behind a
@@ -965,7 +965,7 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=
   -device usb-kbd,bus=xhci.0,port=2.1 -device usb-hub,bus=xhci.0,port=2.3 -device usb-mouse,bus=xhci.0,port=2.3.4" \
   BOOT_VGA=std boot build/arcane.img usb-hub $(keys "ls") $(mouse 40,780 click shot:usb-hub-menu)
 serial_has usb-hub "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 2 hubs"
-serial_has usb-hub ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb-hub "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-hub-menu 200 319 161020
 
 # usb-hotplug: nothing plugged in at boot; then a keyboard types, is taken
@@ -980,7 +980,7 @@ BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id
 serial_has usb-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs"
 serial_has usb-hotplug "usb: port 5: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-hotplug "usb: port 5 unplugged"
-serial_has usb-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb-hotplug "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has usb-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hotplug "usb: port 7: 0 keyboards, 1 mice, 0 hubs"
 pixel usb-hotplug-menu 200 319 161020
@@ -1001,7 +1001,7 @@ BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id
 serial_has usb-hub-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 1 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1 unplugged"
-serial_has usb-hub-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb-hub-hotplug "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has usb-hub-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hub-hotplug "usb: port 6.4: 0 keyboards, 1 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.2: 1 keyboards, 0 mice, 0 hubs"
@@ -1043,9 +1043,9 @@ BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/stick-disk.img BOOT_EXTRA="-machin
   $(keys "clear" "set CITY=Kyoto" "echo Hello from %CITY%, \$USER" "export DAY=\"a fine day\"" "echo \${DAY} in ~" \
     "cd /arcane/usb/usb0" "cd -" "cat nothing" "echo \$?" "echo it is" "!!" "date" "whoami") \
   pause1 vga:usb-stick-vars \
-  $(keys "clear" "cp notes.txt /arcane/usb/usb0/tabi.jx" "cp /arcane/system/programs/tabi.jx /arcane/usb/usb0" \
-    "cp /arcane/usb/usb0/tabi.jx back.jx" "rm back.jx") pause3 \
-  $(keys "cp -r /arcane/system/blocker /arcane/usb/usb0/a && cp -r /arcane/usb/usb0/a /arcane/usb/usb0/b; echo not this") ctrl-c pause1 $(keys "echo still here") \
+  $(keys "clear" "cp notes.txt /arcane/usb/usb0/store.jx" "cp /arcane/system/programs/store.jx /arcane/usb/usb0" \
+    "cp /arcane/usb/usb0/store.jx back.jx" "rm back.jx") pause3 \
+  $(keys "cp -r /arcane/system/icons /arcane/usb/usb0/a && cp -r /arcane/usb/usb0/a /arcane/usb/usb0/b; echo not this") ctrl-c pause1 $(keys "echo still here") \
   pause1 vga:usb-stick-stop mon:device_del:s1 pause2 $(keys "ls /arcane/usb" "ls /arcane/usb/usb0") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /arcane/usb" "cat /arcane/usb/usb1/hello.txt" \
     "cd /arcane/usb/usb1" "run /arcane/system/mv hello.txt Hello.Txt" "cat Hello.Txt")
@@ -1072,7 +1072,7 @@ screen_has usb-stick-copy "summer"
 screen_has usb-stick-copy "notes-of-my-trip.txt"
 screen_has usb-stick-copy "Bye now"
 serial_has usb-stick "notes.txt  pics/  pictures/"
-screen_has usb-stick-copy ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+screen_has usb-stick-copy "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 if command -v mtype >/dev/null 2>&1; then
   if MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::notes.txt | cmp -s - root/arcane/home/notes.txt && [ "$(MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::bye.txt)" = "Bye now" ]; then echo "PASS [usb-stick] copied and moved onto the stick"
   else echo "FAIL [usb-stick] not copied or moved onto the stick"; ok=0; fi
@@ -1097,7 +1097,7 @@ else echo "FAIL [usb-stick] date"; ok=0; fi
 # Ctrl+C on the USB keyboard stops (with the rest of its line), leaving
 # the stick sound (fsck.fat above).
 if command -v mtype >/dev/null 2>&1; then
-  if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/stick.img ::tabi.jx - | cmp -s - build/root/arcane/system/programs/tabi.jx; then echo "PASS [usb-stick] a large file copied over a small one"
+  if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/stick.img ::store.jx - | cmp -s - build/root/arcane/system/programs/store.jx; then echo "PASS [usb-stick] a large file copied over a small one"
   else echo "FAIL [usb-stick] the large file is not the same"; ok=0; fi
 fi
 screen_has usb-stick-stop "jsh: stopped"
@@ -1120,7 +1120,7 @@ python3 tools/sparse.py unpack jinxed/src/fat/fixtures/exfat.sparse build/exfat.
 BOOT_TIMEOUT=240 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
   -drive if=none,id=stick,format=raw,file=build/exfat.img" \
   boot build/arcane.img usb-exfat pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
-  $(keys "cd /arcane/usb/usb0" "ls" "cat hello.txt" "ls photos" "cp /arcane/system/programs/tabi.jx browser.jx" "echo from arcane > note.txt" "add note.txt twice" \
+  $(keys "cd /arcane/usb/usb0" "ls" "cat hello.txt" "ls photos" "cp /arcane/system/programs/store.jx browser.jx" "echo from arcane > note.txt" "add note.txt twice" \
     "make trip" "mv note.txt trip/a-longer-name-than-before.txt" "cat trip/a-longer-name-than-before.txt" "rm big.bin" "cp -r trip /arcane/home" "ls /arcane/home/trip" "ls") \
   pause3 shot:usb-exfat pause1 mon:device_del:s1 pause2 $(keys "ls /arcane/usb")
 serial_has usb-exfat "usb: usb0 is exFAT, in /arcane/usb/usb0"
@@ -1198,7 +1198,7 @@ BOOT_MENU="down down down ret" boot build/arcane.img kumi-check
 serial_has kumi-check "kumi: check the disk"
 serial_has kumi-check "folders, "
 serial_has kumi-check "KiB read: all readable"
-serial_has kumi-check "jyu: ready"
+serial_has kumi-check "terminal: ready"
 BOOT_MENU="up ret" boot build/arcane.img kumi-reboot
 serial_has kumi-reboot "kumi: reboot"
 if grep -q "arcane 0.1" build/kumi-reboot.serial 2>/dev/null; then echo "FAIL [kumi-reboot] jinxed started"; ok=0
@@ -1326,7 +1326,7 @@ BOOT_DISK=build/files-disk.img boot build/arcane.img files $(keys \
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
-serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/"
+serial_has files "box/  chime.wav  documents/  downloads/  notes.txt  pictures/"
 serial_has files "disk: $(($(disk_mib) * 1024)) KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/arcane.img persist $(keys "cat box/note.txt")
@@ -1554,7 +1554,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
 ' build/music-root/arcane/home/music/a.wav
 for e in mp3 ogg flac; do cp "jaudio/tests/fixtures/tagged.$e" "build/music-root/arcane/home/music/more/$e.$e"; done
 head -c 3000 /dev/urandom > build/music-root/arcane/home/music/more/bad.mp3
-for look in glass classic; do
+for look in neko classic; do
   echo "style $look" > build/music-root/arcane/system/appearance.txt
   rm -f "build/music-$look.img"
   jfs/target/release/mkjfs "build/music-$look.img" build/music-root >/dev/null
@@ -1562,7 +1562,7 @@ done
 for look in "" classic; do
   n=music${look:+-$look}
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-neko}.img boot build/arcane.img "$n" \
     $(keys "go music") pause4 "shot:$n-list" home ret pause8 \
     home ret pause1 audioplay pause1 audioplay pause0.5 alt-tab pause0.5 audiostop pause1 "shot:$n-behind" \
     alt-tab pause1 r r end up ret pause1 spc pause1 "shot:$n-held"
@@ -1575,7 +1575,7 @@ done
 for look in "" classic; do
   n=monitor${look:+-$look}
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-neko}.img boot build/arcane.img "$n" \
     $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
     alt-tab pause1 $(keys "tasks" "echo only these" "cat .music/settings.txt") pause1
   same_box "$n-all" "$n-ask" 220 525 300 70 not
@@ -1587,7 +1587,7 @@ done
 for look in "" classic; do
   n=calc${look:+-$look}
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-neko}.img boot build/arcane.img "$n" \
     $(keys "go calc") pause4 $(keys "0.1+0.2" "*7/3" "sqrt(2)") 2 shift-equal 2 pause1 "shot:$n" shift-slash ret pause1 "shot:$n-wrong" \
     esc $(keys "19.99*3") ctrl-c alt-tab pause1 e c h o spc ctrl-shift-v ret pause1
   serial_has "$n" "echo 59.97"
@@ -1765,7 +1765,7 @@ done
 n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/linux-procs.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
 if [ "$n" = 2 ]; then echo "PASS [linux-procs] no task left behind"
 else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok=0; fi
-serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/"
+serial_has linux-procs "chime.wav  documents/  downloads/  linux/  notes.txt  pictures/"
 if grep -q "jinxed panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
 # linux-gnu: programs built against glibc (the GNU C library) as most
@@ -1863,22 +1863,6 @@ if [ -f build/linux-tests/wltest ]; then
   if [ "$n" = 1 ]; then echo "PASS [wayland] no client left behind"
   else echo "FAIL [wayland] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
   if grep -q "jinxed panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
-  # The browser from the menu, where jifox is on the disk (the test client in
-  # its place, its window 4 s late): it comes in front, jsh goes on working,
-  # and a second click brings its window back instead of starting another.
-  mkdir -p build/linux-root/arcane/linux/usr/bin
-  cp build/linux-tests/wltest build/linux-root/arcane/linux/usr/bin/jifox
-  jfs/target/release/mkjfs build/jifox-test-disk.img build/linux-root >/dev/null
-  rm build/linux-root/arcane/linux/usr/bin/jifox
-  # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/jifox-test-disk.img boot build/arcane.img wayland-jifox \
-    $(mouse 40,780 click 100,558 click pause8 a 40,780 click 60,657 click pause1 40,780 click 100,558 click pause5 b q)
-  for line in "jsh> go /arcane/linux/usr/bin/jifox" "wl: key 30 down" "wl: keys gone" "wl: key 48 down"; do
-    serial_has wayland-jifox "$line"
-  done
-  n=$(grep -c "^wl: connected" build/wayland-jifox.serial)
-  if [ "$n" = 1 ]; then echo "PASS [wayland-jifox] started once"
-  else echo "FAIL [wayland-jifox] started $n times"; ok=0; fi
   # The French layout: its own keymap, with AltGr as its third level. (The
   # keys are QEMU's, US ones: z types w.)
   printf 'region 1\nkeyboard fr\n' > build/linux-root/arcane/system/region.txt
@@ -2130,17 +2114,17 @@ pixel lock-menu 830 230 261c38
 BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/arcane.img lock2 $new ret pause4 $(keys "whoami")
 serial_has lock2 "login: ok"
 serial_has lock2 "jsh> whoami"
-# In glass, with a window that goes on changing half under the panel.
-printf 'style glass\n' > build/login-root/arcane/system/appearance.txt
-rm -f build/lock-glass-disk.img
-jfs/target/release/mkjfs build/lock-glass-disk.img build/login-root >/dev/null
+# In the neko look, with a window that goes on changing half under the panel.
+printf 'style neko\n' > build/login-root/arcane/system/appearance.txt
+rm -f build/lock-neko-disk.img
+jfs/target/release/mkjfs build/lock-neko-disk.img build/login-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lock-glass-disk.img boot build/arcane.img lock-glass $(keys "arcane-test") pause4 \
-  $(keys "go monitor") pause4 shot:lock-glass-open meta_l-l pause1 shot:lock-glass-1 pause5 shot:lock-glass-2
-serial_has lock-glass "login: locked"
-same_box lock-glass-open lock-glass-1 830 230 350 340 not
-same_box lock-glass-1 lock-glass-2 0 40 1280 760
-if grep -q "jinxed panic" build/lock.serial build/lock-glass.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lock-neko-disk.img boot build/arcane.img lock-neko $(keys "arcane-test") pause4 \
+  $(keys "go monitor") pause4 shot:lock-neko-open meta_l-l pause1 shot:lock-neko-1 pause5 shot:lock-neko-2
+serial_has lock-neko "login: locked"
+same_box lock-neko-open lock-neko-1 830 230 350 340 not
+same_box lock-neko-1 lock-neko-2 0 40 1280 760
+if grep -q "jinxed panic" build/lock.serial build/lock-neko.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
 fi
 
 # partition: the disk of an installed arcane, an MBR with the EFI partition
@@ -2191,8 +2175,8 @@ serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
 serial_has install "installer: done"
-pixel install-disk 991 478 48b4dc
-pixel install-done 991 478 48b4dc
+pixel install-disk 991 478 dbc46a
+pixel install-done 991 478 dbc46a
 if grep -q "arcane-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
@@ -2212,33 +2196,30 @@ BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed2 $(keys "
   $(keys "cat /arcane/home/p.txt")
 serial_has installed2 "kept"
 
-# install-glass: the same install and login as they come, in liquid glass, by
-# the mouse where it can, then closed by the red light: its shots are to be
-# looked at too (build/ig-*.ppm).
+# install-neko: the same install and login as they come, in the neko look,
+# by the mouse where it can, then closed: its shots are to be looked at too (build/ig-*.ppm).
 rm -rf build/ig-root && cp -r build/root build/ig-root && rm build/ig-root/arcane/system/appearance.txt
 password="a r c a n e minus t e s t"
-rm -f build/ig-disk.img build/target-glass.img && truncate -s 128M build/target-glass.img
+rm -f build/ig-disk.img build/target-neko.img && truncate -s 128M build/target-neko.img
 jfs/target/release/mkjfs build/ig-disk.img build/ig-root >/dev/null
 python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img build/iso.bin build/mbr.bin
 # shellcheck disable=SC2046,SC2086
-BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-glass.img,if=ide,index=1" \
-  boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click a r i tab $password tab a b c \
-    shot:ig-account ret pause1 shot:ig-wrong $password ret until:region:saved pause1 shot:ig-going until:done pause3 shot:ig-done 284,171 click pause3)
-serial_has install-glass "installer: done"
-serial_has install-glass "installer: closed"
-# The step chosen, in the list at the left; the light, the red word.
-for n in region:0 disk:1 account:2 going:3 done:4; do pixel_near "ig-${n%:*}" 390 $((236 + 34 * ${n#*:})) 327d97; done
-pixel ig-done 284 171 ff5f57
-pixel ig-going 284 171 65708f
+BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-neko.img,if=ide,index=1" \
+  boot build/arcane.img install-neko right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click a r i tab $password tab a b c \
+    shot:ig-account ret pause1 shot:ig-wrong $password ret until:region:saved pause1 shot:ig-going until:done pause3 shot:ig-done 1008,165 click pause3)
+serial_has install-neko "installer: done"
+serial_has install-neko "installer: closed"
+# The step chosen, in the list at the left.
+for n in region:0 disk:1 account:2 going:3 done:4; do pixel_near "ig-${n%:*}" 390 $((236 + 34 * ${n#*:})) dbc46a; done
 # shellcheck disable=SC2046
-BOOT_TARGET=build/target-glass.img BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img login-glass \
+BOOT_TARGET=build/target-neko.img BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img login-neko \
   shot:ig-login x ret pause3 shot:ig-login-wrong $(keys "arcane-test") pause4 $(keys "cat /arcane/system/region.txt")
-serial_has login-glass "login: wrong password"
-serial_has login-glass "login: ok"
-serial_has login-glass "language french"
-if grep -q "jinxed panic\|^glass: \|installer: failed" build/install-glass.serial build/login-glass.serial; then
-  echo "FAIL [install-glass] a panic, no glass or a failed install"; ok=0; fi
-rm -rf build/ig-root build/ig-disk.img build/ig.iso build/target-glass.img
+serial_has login-neko "login: wrong password"
+serial_has login-neko "login: ok"
+serial_has login-neko "language french"
+if grep -q "jinxed panic\|^neko: \|installer: failed" build/install-neko.serial build/login-neko.serial; then
+  echo "FAIL [install-neko] a panic, no neko look or a failed install"; ok=0; fi
+rm -rf build/ig-root build/ig-disk.img build/ig.iso build/target-neko.img
 
 # install-update: that disk has an arcane now: the installer offers to update
 # it, with nothing to type. The account, the user's files and the region
@@ -2322,7 +2303,7 @@ cp build/arcane-disk.img build/usb-files.img
 # shellcheck disable=SC2046,SC2086
 BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/arcane.img usb-files $(keys "ls")
 serial_has usb-files "disk: $(disk_mib) MiB, $(disk_files) files, on usb0"
-serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb-files "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 cp build/arcane-disk.img build/damaged.img
 printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
@@ -2631,65 +2612,6 @@ kill "${servers[@]}" 2>/dev/null
 serial_has tls-weak "tls: random numbers too weak yet (no RDRAND)"
 serial_has tls-weak "get: secure connection failed"
 
-# tabi: the web browser, on the desktop, HTTPS only. The test site
-# (tests/net/tabi) is served over TLS with the test chain (trusted through
-# certs.pem, as in tls); the page, its style sheet and the redirect load
-# over HTTPS; EasyList blocks css/ads-top.css (it would make the title
-# green) and hides .ad_banner. A plain HTTP server must get no request: an
-# http address is opened as https. A server with an expired certificate
-# gives the error page.
-rm -f build/tabi-site.log build/tabi-plain.log
-cat build/tls/leaf.pem build/tls/inter.pem > build/tls/chain.pem
-cat build/tls/expired.pem build/tls/inter.pem > build/tls/old-chain.pem
-p_site=$(free_port); p_plain=$(free_port); p_bad=$(free_port)
-python3 tests/net/tabi/server.py "$p_site" build/tabi-site.log build/tls/chain.pem "$t/leaf.key" >/dev/null 2>&1 &
-tabi_servers=($!)
-python3 tests/net/tabi/server.py "$p_plain" build/tabi-plain.log >/dev/null 2>&1 &
-tabi_servers+=($!)
-python3 tests/net/tabi/server.py "$p_bad" build/tabi-site.log build/tls/old-chain.pem "$t/expired.key" >/dev/null 2>&1 &
-tabi_servers+=($!)
-sleep 1
-# shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img tabi \
-  $(keys "run tabi 10.0.2.2:$p_site/") pause12 shot:tabi-page \
-  ctrl-l $(keys "10.0.2.2:$p_site/moved") pause4 shot:tabi-moved \
-  ctrl-l $(keys "10.0.2.2:$p_site/search?q=arcane") pause4 shot:tabi-search \
-  ctrl-l $(keys "http://10.0.2.2:$p_plain/") pause4 shot:tabi-plain \
-  ctrl-l $(keys "10.0.2.2:$p_bad/") pause4 shot:tabi-bad \
-  ctrl-l $(keys "about:search?engine=arcane&q=welcome") pause4 shot:tabi-files
-kill "${tabi_servers[@]}" 2>/dev/null
-if grep -qE "^tabi: [0-9]{6} blocker rules" build/tabi.serial; then echo "PASS [tabi] the blocker lists loaded"
-else echo "FAIL [tabi] no blocker rules"; ok=0; fi
-for line in "tabi: loaded https://10.0.2.2:$p_site/ 200" "tabi: blocked https://10.0.2.2:$p_site/css/ads-top.css" \
-  "tabi: loaded https://10.0.2.2:$p_site/second.html 200" "tabi: loaded https://10.0.2.2:$p_site/search?q=arcane 200" \
-  "tabi: picture https://10.0.2.2:$p_site/dot.svg 24x24" \
-  "tabi: failed https://10.0.2.2:$p_plain/" "tabi: failed https://10.0.2.2:$p_bad/"; do
-  serial_has tabi "$line"
-done
-for req in "GET /" "GET /style.css" "GET /moved" "GET /second.html" "GET /search?q=arcane"; do
-  if grep -qxF "$req" build/tabi-site.log; then echo "PASS [tabi] the site got '$req' over HTTPS"
-  else echo "FAIL [tabi] the site never got '$req'"; ok=0; fi
-done
-if grep -q "ads-top" build/tabi-site.log; then echo "FAIL [tabi] the blocked style sheet was fetched"; ok=0
-else echo "PASS [tabi] the blocked style sheet was never fetched"; fi
-if [ -s build/tabi-plain.log ]; then echo "FAIL [tabi] the plain HTTP server got a request"; ok=0
-else echo "PASS [tabi] the plain HTTP server got nothing"; fi
-# The title's blue comes from style.css (ads-top.css would make it green);
-# the advert's row between the paragraph and the list stays blank.
-pixel tabi-page 700 150 2050a0
-if python3 -c '
-import sys
-from PIL import Image
-p = Image.open("build/tabi-page.ppm").convert("RGB")
-sys.exit(any(p.getpixel((x, y)) != (255, 255, 255) for y in range(230, 247) for x in range(87, 1260)))'
-then echo "PASS [tabi] the advert is hidden"; else echo "FAIL [tabi] the advert shows"; ok=0; fi
-pixel tabi-bad 373 175 47b1d9
-# arcane search: the files in /arcane/home that hold the words (the list
-# system call).
-if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then echo "PASS [tabi] arcane search found files"
-else echo "FAIL [tabi] arcane search found nothing"; ok=0; fi
-if grep -q "jinxed panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
-
 # early-keys: keys typed while jinxed starts do not leave the keyboard dead
 # (text mode: the desktop's mouse start hides it). A large table, for a
 # long start.
@@ -2774,7 +2696,7 @@ jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart $(keys "run flat run portal documents/given.txt") pause4 \
   pgdn pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t pause1 shot:apart-save ret pause3 \
   $(keys "cat documents/given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
-  esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link tab ret pause4 shot:apart-tabi
+  esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link tab ret pause4 shot:apart-browser
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/apart.wav BOOT_DISK=build/apart.img boot build/arcane.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
   $(keys "ls /arcane/flat" "tasks" "run serves.jx" "run flat run loud play") pause3 $(keys "run flat run quiet play") pause2
@@ -2916,7 +2838,7 @@ BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk 
   until:ready pause3 $(keys "arcane-test") pause4 $(keys "cat /arcane/home/p.txt" "ls /arcane/system/programs")
 for s in big-jinxed big-jinxed-text big-jinxed-install big-jinxed-installed big-jinxed-update big-jinxed-updated; do
   serial_has $s "big-jinxed: 8 MiB as built"
-  serial_has $s "jyu: ready"
+  serial_has $s "terminal: ready"
   if grep -q "jinxed panic\|^panic:" build/$s.serial; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 serial_has big-jinxed "screen: 1280x800"
@@ -2956,7 +2878,7 @@ BOOT_EXTRA="-m 72" boot build/arcane.img big-jinxed-ram
 serial_has big-jinxed-ram "not enough memory: arcane needs 96 MiB"
 screen_has big-jinxed-ram "not enough memory: arcane needs 96 MiB"
 BOOT_EXTRA="-m 96" boot build/arcane.img big-jinxed-96
-serial_has big-jinxed-96 "jyu: ready"
+serial_has big-jinxed-96 "terminal: ready"
 BOOT_EXTRA="-m 128" boot build/arcane-big.img big-jinxed-128
 serial_has big-jinxed-128 "big-jinxed: 8 MiB as built"
 rm -rf build/other-esp && mkdir -p build/other-esp/EFI/BOOT build/other-esp/ARCANE
@@ -3167,7 +3089,7 @@ echo 30 > build/brightness-root/arcane/system/brightness.txt
 rm -f build/brightness*.img build/brightness*.log build/brightness*.ppm
 jfs/target/release/mkjfs build/brightness-disk.img build/brightness-root >/dev/null
 rm build/brightness-root/arcane/system/appearance.txt
-jfs/target/release/mkjfs build/brightness-glass.img build/brightness-root >/dev/null
+jfs/target/release/mkjfs build/brightness-neko.img build/brightness-root >/dev/null
 panel="-acpitable file=jinxed/src/acpi/fixtures/screen.aml -debugcon file:build"
 levels() { od -An -v -tu1 "build/$1.log" | xargs; }
 # shellcheck disable=SC2046
@@ -3184,16 +3106,16 @@ BOOT_VGA=std BOOT_DISK=build/brightness-disk.img BOOT_EXTRA="$panel/brightness2.
 if [ "$(levels brightness2)" = 50 ]; then echo "PASS [brightness2] as it was left"
 else echo "FAIL [brightness2] the levels set: $(levels brightness2), expected 50"; ok=0; fi
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_DISK=build/brightness-glass.img BOOT_EXTRA="$panel/brightness3.log" boot build/arcane.img brightness-glass \
-  meta_l-a pause1 down pause1 shot:br-glass right pause1 shot:br-glass2 esc $(keys "go settings") pause3 $(mouse 262,209 click pause1) shot:br-glass-page
-same_box br-glass br-glass2 690 130 380 60 not
-rm -rf build/brightness-root build/brightness-disk.img build/brightness-glass.img
+BOOT_VGA=std BOOT_DISK=build/brightness-neko.img BOOT_EXTRA="$panel/brightness3.log" boot build/arcane.img brightness-neko \
+  meta_l-a pause1 down pause1 shot:br-neko right pause1 shot:br-neko2 esc $(keys "go settings") pause3 $(mouse 262,209 click pause1) shot:br-neko-page
+same_box br-neko br-neko2 750 490 380 70 not
+rm -rf build/brightness-root build/brightness-disk.img build/brightness-neko.img
 
 # graphics-vmware: VMware's adapter, whose framebuffer UEFI set up: arcane
 # leaves it as it is (the driver of Intel's says no word).
-BOOT_EFI=fat BOOT_VGA=vmware BOOT_WAIT=2 boot build/arcane.img graphics-vmware until:jyu%:ready pause4 shot:vmware
+BOOT_EFI=fat BOOT_VGA=vmware BOOT_WAIT=2 boot build/arcane.img graphics-vmware until:terminal%:ready pause4 shot:vmware
 serial_has graphics-vmware "screen: 1280x800"
-colours_in vmware 970 0 310 760 232323 48b4dc c9b98f
+colours_in vmware 970 0 310 760 232323 dbc46a c9b98f
 if grep -q "left as the firmware set it" build/graphics-vmware.serial; then echo "FAIL [graphics-vmware] taken for Intel's"; ok=0
 else echo "PASS [graphics-vmware] left alone"; fi
 
@@ -3226,7 +3148,7 @@ serial_has battery "mains:   not plugged in"
 colours_in battery-mains 1093 770 83 24 ecdfd4
 same_box battery-mains battery-42 1093 770 84 24 not
 same_box battery-42 battery-low 1093 770 84 24 not
-colours_in battery-low 1093 770 83 24 48b4dc
+colours_in battery-low 1093 770 83 24 dbc46a
 # The settings' page, with the time that is left.
 same_box battery-42 battery-low-gone 420 406 500 60 not
 # The boxes: the button chosen, gone after the answer.
@@ -3496,7 +3418,7 @@ else echo "SKIP [headset] needs aplay (the part alsa)"; fi
 
 # camera: tests/usb/webcam.py plugs webcams in that QEMU has not, over
 # isochronous (with a microphone in it) and bulk transfers, in the classic
-# look and in glass: the user is asked, the picture is there and moves, the
+# look and in the neko look: the user is asked, the picture is there and moves, the
 # bar says so, a photo is saved; a Linux program as <linux/videodev2.h> has
 # it, raw and JPEG; taken out while it is on; the settings take the leave back.
 # camera-lock: off while the screen is locked, and on after. camera-text: no
@@ -3517,7 +3439,7 @@ if python3 -c "import PIL" 2>/dev/null; then
   }
   for kind in iso bulk; do
     n=camera-$kind
-    if [ $kind = iso ]; then allow=1120,733 bar="1000 768 104 28"; else allow=1120,118 bar="940 2 110 24"; rm -f build/camera-root/arcane/system/appearance.txt; fi
+    allow=1120,733 bar="960 768 160 28"; [ $kind = iso ] || rm -f build/camera-root/arcane/system/appearance.txt
     # shellcheck disable=SC2046
     camera_boot $n $kind $(mouse $(keys "run camera") until:camera.jx:asks pause2 shot:$n-ask $allow click until:camera:on pause4 shot:$n-live1 pause1 shot:$n-live2 spc pause4 shot:$n-photo \
       esc pause4 shot:$n-off $(keys "ls pictures" "run video") until:video:asks pause3 click until:video:ok pause2 \
@@ -4031,14 +3953,14 @@ old_usb() {
     boot build/arcane.img "$name" $(keys "ls") $(mouse 40,780 click "shot:$name-menu") esc pause1 \
     mon:device_del:k1 pause2 "mon:device_add:$kbd,bus=u.0,port=1,id=k2" pause2 $(keys "cat notes.txt") \
     "mon:device_add:usb-storage,bus=u.0,port=${STICK:-2.1},drive=stick,id=s1" pause4 $(keys "cat /arcane/usb/usb0/hello.txt" \
-    "cp /arcane/system/programs/tabi.jx /arcane/usb/usb0" "cp /arcane/usb/usb0/tabi.jx back.jx" "ls") pause8 mon:device_del:s1 pause2 $(keys "ls /arcane/usb")
-  serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+    "cp /arcane/system/programs/store.jx /arcane/usb/usb0" "cp /arcane/usb/usb0/store.jx back.jx" "ls") pause8 mon:device_del:s1 pause2 $(keys "ls /arcane/usb")
+  serial_has "$name" "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   serial_has "$name" "arcane is written from scratch: no Linux, Unix or BSD inside."
   serial_has "$name" "hello from a FAT stick"
   serial_has "$name" "back.jx"
   pixel "$name-menu" 200 319 161020
   if ! command -v mtype >/dev/null 2>&1; then echo "SKIP [$name] the stick is not read again: no mtools"
-  elif MTOOLS_SKIP_CHECK=1 mtype -i "build/$name.img" ::tabi.jx | cmp -s - build/root/arcane/system/programs/tabi.jx; then echo "PASS [$name] a big file is whole on the stick"
+  elif MTOOLS_SKIP_CHECK=1 mtype -i "build/$name.img" ::store.jx | cmp -s - build/root/arcane/system/programs/store.jx; then echo "PASS [$name] a big file is whole on the stick"
   else echo "FAIL [$name] the big file is not whole on the stick"; ok=0; fi
   if grep -q "jinxed panic" "build/$name.serial"; then echo "FAIL [$name] unexpected panic"; ok=0; fi
   rm -f "build/$name.img"
@@ -4468,7 +4390,7 @@ tablet() { # NAME DEVICES...
   # shellcheck disable=SC2046
   BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="$(qmp) $*" boot build/arcane.img "$name" pause1 qmp:abs=40,780 qmp:btn=left pause1 "shot:$name-menu" esc pause1 $(keys "ls")
   pixel "$name-menu" 200 319 161020
-  serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  serial_has "$name" "chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 }
 tablet usb-tablet -device usb-ehci,id=u -device usb-tablet,bus=u.0
 serial_has usb-tablet "usb: EHCI, 6 ports, 0 keyboards, 1 mice, 0 hubs"
@@ -4495,7 +4417,7 @@ printf 'hello from ext4\n' >build/ext4-files/hello.txt
 printf 'summer\n' >"build/ext4-files/photos/2026/été à Paris.txt"
 printf 'a name of many words\n' >"build/ext4-files/$(printf 'long-%.0s' $(seq 40)).txt"
 python3 -c 'import random, sys; random.seed(4); sys.stdout.buffer.write(random.randbytes(1500001))' >build/ext4-files/big.bin
-cp build/root/arcane/system/programs/tabi.jx build/ext4-files/programs/
+cp build/root/arcane/system/programs/store.jx build/ext4-files/programs/
 for i in $(seq 600); do echo "$i" >"build/ext4-files/many/note-$i.txt"; done
 mkdir -p build/ext4-files/mine/shut
 echo 'only jsh reads this' >build/ext4-files/mine/key
@@ -4559,7 +4481,7 @@ BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/ext4-disk.img BOOT_EXTRA="-machine
     "cd /arcane/usb/sata0p5" "cat hello.txt" "cat photos/2026/*" "run /arcane/system/tree /arcane/usb/sata0p5/mine" "cat mine/key") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
   $(keys "cd /arcane/usb/usb1" "ls" "cat programs/pictures/*" "cat photos/link.txt" "ls photos" "ls many | wc -w" "cat many/note-599.txt" \
-    "run same programs/tabi.jx /arcane/system/programs/tabi.jx" "cp big.bin /arcane/home" "cp -r photos /arcane/home/ph" "find /arcane/home/ph" \
+    "run same programs/store.jx /arcane/system/programs/store.jx" "cp big.bin /arcane/home" "cp -r photos /arcane/home/ph" "find /arcane/home/ph" \
     "write hello.txt no" "rm hello.txt" "make here" "mv photos ph" "cp /arcane/home/notes.txt ." "run /arcane/system/tree /arcane/usb/usb1/photos" "cat hello.txt") \
   pause3 mon:device_del:s1 pause2 $(keys "ls /arcane/usb" "cat /arcane/usb/nvme0/hello.txt" "cat hello.txt")
 serial_has ext4 "disk: sata0 partition 1 is ext4, in /arcane/usb/sata0p1 (read only)"
@@ -4694,7 +4616,7 @@ else echo "FAIL [ntfs] a disk was changed"; ok=0; fi
 if grep -q "jinxed panic" build/ntfs.serial; then echo "FAIL [ntfs] unexpected panic"; ok=0; fi
 
 # pictures: a drawing 24 groups deep as the wallpaper (the kernel's stack
-# holds), then view and tabi with a GIF, a WebP (red for a while, then blue
+# holds), then view with a GIF, a WebP (red for a while, then blue
 # for good) and an SVG; one is damaged, which harms nothing.
 rm -rf build/pics-root; cp -r build/root build/pics-root
 python3 - build/pics-root/arcane/home/pictures <<'PY'
@@ -4715,32 +4637,22 @@ deep = "<g opacity='.99' clip-path='url(#c)' stroke-dasharray='9 1'>" * 23
     "<linearGradient id='g'><stop stop-color='#fff'/><stop offset='1' stop-color='#fff'/></linearGradient></svg>")
 (to / "draw.svg").write_text(
     "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><circle cx='50' cy='50' r='50' fill='#00c000'/></svg>")
-(to / "page.html").write_text(
-    "<body style='margin:0;background:#fff'>" + "".join(f"<div><img src={n}></div>" for n in ("a.gif", "b.webp", "c.webp", "draw.svg", "bad.gif")))
 PY
-printf 'accent 48b4dc\nwallpaper /arcane/home/pictures/deep.svg\n' > build/pics-root/arcane/system/appearance.txt
+printf 'accent dbc46a\nwallpaper /arcane/home/pictures/deep.svg\n' > build/pics-root/arcane/system/appearance.txt
 jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/pics.img boot build/arcane.img pictures $(keys "run view pictures/a.gif") pause5 shot:pics-gif pause12 shot:pics-gif-end \
   esc pause1 $(keys "run view pictures/draw.svg") pause4 shot:pics-svg esc pause1 $(keys "run view pictures/bad.gif") pause3 shot:pics-bad \
-  esc pause1 $(keys "run tabi /arcane/home/pictures/page.html") pause8 shot:pics-tabi pause14 shot:pics-tabi-end
+  esc pause1 $(keys "run view pictures/c.webp") pause4 shot:pics-webp
 serial_has pictures "wallpaper: /arcane/home/pictures/deep.svg (1280x800)"
 pixel pics-gif 1240 60 204060
 pixel pics-gif 720 380 ff0000
 pixel pics-gif-end 720 380 0000ff
 pixel pics-svg 400 400 00c000
-for i in "100 140" "100 240"; do
-  # shellcheck disable=SC2086
-  pixel pics-tabi $i ff0000
-  # shellcheck disable=SC2086
-  pixel pics-tabi-end $i 0000ff
-done
-pixel pics-tabi 128 470 00c000
-serial_has pictures "tabi: picture /arcane/home/pictures/c.webp 200x100"
 if grep -q "jinxed panic\|^panic:" build/pictures.serial; then echo "FAIL [pictures] unexpected panic"; ok=0; fi
 # A wallpaper of 140 bytes that would take minutes: it is refused at start.
 echo "<svg width='64' height='40'><path stroke='red' stroke-linecap='round' stroke-width='9999' stroke-dasharray='1 0' d='M0-99999H1000000'/></svg>" > build/pics-root/arcane/home/pictures/trap.svg
-printf 'accent 48b4dc\nwallpaper /arcane/home/pictures/trap.svg\n' > build/pics-root/arcane/system/appearance.txt
+printf 'accent dbc46a\nwallpaper /arcane/home/pictures/trap.svg\n' > build/pics-root/arcane/system/appearance.txt
 jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=8 BOOT_DISK=build/pics.img boot build/arcane.img pictures-trap $(keys "run view pictures/draw.svg") pause4 shot:pics-trap
@@ -4869,9 +4781,9 @@ store_server=$!
 # asked.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store $(mouse \
-  40,780 click 450,430 click pause6 shot:store-list 300,285 click pause1 880,225 click pause15 shot:store-in \
+  40,780 click 450,430 click pause6 shot:store-list 751,228 click pause1 1020,225 click pause15 shot:store-in \
   40,780 click pause1 shot:store-menu 450,590 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
-  880,400 click 880,225 click 880,225 click pause4 340,782 click pause1 453,167 click pause1 \
+  880,400 click 1020,225 click 1020,225 click pause4 340,782 click pause1 453,167 click pause1 \
   150,782 click pause4 m y ret pause5 150,782 click p l a ctrl-o ret pause5 112,782 click) \
   $(keys "cat /arcane/system/taskbar.txt" "run flat install org.jiro.Greedy") pause8
 kill "$store_server" 2>/dev/null; wait "$store_server" 2>/dev/null
@@ -4880,9 +4792,9 @@ store_server=$!
 # Update all; Bonjour from the taskbar; Hello's page, Remove twice; the menu.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store-next $(mouse \
-  shot:store-pinned 40,780 click 450,430 click pause8 882,172 click pause12 shot:store-updated 112,782 click 640,400) \
+  shot:store-pinned 40,780 click 450,430 click pause8 1015,172 click pause12 shot:store-updated 112,782 click 640,400) \
   $(keys "ls /arcane/menu" "run flat update") pause4 $(mouse 340,782 click pause5 453,167 click pause1 \
-  378,782 click pause1 300,285 click pause1 880,225 click 880,225 click pause6 shot:store-gone 112,782 click 640,400) \
+  378,782 click pause1 751,228 click pause1 1020,225 click 1020,225 click pause6 shot:store-gone 112,782 click 640,400) \
   $(keys "echo left:" "ls /arcane/menu" "ls /arcane/flat/app" "cat /arcane/system/taskbar.txt") pause1 $(mouse 40,780 click pause1 shot:store-end)
 kill "$store_server" 2>/dev/null
 for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "window: plateforme" "window: closed" \
@@ -4891,7 +4803,7 @@ for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "w
 for line in "org.jiro.Greedy: sa nouvelle version veut aussi lire, modifier et supprimer tous vos fichiers : installez-la à nouveau pour accepter" \
   "app/org.jiro.Hello/x86_64/stable : à jour" "window: shown"; do serial_has store-next "$line"; done
 # The picture: in the list, in the menu, on the taskbar; its window.
-for at in "store-list 237 288" "store-menu 425 590" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
+for at in "store-list 751 228" "store-menu 425 590" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0
 done
@@ -5027,7 +4939,7 @@ serial_has languages2 "LANG=C.UTF-8 LANGUAGE=fr"
 if [ "$(grep -c "LANG=fr_FR.UTF-8 LANGUAGE=fr" build/languages2.serial)" = 2 ]; then echo "PASS [languages2] a locale in locale-archive is seen"
 else echo "FAIL [languages2] a locale in locale-archive is not seen"; ok=0; fi
 serial_has languages2 "language french"
-serial_has languages2 "jyu: ready - type help"
+serial_has languages2 "terminal: ready - type help"
 # French chosen in the installer, which is then closed: the live desktop's
 # programs speak it too.
 # shellcheck disable=SC2046
@@ -5206,7 +5118,7 @@ BOOT_VGA=std BOOT_EXTRA="-global PIIX4_PM.disable_s3=1" boot build/arcane.img su
   $(mouse 302,782 click pause1 290,473 click pause1 shot:suspend-none-page 840,238 click pause1 shot:suspend-none-lid 112,782 click) backspace $(keys "clear" "cat /arcane/system/power.txt") pause1
 serial_has suspend-none "no S3: only the screen goes off"
 pixel suspend-none-off 312 70 000000
-pixel suspend-none-on 312 70 48b4dc
+pixel suspend-none-on 312 70 dbc46a
 # The settings' choice for the lid is kept in power.txt.
 same_box suspend-none-page suspend-none-lid 554 224 300 28 not
 serial_has suspend-none "lid lock"
@@ -5301,14 +5213,13 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
   count wifi-sleep -ge "$(grep -c "wifi: on home (" build/wifi-sleep.serial)" 2 "times it joined"
   # The settings, in both looks: "old house" is chosen, its password typed.
   cp -r build/root build/wifi-root && rm -f build/wifi-root/arcane/system/appearance.txt
-  jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
+  jfs/target/release/mkjfs build/wifi-neko.img build/wifi-root >/dev/null
   cp build/arcane-disk.img build/wifi-classic.img
-  for look in classic glass; do
-    [ $look = glass ] && dock=785,755 || dock=302,782
+  for look in classic neko; do
     wifi_start
     # shellcheck disable=SC2046
     BOOT_VGA=std BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-$look.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img "wifi-$look" until:now:ath9k_htc pause3 \
-      $(mouse $dock click pause2 260,313 click pause6 shot:"wifi-$look-list" 700,293 click pause1) $(for k in $(keys "correct horse"); do [ "$k" = ret ] || echo "$k"; done) \
+      $(mouse 302,782 click pause2 260,313 click pause6 shot:"wifi-$look-list" 700,293 click pause1) $(for k in $(keys "correct horse"); do [ "$k" = ret ] || echo "$k"; done) \
       pause1 shot:"wifi-$look-form" ret until:gateway:10.9.0.1 pause6 shot:"wifi-$look-on"
     air_end "wifi-$look"
     serial_has "wifi-$look" "wifi: on old house (02:00:00:00:09:03, WPA2)"
@@ -5319,16 +5230,16 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
   # Without its program, the adapter says which file is missing; a card
   # jinxed has no driver for is named, with its numbers.
   rm build/wifi-root/arcane/system/firmware/htc_9271.fw
-  jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
+  jfs/target/release/mkjfs build/wifi-neko.img build/wifi-root >/dev/null
   wifi_start
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_DISK=build/wifi-glass.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh until:jyu%:ready pause4 $(mouse 785,755 click pause2 260,313 click pause2 shot:wifi-none-1) \
+  BOOT_VGA=std BOOT_DISK=build/wifi-neko.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh until:terminal%:ready pause4 $(mouse 302,782 click pause2 260,313 click pause2 shot:wifi-none-1) \
     usb:wifi=gone pause2 usb:wifi=ids:0bdab711 usb:wifi=back pause4 shot:wifi-none-2
   air_end wifi-none
   serial_has wifi-none "wifi: 0cf3:9271 needs /arcane/system/firmware/htc_9271.fw, which is not on the disk (tools/make-wifi.sh gets it)"
   serial_has wifi-none "0bda:b711"
   same_box wifi-none-1 wifi-none-2 560 180 500 200 not
-  rm -rf build/wifi-root build/wifi-disk.img build/wifi-glass.img build/wifi-classic.img
+  rm -rf build/wifi-root build/wifi-disk.img build/wifi-neko.img build/wifi-classic.img
 else
   echo "SKIP [wifi] no program for the adapter (tools/make-wifi.sh), or no Python with cryptography"
 fi
@@ -5489,7 +5400,7 @@ report_has report-jsh "address 0x2c, 400 kHz, a pin for its interrupt, controlle
 report_has report-jsh "address 0x3a, 100 kHz, interrupt 35 (level low), controller at 0xfedc4000 (Amd150): no controller answers"
 report_has report-jsh "not used: the firmware shares the bus"
 report_has report-jsh "4 keyboards, touchpads or touch screens on I2C: why is said above"
-report_has report-jsh "jyu: ready - type help"
+report_has report-jsh "terminal: ready - type help"
 report_clean report-jsh
 BOOT_VGA=std boot build/arcane.img report-none $(keys "report")
 serial_has report-none "report: no USB stick with a FAT file system"

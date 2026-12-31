@@ -305,7 +305,16 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
             }
             at.bus = sched::current_id();
         }
-        &*at
+        let at = &*at;
+        // Zen runs: both are in the same view, on the same bus, where the
+        // first can be told what to open. Others may not hand over: the end
+        // of one start would then be the end of all.
+        let zen = jfs::name(at.root()) == jinxed::launchers::BROWSER;
+        let running = all().filter(|_| zen).filter_map(|l| l.view).find(|v| v.bus != 0 && sched::slot_of(v.bus).is_some() && v.takes(at));
+        if let Some(v) = running {
+            crate::ui::joined(v.bus);
+        }
+        running.unwrap_or(at)
     };
     let mut args: [&[u8]; 256] = [b""; 256];
     let mut env: [&[u8]; 256] = [b""; 256];
@@ -357,6 +366,13 @@ pub fn in_use(folder: &str) -> bool {
 pub fn answered_by(slot: usize) -> u32 {
     let at = sched::linux_of(slot);
     if at == 0 { 0 } else { signal::lx_at(at).view.map_or(0, |v| v.bus) }
+}
+
+/// The name of the folder that the program in `slot` sees as `/`, if it is
+/// kept apart: the application's.
+pub fn app_in(slot: usize) -> Option<&'static str> {
+    let at = sched::linux_of(slot);
+    if at == 0 { None } else { signal::lx_at(at).view.map(|v| jfs::name(v.root())) }
 }
 
 /// Loads the program at `path` (its headers in `img`) in a new address
@@ -1013,7 +1029,7 @@ fn many(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Result<i64, i64> {
 }
 
 /// A system call jinxed does not have yet: `-ENOSYS`, and a line on the
-/// serial port the first time (it tells what jifox still needs).
+/// serial port the first time (it tells what programs still need).
 fn missing(lx: &mut Lx, n: u64) -> i64 {
     warn(lx, n, "");
     -abi::ENOSYS

@@ -40,7 +40,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     let line = if d.editing { accent() } else { LINE };
     c.fill(l.bar, PANEL);
     if d.editing {
-        hatch(c, l.inner());
+        hatch(c, l.inner(), HATCH);
     }
     c.fill(l.line(), line);
     arcane_button(c, d, a, l, rounded);
@@ -60,7 +60,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
 /// Edit mode: thin diagonal stripes, every 8 pixels. Stripe `k` is the
 /// pixels with x + y = k; only its piece inside `r` is drawn, so a long
 /// bar costs its area, not its length squared.
-pub(super) fn hatch(c: &mut Canvas, r: Rect) {
+pub(super) fn hatch(c: &mut Canvas, r: Rect, col: Color) {
     if r.is_empty() {
         return;
     }
@@ -75,7 +75,7 @@ pub(super) fn hatch(c: &mut Canvas, r: Rect) {
         let x0 = r.x.max(k - bottom);
         let x1 = (r.right() - 1).min(k - top);
         if x0 <= x1 {
-            c.line(x0, k - x0, x1, k - x1, HATCH);
+            c.line(x0, k - x0, x1, k - x1, col);
         }
         k += 8;
     }
@@ -272,8 +272,8 @@ fn target_name(d: &Desktop, t: Target) -> &str {
 
 /// A box drawn over the rest: shadow, border, corners.
 pub fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
-    if let Some(k) = a.glass() {
-        liquid::sheet(c, k, r, radius + 6);
+    if a.glass().is_some() {
+        neko::sheet(c, r);
         return (None, None);
     }
     let shade = shadow(c, r, d.bar.edge);
@@ -284,7 +284,7 @@ pub fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (
 }
 
 pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
-    let (dim, grey) = liquid::greys(a);
+    let (dim, grey) = neko::greys(a);
     let font = a.label();
     let r = p.rect;
     let (under, shade) = panel(c, d, a, r, POPUP_R);
@@ -297,7 +297,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
     if let Some(s) = p.sep {
         let y = p.row(s).y - POPUP_SEP + 4;
         match a.glass() {
-            Some(_) => liquid::line(c, Rect::new(r.x + 10, y, r.w - 20, 1)),
+            Some(_) => neko::line(c, Rect::new(r.x + 10, y, r.w - 20, 1)),
             None => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
         }
     }
@@ -306,7 +306,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
         let on = p.hover == Some(i);
         if on {
             match a.glass() {
-                Some(_) => liquid::row(c, row.inset(1).intersect(r.inset(5))),
+                Some(_) => neko::row(c, row.inset(1).intersect(r.inset(5))),
                 None => c.fill(row, ROW_HOVER),
             }
         }
@@ -367,7 +367,7 @@ pub fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
 pub const EDIT_ROWS: [&str; 6] = ["position", "height", "visibility", "launchers", "widgets", "corners"];
 
 pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
-    let (dim, grey) = liquid::greys(a);
+    let (dim, grey) = neko::greys(a);
     let font = a.label();
     let e: EditBox = d.edit_box();
     let r = e.0;
@@ -381,7 +381,7 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     let hint = t!("drag a launcher to move it");
     c.text(r.right() - 16 - font.width(hint), hy, hint, dim, &font);
     let line = |c: &mut Canvas, y: i32| match a.glass() {
-        Some(_) => liquid::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
+        Some(_) => neko::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
         None => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
     };
     line(c, r.y + 2 + EDIT_HEADER - 1);

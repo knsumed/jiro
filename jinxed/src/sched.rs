@@ -702,11 +702,11 @@ pub fn program_of(id: u32) -> Option<&'static str> {
 }
 
 /// True if no other live task has the running one's name, but for those that
-/// only answer for what they run apart.
+/// only wait for what they run apart.
 pub fn alone() -> bool {
     let t = table();
     let name = t.get(current()).name();
-    !t.used().any(|(s, o)| s != current() && !matches!(o.state, State::Ended(_)) && o.name() == name && !crate::lx::answers(o.id))
+    !t.used().any(|(s, o)| s != current() && !matches!(o.state, State::Ended(_)) && o.name() == name && !crate::lx::answers(o.id) && !t.used().any(|(c, o)| o.parent == s && crate::lx::answered_by(c) != 0))
 }
 
 /// Sets where the running program's FS segment starts.

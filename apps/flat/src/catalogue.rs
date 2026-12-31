@@ -4,12 +4,13 @@
 //! `/arcane/flat/catalogue`:
 //!
 //! ```text
-//! catalogue 1 COMMIT fr
-//! ID <tab> NAME <tab> SUMMARY <tab> ICON <tab> DESCRIPTION
+//! catalogue 2 COMMIT fr
+//! ID <tab> NAME <tab> SUMMARY <tab> ICON <tab> DESCRIPTION <tab> KINDS
 //! ```
 //!
 //! ICON is the hash of its picture, kept in `/arcane/flat/icons/ID` once it
-//! was wanted. A new line in DESCRIPTION is `\r`. Beside it,
+//! was wanted. A new line in DESCRIPTION is `\r`. KINDS has a letter for each
+//! of `KINDS` it is of. Beside it,
 //! `/arcane/flat/summary` is the repository's summary, for the sizes, what
 //! applications ask for, and what has a newer version.
 
@@ -28,6 +29,20 @@ type Done<T> = Result<T, String>;
 pub const FILE: &str = "/arcane/flat/catalogue";
 pub const SUMMARY: &str = "/arcane/flat/summary";
 pub const ICONS: &str = "/arcane/flat/icons";
+/// The kinds of applications (the main categories of the freedesktop menu),
+/// and the letter of each.
+pub const KINDS: [(char, &str); 10] = [
+    ('n', "Network"),
+    ('a', "AudioVideo"),
+    ('g', "Game"),
+    ('i', "Graphics"),
+    ('o', "Office"),
+    ('e', "Education"),
+    ('s', "Science"),
+    ('d', "Development"),
+    ('y', "System"),
+    ('u', "Utility"),
+];
 /// The most a description keeps, in bytes.
 const TEXT: usize = 1500;
 
@@ -39,6 +54,8 @@ pub struct Offer<'a> {
     pub summary: &'a str,
     pub icon: &'a str,
     pub text: &'a str,
+    /// The letters of its `KINDS`.
+    pub kinds: &'a str,
 }
 
 /// The applications in a catalogue.
@@ -46,7 +63,7 @@ pub fn offers(catalogue: &str) -> impl Iterator<Item = Offer<'_>> {
     catalogue.lines().skip(1).filter_map(|l| {
         let mut parts = l.split('\t');
         let mut next = || parts.next();
-        Some(Offer { id: next()?, name: next()?, summary: next()?, icon: next()?, text: next()? })
+        Some(Offer { id: next()?, name: next()?, summary: next()?, icon: next()?, text: next()?, kinds: next()? })
     })
 }
 
@@ -61,7 +78,7 @@ pub fn refresh(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
     }
     let language = menu::language(host).0;
     let commit = repo::commit(&s, "appstream2/x86_64").ok_or("the repository has no list of its applications")?;
-    let first = format!("catalogue 1 {} {language}\n", hex(&commit));
+    let first = format!("catalogue 2 {} {language}\n", hex(&commit));
     if host.read(FILE).is_some_and(|c| c.starts_with(first.as_bytes())) {
         return Ok(());
     }
@@ -122,7 +139,9 @@ fn offer(inner: &str, language: &str, has: &BTreeSet<&str>, icons: &BTreeMap<Str
         name = id.into();
     }
     let icon = icons.get(&format!("{id}.png")).map_or(String::new(), |h| hex(h));
-    let line = format!("{id}\t{name}\t{}\t{icon}\t{}\n", text("summary", &plain), text("description", &paragraphs).replace('\n', "\r"));
+    let categories: Vec<_> = all.iter().filter(|e| e.name == "categories").flat_map(|e| children(e.inner)).map(|c| c.inner.trim()).collect();
+    let kinds: String = KINDS.iter().filter(|k| categories.contains(&k.1)).map(|k| k.0).collect();
+    let line = format!("{id}\t{name}\t{}\t{icon}\t{}\t{kinds}\n", text("summary", &plain), text("description", &paragraphs).trim_end().replace('\n', "\r"));
     Some((name.to_lowercase(), line))
 }
 
