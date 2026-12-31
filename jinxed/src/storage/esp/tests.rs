@@ -18,6 +18,8 @@ struct Model {
     fifo: VecDeque<u8>,
     disk: Disk,
     count: u32,
+    /// Where in memory the transfer is.
+    at: usize,
     /// A command that waits for the memory half to start.
     waits: Option<u8>,
     resets: usize,
@@ -38,26 +40,39 @@ impl Model {
         self.regs[HAPPENED as usize] = happened;
     }
 
-    /// Moves bytes of memory in `phase`; the last of an odd number that is
-    /// cut short stays in the FIFO.
-    fn shift(&mut self, phase: u32) {
-        let mut at = u32::from_le_bytes(self.regs[DMA_AT as usize..][..4].try_into().unwrap()) - AT;
-        let mut last = 0;
+    /// Moves bytes of memory in `phase`: how many.
+    fn shift(&mut self, phase: u32) -> usize {
         let mut n = 0;
+        // What nobody dropped goes first.
+        while let Some(mut b) = self.fifo.front().copied().filter(|_| phase != 1) {
+            if !self.disk.moves(phase, &mut b) {
+                return 0;
+            }
+            self.fifo.pop_front();
+        }
         while self.count > 0 {
-            let mut b = self.mem[at as usize];
+            let mut b = self.mem[self.at];
             if !self.disk.moves(phase, &mut b) {
                 break;
             }
-            last = b;
-            self.mem[at as usize] = b;
-            at += 1;
+            self.mem[self.at] = b;
+            self.at += 1;
             n += 1;
             self.count -= 1;
         }
+        n
+    }
+
+    /// A transfer in `phase` of `n` bytes is over. If it was cut short, the
+    /// last of an odd number read is in the FIFO, or the next ones to write.
+    fn over(&mut self, phase: u32, n: usize) {
         if phase == 1 && self.count > 0 && n % 2 == 1 {
-            self.mem[at as usize - 1] = 0xEE;
-            self.fifo.push_back(last);
+            self.fifo.push_back(core::mem::replace(&mut self.mem[self.at - 1], 0xEE));
+        }
+        if phase != 1 && self.fifo.is_empty() {
+            let more = self.count.min(16) as usize;
+            self.fifo.extend(&self.mem[self.at..self.at + more]);
+            self.count -= more as u32;
         }
         self.regs[DMA_LEFT as usize..][..4].copy_from_slice(&self.count.to_le_bytes());
         self.regs[DMA_STATUS as usize] = if self.count == 0 { DMA_DONE as u8 } else { 0 };
@@ -78,14 +93,21 @@ impl Model {
                 }
                 let target = self.regs[0x7F];
                 self.disk.select(target);
-                self.shift(6);
-                self.shift_more(2);
-                self.regs[STEP as usize] = if self.count == 0 { 4 } else { 2 };
+                let told = self.shift(6);
+                let took = self.shift(2);
+                self.regs[STEP as usize] = match (told, took) {
+                    _ if self.count == 0 => 4,
+                    (0, _) => 0,
+                    (_, 0) => 2,
+                    _ => 3,
+                };
+                self.over(2, took);
                 self.say(0x18, self.count == 0);
             }
             MOVE if self.waits.is_some() => {
                 let phase = self.disk.phase().unwrap_or(9);
-                self.shift(phase);
+                let n = self.shift(phase);
+                self.over(phase, n);
                 self.say(0x10, self.count == 0);
             }
             MOVE => {
@@ -111,13 +133,6 @@ impl Model {
         }
         self.waits = None;
     }
-
-    fn shift_more(&mut self, phase: u32) {
-        let went = u32::from_le_bytes(self.regs[DMA_COUNT as usize..][..4].try_into().unwrap()) - self.count;
-        let at = u32::from_le_bytes(self.regs[DMA_AT as usize..][..4].try_into().unwrap()) + went;
-        self.regs[DMA_AT as usize..][..4].copy_from_slice(&at.to_le_bytes());
-        self.shift(phase);
-    }
 }
 
 impl Regs for Wires<'_> {
@@ -131,6 +146,7 @@ impl Regs for Wires<'_> {
             FIFO_COUNT => m.fifo.len() as u8,
             HAPPENED => {
                 m.regs[STATUS as usize] &= PHASE;
+                m.regs[STEP as usize] = 0;
                 core::mem::take(&mut m.regs[HAPPENED as usize])
             }
             _ => m.regs[at as usize],
@@ -178,7 +194,10 @@ impl Regs for Wires<'_> {
         }
         m.regs[at as usize..][..4].copy_from_slice(&v.to_le_bytes());
         match (at, v & 3, m.waits) {
-            (DMA_COMMAND, DMA_START, Some(c)) => m.command(c),
+            (DMA_COMMAND, DMA_START, Some(c)) => {
+                m.at = (u32::from_le_bytes(m.regs[DMA_AT as usize..][..4].try_into().unwrap()) - AT) as usize;
+                m.command(c);
+            }
             (DMA_COMMAND, DMA_BLAST, _) => m.regs[DMA_STATUS as usize] |= DMA_BLASTED as u8,
             _ => {}
         }
@@ -200,6 +219,7 @@ fn model(plans: Vec<Vec<Step>>) -> RefCell<Model> {
         fifo: VecDeque::new(),
         disk: Disk::new(plans),
         count: 0,
+        at: 0,
         waits: None,
         resets: 0,
         nobody: false,
@@ -256,6 +276,22 @@ fn it_asks_what_was_wrong() {
     let m = model(vec![plan(6, vec![], 2), plan(6, vec![Give(1, sense)], 0)]);
     assert_eq!(esp(&m).command(1, 0, &[0; 6], BUF, 0, false), Ok((Some(Outcome::Refused), 0)));
     assert_eq!(m.borrow().disk.taken.last().unwrap().1, [3, 0, 0, 0, SENSE_LEN as u8, 0]);
+}
+
+/// The disk ends a write, and a command, before their time: it is not reset,
+/// and is asked what was wrong.
+#[test]
+fn it_is_cut_short() {
+    let sense = vec![0x70, 0, 0xB, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let busy = |took: Vec<Step>| [vec![Take(6, 1)], took, vec![Give(3, vec![8]), Give(7, vec![0])]].concat();
+    let m = model(vec![plan(10, vec![Take(0, 1000)], 2), plan(6, vec![Give(1, sense)], 0), busy(vec![]), busy(vec![Take(2, 3)])]);
+    let c = esp(&m);
+    assert_eq!(c.command(1, 0, &[0x2A; 10], BUF, 2048, true), Ok((Some(Outcome::Again), 1000)));
+    assert_eq!(m.borrow().disk.taken.last().unwrap().1, [3, 0, 0, 0, SENSE_LEN as u8, 0]);
+    for _ in 0..2 {
+        assert_eq!(c.command(1, 0, &[0; 10], BUF, 0, false), Ok((Some(Outcome::Again), 0)));
+    }
+    assert_eq!(m.borrow().resets, 1);
 }
 
 #[test]

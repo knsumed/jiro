@@ -42,3 +42,21 @@ fn a_small_queue_has_fewer_messages() {
     assert_eq!([16, 32, 64].map(|size| slots(size, 16)), [5, 10, 16]);
     assert_eq!(slots(16, 5), 5);
 }
+
+#[test]
+fn one_that_cannot_play_does_not_race() {
+    let mut p = Pace::default();
+    assert!((0..5).all(|_| p.more()));
+    // 5 come back at once every 4 ms, for a second.
+    let mut given = 0;
+    for _ in 0..250 {
+        p.pass(192);
+        for _ in 0..5 {
+            p.back(0x8003);
+        }
+        given += (0..5).filter(|_| p.more()).count();
+    }
+    assert!((90..=100).contains(&given), "{given}");
+    p.back(OK);
+    assert!((0..5).all(|_| p.more()));
+}

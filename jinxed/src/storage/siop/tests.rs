@@ -1,4 +1,5 @@
 use core::cell::RefCell;
+use std::collections::VecDeque;
 use std::vec;
 use std::vec::Vec;
 
@@ -10,11 +11,20 @@ use crate::storage::spi::MEM_LEN;
 const AT: u32 = 0x10_0000;
 const BUF: u32 = 0x20_0000;
 
+// SIST0: a selection is done, a disk came back (both without a word), the bus
+// was reset.
+const DONE: u16 = 0x40;
+const RESELECTED: u16 = 0x10;
+const WAS_RESET: u16 = 0x02;
+
 /// A controller that runs the program, and its disk.
 struct Model {
     regs: [u8; 256],
     mem: Vec<u8>,
     buf: Vec<u8>,
+    /// What was read from memory and did not go: at the bus, and before it.
+    olf: Option<u8>,
+    fifo: VecDeque<u8>,
     disk: Disk,
     resets: usize,
     nobody: bool,
@@ -40,17 +50,38 @@ impl Model {
     }
 
     fn say(&mut self, dma: u8, bus: u16) {
-        self.regs[DSTAT as usize] = dma;
-        self.regs[SIST0 as usize..][..2].copy_from_slice(&bus.to_le_bytes());
+        // Its buffer is empty, or not; never to be taken for news.
+        self.regs[DSTAT as usize] = dma | 0x80;
+        self.note(bus);
         self.regs[ISTAT as usize] = (dma != 0) as u8 | ((bus != 0) as u8) << 1;
+    }
+
+    /// Notes what happened on the bus, with what is there already.
+    fn note(&mut self, bus: u16) {
+        self.regs[SIST0 as usize] |= bus as u8;
+        self.regs[SIST0 as usize + 1] |= (bus >> 8) as u8;
     }
 
     /// Moves what the disk wants of `n` bytes: the bytes that did not.
     fn shift(&mut self, phase: u32, n: u32, at: u32) -> u32 {
         let mut i = 0;
+        let out = matches!(phase, DATA_OUT | COMMAND | TO_DISK);
+        // What nobody dropped goes first.
+        while let Some(mut b) = self.olf.or(self.fifo.front().copied()).filter(|_| out) {
+            if !self.disk.moves(phase, &mut b) {
+                return n;
+            }
+            if self.olf.take().is_none() {
+                self.fifo.pop_front();
+            }
+        }
         while i < n {
             let mut b = *self.at(at + i);
             if !self.disk.moves(phase, &mut b) {
+                if out {
+                    self.olf = Some(b);
+                    self.fifo = (i + 1..n.min(i + 20)).map(|i| *self.at(at + i)).collect();
+                }
                 break;
             }
             *self.at(at + i) = b;
@@ -67,6 +98,7 @@ impl Model {
             self.put(DSP, pc);
             match a >> 24 {
                 0x41 => {
+                    self.note(DONE);
                     if self.nobody {
                         return self.say(0, NOBODY);
                     }
@@ -75,8 +107,13 @@ impl Model {
                 0x08..=0x0F => {
                     let rest = self.shift(a >> 24 & 7, a & 0xFF_FFFF, b);
                     if rest > 0 {
-                        self.put(DBC, rest);
-                        self.regs[DFIFO as usize] = rest as u8 & 0x7F;
+                        // Counted down as they leave memory; the buffer's
+                        // counter as they go to the bus.
+                        let at_bus = self.olf.is_some() as u32;
+                        let left = rest - at_bus - self.fifo.len() as u32;
+                        self.put(DBC, left);
+                        self.regs[DFIFO as usize] = (rest - at_bus) as u8 & 0x7F;
+                        self.regs[SSTAT0 as usize] = (at_bus as u8) << 5;
                         return self.say(0, MISMATCH);
                     }
                 }
@@ -95,7 +132,10 @@ impl Model {
                     _ => return self.say(0, 0x08),
                 },
                 0x50 => match self.disk.bus.pop_front() {
-                    Some(Return(id)) => self.regs[SSID as usize] = 0x80 | id,
+                    Some(Return(id)) => {
+                        self.note(RESELECTED);
+                        self.regs[SSID as usize] = 0x80 | id;
+                    }
                     _ => return,
                 },
                 0x58 | 0x60 | 0x7C => {}
@@ -107,11 +147,13 @@ impl Model {
 
 impl Regs for Wires<'_> {
     fn r8(&self, at: u64) -> u8 {
-        let m = self.0.borrow();
-        match self.1 {
-            true => m.mem[at as usize],
-            false if m.gone => 0xFF,
-            false => m.regs[at as usize],
+        let mut m = self.0.borrow_mut();
+        match (self.1, at) {
+            (true, _) => m.mem[at as usize],
+            _ if m.gone => 0xFF,
+            // To look at them is to clear them.
+            (_, SIST0 | 0x43 | DSTAT) => core::mem::take(&mut m.regs[at as usize]),
+            _ => m.regs[at as usize],
         }
     }
 
@@ -122,8 +164,15 @@ impl Regs for Wires<'_> {
             return;
         }
         m.regs[at as usize] = if at == CTEST3 { v & !CLEAR_FIFO } else { v };
+        if at == CTEST3 && v & CLEAR_FIFO != 0 {
+            m.fifo.clear();
+        }
+        if at == STEST3 && v & CLEAR_BUS_FIFO != 0 {
+            m.olf = None;
+        }
         if at == SCNTL1 && v & RESET_BUS != 0 {
             m.resets += 1;
+            m.say(0, WAS_RESET);
         }
     }
 
@@ -160,6 +209,8 @@ impl Regs for Wires<'_> {
 fn model(plans: Vec<Vec<Step>>) -> RefCell<Model> {
     RefCell::new(Model {
         regs: [0; 256],
+        olf: None,
+        fifo: VecDeque::new(),
         mem: vec![0; MEM_LEN as usize],
         buf: (0..4096).map(|i| i as u8).collect(),
         disk: Disk::new(plans),
@@ -204,12 +255,12 @@ fn it_reads() {
 #[test]
 fn it_writes_in_parts() {
     let middle = vec![
-        Take(DATA_OUT, 1000),
+        Take(DATA_OUT, 700),
         Give(FROM_DISK, vec![2, 4]),
         Leave,
         Return(5),
         Give(FROM_DISK, vec![0x80]),
-        Take(DATA_OUT, 1048),
+        Take(DATA_OUT, 1348),
     ];
     let m = model(vec![plan(10, middle, 0)]);
     assert_eq!(siop(&m).command(5, 0, &[0x2A; 10], BUF, 2048, true), Ok((Some(Outcome::Good), 2048)));
@@ -244,6 +295,19 @@ fn it_asks_what_was_wrong() {
     assert_eq!(c.command(1, 0, &[0; 6], BUF, 0, false), Ok((Some(Outcome::Refused), 0)));
     assert_eq!(m.borrow().disk.taken.last().unwrap().1, [3, 0, 0, 0, SENSE_LEN as u8, 0]);
     assert_eq!(c.command(1, 0, &[0; 6], BUF, 0, false), Ok((Some(Outcome::Again), 0)));
+}
+
+/// The disk ends a write, and a command, before their time.
+#[test]
+fn it_is_cut_short() {
+    let sense = vec![0x70, 0, 0xB, 0, 0, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let short = vec![Take(TO_DISK, 1), Take(COMMAND, 3), Give(STATUS_IN, vec![8]), Give(FROM_DISK, vec![0]), Leave];
+    let m = model(vec![plan(10, vec![Take(DATA_OUT, 700)], 2), plan(6, vec![Give(DATA_IN, sense)], 0), short]);
+    let c = siop(&m);
+    assert_eq!(c.command(1, 0, &[0x2A; 10], BUF, 2048, true), Ok((Some(Outcome::Again), 700)));
+    assert_eq!(m.borrow().disk.taken.last().unwrap(), &(COMMAND, vec![3, 0, 0, 0, SENSE_LEN as u8, 0]));
+    assert_eq!(c.command(1, 0, &[0; 6], BUF, 0, false), Ok((Some(Outcome::Again), 0)));
+    assert_eq!(m.borrow().resets, 1);
 }
 
 #[test]

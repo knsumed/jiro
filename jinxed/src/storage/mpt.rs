@@ -105,6 +105,9 @@ pub fn reply(v: u32) -> Reply {
     if v >> 31 != 0 { Reply::Frame(v << 1) } else { Reply::Done(v) }
 }
 
+/// In the state of a SCSI IO (MPI_SCSI_STATE_NO_SCSI_STATUS).
+const NO_STATUS: u8 = 0x04;
+
 /// A reply frame to a SCSI IO of `len` bytes: whose, the outcome (None:
 /// nothing is there), and the bytes moved.
 pub fn frame(f: &[u32; 8], len: u32, sense: &[u8]) -> (u32, Option<scsi::Outcome>, u32) {
@@ -112,6 +115,8 @@ pub fn frame(f: &[u32; 8], len: u32, sense: &[u8]) -> (u32, Option<scsi::Outcome
     // The sense is there only when it says so.
     let sense = if state & 1 != 0 { sense } else { &[] };
     let outcome = match ioc {
+        // The disk let go of the bus without a status: 0 is not "good".
+        0 | 0x40 | 0x45 if state & NO_STATUS != 0 => Some(scsi::Outcome::Again),
         // Done; recovered; done with fewer bytes.
         0 | 0x40 | 0x45 => Some(scsi::outcome(status, sense)),
         // Busy; the task was ended, or the bus reset.
@@ -148,6 +153,9 @@ mod tests {
         assert_eq!(frame(&f(0, 0, 0x40), 512, &[]).2, 512);
         assert_eq!(frame(&f(2, 1, 0), 512, &[0x70, 0, 6]).1, Some(Outcome::Again));
         assert_eq!(frame(&f(2, 0, 0), 512, &[0x70, 0, 6]).1, Some(Outcome::Failed), "no sense given");
+        for ioc in [0, 0x40, 0x45] {
+            assert_eq!(frame(&f(0, 4, ioc), 512, &[]).1, Some(Outcome::Again), "no status");
+        }
         assert_eq!(frame(&f(0, 0, 0x43), 512, &[]).1, None);
         assert_eq!(frame(&f(0, 0, 0x8043), 512, &[]).1, None, "with a log entry");
         assert_eq!(frame(&f(0, 0, 0x44), 512, &[]).1, Some(Outcome::Failed));

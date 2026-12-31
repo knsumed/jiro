@@ -112,10 +112,12 @@ const STATUS_CLEAR: u16 = 0b1_1100;
 const CODEC_READY: u32 = 1 << 8;
 
 /// Analog Devices' AD1888, AD1980 and AD1985, whose green jack may be wired
-/// to what they take for the headphones: that, and the line, get the front
-/// pair, and the surround volume is theirs.
+/// to what they take for the headphones or the surround pair: that gets the
+/// front pair too (HPSEL), and has the surround volume. The BSDs set LOSEL as
+/// well, which takes it from the line, where the jack may be.
 const AD198X: [u32; 3] = [0x4144_5368, 0x4144_5370, 0x4144_5375];
-const AD_FRONT: u16 = 0x0400 | 0x0020;
+const AD_HPSEL: u16 = 0x0400;
+const AD_LOSEL: u16 = 0x0020;
 
 /// How long the codec may take to wake up, and to take a register; and a
 /// ring to stop and to reset; in µs.
@@ -203,7 +205,7 @@ impl<R: Regs> Ac97<R> {
             return None;
         }
         if AD198X.contains(&id) {
-            codec(AD_MISC, ask(AD_MISC) | AD_FRONT);
+            codec(AD_MISC, ask(AD_MISC) & !AD_LOSEL | AD_HPSEL);
             codec(SURROUND_VOLUME, 0x0000);
         }
         codec(MASTER_VOLUME, 0x0000); // 0 dB, not muted

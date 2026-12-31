@@ -193,10 +193,10 @@ fn the_right_jack() {
     assert!(m.borrow().codec.iter().all(|w| w.0 != AD_MISC && w.0 != SURROUND_VOLUME));
     let m = model();
     m.borrow_mut().regs[VENDOR as usize..][..4].copy_from_slice(&[0x44, 0x41, 0x70, 0x53]);
-    m.borrow_mut().regs[AD_MISC as usize] = 1;
+    m.borrow_mut().regs[AD_MISC as usize] = 0x21;
     assert!(start(&m, Kind::Ports).is_some());
     let m = m.borrow();
-    assert!(m.codec.contains(&(AD_MISC, 0x0421)) && m.codec.contains(&(SURROUND_VOLUME, 0)));
+    assert!(m.codec.contains(&(AD_MISC, 0x0401)) && m.codec.contains(&(SURROUND_VOLUME, 0)));
 }
 
 #[test]

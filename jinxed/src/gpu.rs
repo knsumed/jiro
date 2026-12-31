@@ -315,14 +315,20 @@ pub fn negotiate(common: Regs, want: u64) -> Option<u64> {
 impl Gpu {
     /// Looks at what the device is done with.
     fn reap(&mut self) {
-        while let Some((i, _)) = self.control.done() {
+        // A device that never stops telling must not stop jinxed here.
+        for _ in 0..QUEUE_SIZE {
+            let Some((i, _)) = self.control.done() else { break };
             // Only the start of a chain that is on its way.
             let slot = (i as usize / 3).min(SLOTS - 1);
             if i % 3 == 0 && self.slots[slot].busy {
                 self.slots[slot].busy = false;
             }
         }
-        while self.cursors.done().is_some() {}
+        for _ in 0..QUEUE_SIZE {
+            if self.cursors.done().is_none() {
+                break;
+            }
+        }
     }
 
     fn free(&self) -> usize {
