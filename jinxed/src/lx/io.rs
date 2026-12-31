@@ -27,10 +27,10 @@ pub const POLLRDHUP: i16 = 0x2000;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     pipes: [u64; 4],
-    socks: [u64; 2],
+    socks: [u64; sock::MAX / 64],
     inets: [u64; 2],
     mems: [u64; memfd::MAX / 64],
-    eps: u64,
+    eps: [u64; epoll::MAX / 64],
     events: [u64; event::MAX / 64],
     timers: [u64; event::MAX / 64],
     notify: u64,
@@ -63,7 +63,7 @@ impl Seen {
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
             Fd::Pty { id, gen, master, .. } if pty::gen_of(id) == Some(gen) => bit(&mut self.ptys[!master as usize..], id as usize),
-            Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
+            Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(&mut self.eps, id as usize),
             Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(&mut self.events, id as usize),
             Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(&mut self.timers, id as usize),
             Fd::Notify { id, gen, .. } if notify::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.notify), id as usize),
@@ -102,7 +102,7 @@ impl Seen {
         has(&self.mems, id)
     }
     pub fn ep(&self, id: usize) -> bool {
-        has(&[self.eps], id)
+        has(&self.eps, id)
     }
     pub fn event(&self, id: usize) -> bool {
         has(&self.events, id)
@@ -144,7 +144,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, queues: 0, snd: 0, drm: 0, camera: None, ptys: [0; 2],
+        pipes: [0; 4], socks: [0; sock::MAX / 64], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: [0; epoll::MAX / 64], events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, queues: 0, snd: 0, drm: 0, camera: None, ptys: [0; 2],
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {

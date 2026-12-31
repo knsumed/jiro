@@ -12,7 +12,7 @@ use super::misc::{clock_ns, counts_sleep};
 use super::{signal, Lx};
 use crate::sched;
 
-const MAX: usize = 128;
+const MAX: usize = 256;
 const SI_TIMER: i32 = -2;
 
 #[derive(Clone, Copy)]

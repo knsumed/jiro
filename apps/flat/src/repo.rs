@@ -9,7 +9,9 @@
 //!
 //! Trust: the repository's keys, which come with arcane, sign the summary;
 //! the summary gives each name its commit's SHA-256, the commit its
-//! folders', and a folder its files'. All is checked before it is written.
+//! folders', and a folder its files'. All is checked before it is written,
+//! but for large files: these while they are, and nothing stays of a version
+//! with a bad one.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
@@ -32,9 +34,9 @@ pub const FLAT: &str = "/arcane/flat";
 pub const DAMAGED: &str = "the repository sent something damaged";
 pub const UNSIGNED: &str = "the repository has no signed summary";
 /// The most one download may take, or give once unpacked.
-/// shortcut: a file is held in memory whole, packed and unpacked; past
-/// this, unpack it straight to the disk.
 const MAX: usize = 100 << 20;
+/// The largest file, once unpacked: straight to the disk (`large`).
+const MAX_FILE: u64 = 1 << 30;
 /// The most files and folders in one application or runtime.
 const MAX_THINGS: usize = 200_000;
 /// Bytes written at once: jinxed does nothing else meanwhile.
@@ -455,6 +457,39 @@ pub struct Loose {
     pub content: Vec<u8>,
 }
 
+/// A file as the repository keeps it by itself: a header, then the content,
+/// deflated.
+struct Packed<'a> {
+    size: u64,
+    /// What a link names; empty for a file.
+    to: &'a str,
+    /// Its owner, group and mode.
+    ids: &'a [u8],
+    xattrs: &'a [u8],
+    rest: &'a [u8],
+}
+
+impl<'a> Packed<'a> {
+    fn read(b: &'a [u8]) -> Done<Packed<'a>> {
+        let n = b.first_chunk().map_or(0, |n| u32::from_be_bytes(*n) as usize);
+        let (Some(head), Some(rest)) = (b.get(8..8 + n), b.get(8 + n..)) else { return Err(DAMAGED.into()) };
+        let v = Value::new("(tuuuusa(ayay))", head);
+        let (Some(size), Some(to), Some(xattrs)) = (v.at(0).and_then(|n| n.u64()), v.at(5).and_then(|s| s.str()), v.at(6))
+        else {
+            return Err(DAMAGED.into());
+        };
+        Ok(Packed { size: size.swap_bytes(), to, ids: &head[8..20], xattrs: xattrs.bytes, rest })
+    }
+
+    fn unpack(&self, hash: &Hash) -> Done<Loose> {
+        if self.size > MAX as u64 {
+            return Err(text!("it has a file of {} MB: too large for flat", self.size / 1_000_000));
+        }
+        let content = if self.to.is_empty() { inflated(self.rest, self.size as usize).ok_or(DAMAGED)? } else { self.to.as_bytes().to_vec() };
+        Ok(Loose { link: checked(hash, self.ids, self.xattrs, &content)?, content })
+    }
+}
+
 const COMMIT: &str = "(a{sv}aya(say)sstayay)";
 const TREE: &str = "(a(say)a(sayay))";
 
@@ -637,28 +672,47 @@ impl<'a> Bring<'a> {
     }
 
     fn packed(&mut self, hash: &Hash) -> Done<()> {
-        let f = self.loose(hash)?;
+        let b = self.filez(hash)?;
+        let f = match Packed::read(&b)? {
+            p if p.to.is_empty() && p.size > CHUNK as u64 => return self.large(hash, &p),
+            p => p.unpack(hash)?,
+        };
         self.place(hash, f.link, &f.content)
     }
 
     /// Downloads a file by itself: a header with its size, then its
     /// content, deflated.
     pub fn loose(&mut self, hash: &Hash) -> Done<Loose> {
+        Packed::read(&self.filez(hash)?)?.unpack(hash)
+    }
+
+    fn filez(&mut self, hash: &Hash) -> Done<Vec<u8>> {
         let name = hex(hash);
-        let b = self.get(&format!("objects/{}/{}.filez", &name[..2], &name[2..]))?.ok_or(DAMAGED)?;
-        let n = b.first_chunk().map_or(0, |n| u32::from_be_bytes(*n) as usize);
-        let (Some(head), Some(rest)) = (b.get(8..8 + n), b.get(8 + n..)) else { return Err(DAMAGED.into()) };
-        let v = Value::new("(tuuuusa(ayay))", head);
-        let (Some(size), Some(to), Some(xattrs)) = (v.at(0).and_then(|n| n.u64()), v.at(5).and_then(|s| s.str()), v.at(6))
-        else {
-            return Err(DAMAGED.into());
-        };
-        let size = size.swap_bytes();
-        if size > MAX as u64 {
-            return Err(text!("it has a file of {} MB: too large for flat", size / 1_000_000));
+        self.get(&format!("objects/{}/{}.filez", &name[..2], &name[2..]))?.ok_or(DAMAGED.into())
+    }
+
+    /// Unpacks a file to the disk a piece at a time: two copies of it do not
+    /// fit in the memory a program has.
+    fn large(&mut self, hash: &Hash, p: &Packed) -> Done<()> {
+        if p.size > MAX_FILE {
+            return Err(text!("it has a file of {} MB: too large for flat", p.size / 1_000_000));
         }
-        let content = if to.is_empty() { inflated(rest, size as usize).ok_or(DAMAGED)? } else { to.as_bytes().to_vec() };
-        Ok(Loose { link: checked(hash, &head[8..20], xattrs.bytes, &content)?, content })
+        let paths = self.files.as_mut().and_then(|f| f.remove(hash)).unwrap_or_default();
+        let (link, mut sha) = head_of(p.ids, p.xattrs, &[])?;
+        let (mut left, mut failed) = (p.size, None);
+        let whole = inflate::deflate_to(p.rest.iter().copied(), &mut alloc::vec![0; CHUNK], &mut |piece| {
+            // No more than it said, whatever it unpacks to.
+            let Some(l) = left.checked_sub(piece.len() as u64) else { return false };
+            left = l;
+            sha.update(piece);
+            failed = paths.iter().find_map(|path| self.host.append(path, piece).err().map(|code| text!("{}: {}", path, error_text(code))));
+            failed.is_none()
+        });
+        match failed {
+            Some(why) => Err(why),
+            None if whole.is_ok() && left == 0 && !link && sha.finish() == *hash => Ok(()),
+            None => Err(DAMAGED.into()),
+        }
     }
 
     /// Checks a file, and writes it everywhere it goes.
@@ -689,12 +743,22 @@ impl<'a> Bring<'a> {
 /// Is this the file `hash` names? `ids`: its owner, group and mode;
 /// `content`: what is in it, or what a link names (true: it is one).
 fn checked(hash: &Hash, ids: &[u8], xattrs: &[u8], content: &[u8]) -> Done<bool> {
+    let (link, mut sha) = head_of(ids, xattrs, content)?;
+    if !link {
+        sha.update(content);
+    }
+    if sha.finish() == *hash { Ok(link) } else { Err(DAMAGED.into()) }
+}
+
+/// Whether it is a link, and its hash up to a file's content. `to`: what a
+/// link names.
+fn head_of(ids: &[u8], xattrs: &[u8], to: &[u8]) -> Done<(bool, Sha256)> {
     let link = match u32::from_be_bytes(ids[8..12].try_into().unwrap()) & 0o170000 {
         0o100000 => false,
         0o120000 => true,
         _ => return Err(DAMAGED.into()),
     };
-    let (to, content) = if link { (content, &[][..]) } else { (&[][..], content) };
+    let to = if link { to } else { &[] };
     // Its hash is that of a header, (uuuusa(ayay)) after its size, and the
     // content.
     let mut head = Vec::from(ids);
@@ -713,8 +777,7 @@ fn checked(hash: &Hash, ids: &[u8], xattrs: &[u8], content: &[u8]) -> Done<bool>
     sha.update(&(head.len() as u32).to_be_bytes());
     sha.update(&[0; 4]);
     sha.update(&head);
-    sha.update(content);
-    if sha.finish() == *hash { Ok(link) } else { Err(DAMAGED.into()) }
+    Ok((link, sha))
 }
 
 /// True for a name that names something in its own folder.

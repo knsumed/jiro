@@ -168,7 +168,7 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
 
     // Its folder, and what programs look for in it.
     let root = format!("{FLAT}/data/{id}");
-    for f in ["app", "usr", "tmp", "etc", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "arcane/home"] {
+    for f in ["app", "usr", "tmp", "etc", "run/host", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "arcane/home"] {
         make_folders(&format!("{root}/{f}"), |p| host.make_folder(p))?;
     }
     make_folders(&format!("{root}/run/user/1000/app/{id}"), |p| host.make_folder(p))?;
@@ -192,6 +192,8 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
         (".flatpak-spawn", SPAWN),
         ("etc/passwd", "arcane:x:1000:1000:arcane:/arcane/home:/bin/sh\n"),
         ("etc/group", "arcane:x:1000:\n"),
+        // The runtime reads the system's fonts from what this names: none.
+        ("run/host/font-dirs.xml", "<?xml version=\"1.0\"?>\n<fontconfig/>\n"),
         ("etc/machine-id", "6a69726f6a69726f6a69726f6a69726f\n"),
     ];
     for (name, text) in files {
@@ -308,7 +310,6 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
         ("XDG_DATA_DIRS", "/app/share:/usr/share"),
         ("XDG_CONFIG_DIRS", "/app/etc/xdg:/etc/xdg"),
         ("container", "flatpak"),
-        ("FLATPAK_ID", id.as_str()),
     ];
     let mut all: Vec<(&str, &str)> = env.into();
     if language != "en" {

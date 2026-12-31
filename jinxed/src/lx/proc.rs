@@ -25,8 +25,10 @@ use crate::process::{self, Identity, LoadError, Space};
 use crate::sched::{self, SpawnError};
 
 /// Tasks a program kept apart may have, with its threads: it leaves some to
-/// the others.
-const APART_TASKS: usize = 160;
+/// the others. A browser has 300 with a few pages.
+fn apart_tasks() -> usize {
+    sched::most() * 5 / 8
+}
 const CLONE_VM: u64 = 0x100;
 const CLONE_FS: u64 = 0x200;
 const CLONE_SIGHAND: u64 = 0x800;
@@ -426,7 +428,7 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
     if flags & CLONE_PARENT_SETTID != 0 {
         user(lx, s.root, ptid, 4, true).ok_or(-EFAULT)?;
     }
-    if lx.view.is_some() && sched::group_size(sched::current_group()) >= APART_TASKS {
+    if lx.view.is_some() && sched::group_size(sched::current_group()) >= apart_tasks() {
         return Err(-EAGAIN);
     }
     if flags & CLONE_PIDFD != 0 {

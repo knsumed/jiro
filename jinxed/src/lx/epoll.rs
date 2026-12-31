@@ -17,7 +17,7 @@ use super::pipe::Pass;
 use super::Lx;
 use crate::{process, sched};
 
-const MAX: usize = 64;
+pub const MAX: usize = 256;
 /// Frames of a list, and as many entries as they hold.
 const FRAMES: u64 = 2;
 const ENTRIES: usize = (FRAMES * PAGE) as usize / size_of::<Entry>();

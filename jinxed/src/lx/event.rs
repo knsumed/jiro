@@ -13,7 +13,7 @@ use super::misc::{clock_ns, counts_sleep};
 use super::Lx;
 use crate::sched;
 
-pub const MAX: usize = 128;
+pub const MAX: usize = 256;
 const NONBLOCK: u64 = 0o4000;
 const CLOEXEC: u64 = 0o2000000;
 const SEMAPHORE: u64 = 1;

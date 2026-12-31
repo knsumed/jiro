@@ -25,7 +25,7 @@ use crate::{compositor, process, sched};
 
 /// Unix sockets in all (Wine's server holds one for each program and
 /// thread).
-pub const MAX: usize = 128;
+pub const MAX: usize = 256;
 const RING: usize = 16 << 10;
 const RING_PAGES: u64 = (RING as u64) / 4096;
 /// Files on their way to one socket.

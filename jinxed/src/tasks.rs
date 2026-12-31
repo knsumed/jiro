@@ -7,7 +7,7 @@
 //! never reused, so `wait 3` or `stop 3` can't reach a later program that
 //! happens to get the same slot.
 
-pub const MAX_TASKS: usize = 256;
+pub const MAX_TASKS: usize = 1024;
 
 /// A set of task slots (who waits on a pipe, a socket...).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +163,8 @@ pub struct Table {
     tasks: [Task; MAX_TASKS],
     /// Slots from here on stay free: the PC has no memory for their stacks.
     pub most: usize,
+    /// No slot from here on was ever used: the scheduler does not look there.
+    top: usize,
     next_id: u32,
     /// Tasks that waited and can go on, and did not run since.
     woken: Slots,
@@ -203,7 +205,7 @@ impl Table {
         // the devices' interrupts come there.
         let (mut on, mut allowed) = ([0; MAX_TASKS], [u64::MAX; MAX_TASKS]);
         (on[JSH], allowed[JSH]) = (1, 1);
-        Table { tasks, most: MAX_TASKS, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: 0, owed: 0, cpus: 1, on, allowed, fresh: false }
+        Table { tasks, most: MAX_TASKS, top: JSH + 1, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: 0, owed: 0, cpus: 1, on, allowed, fresh: false }
     }
 
     pub fn get(&self, slot: usize) -> &Task {
@@ -222,6 +224,7 @@ impl Table {
         t.name[..n].copy_from_slice(&name.as_bytes()[..n]);
         t.name_len = n;
         self.tasks[slot] = t;
+        self.top = self.top.max(slot + 1);
         // As the task that starts it.
         self.allowed[slot] = if parent == JSH { u64::MAX } else { self.allowed[parent] };
         Some((slot, id))
@@ -261,7 +264,7 @@ impl Table {
 
     /// The slot holding the task with this id, if it is still there.
     pub fn find(&self, id: u32) -> Option<usize> {
-        (0..MAX_TASKS).find(|&s| self.tasks[s].state != State::Free && self.tasks[s].id == id)
+        (0..self.top).find(|&s| self.tasks[s].state != State::Free && self.tasks[s].id == id)
     }
 
     /// A task that can be stopped: not jsh, not already ended.
@@ -285,7 +288,7 @@ impl Table {
 
     /// The next task `cpu` can run after `after`, in turn; `after` itself last.
     fn next_ready(&self, after: usize, cpu: usize, cur: Option<usize>) -> Option<usize> {
-        (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.can(s, cpu, cur))
+        (1..=self.top).map(|k| (after + k) % self.top).find(|&s| self.can(s, cpu, cur))
     }
 
     /// The task `cpu` runs after `cur`: jsh first (it draws the desktop and
@@ -301,7 +304,7 @@ impl Table {
             return Some(JSH);
         }
         let after = cur.unwrap_or(self.last);
-        let woken = (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| s != JSH && Some(s) != cur && self.woken.has(s) && self.can(s, cpu, cur));
+        let woken = (1..=self.top).map(|k| (after + k) % self.top).find(|&s| s != JSH && Some(s) != cur && self.woken.has(s) && self.can(s, cpu, cur));
         let early = self.owed >> cpu & 1 == 0 && woken.is_some();
         self.early = self.early & !(1 << cpu) | (early as u64) << cpu;
         let next = if early {
@@ -380,7 +383,7 @@ impl Table {
 
     /// The tasks that could run and are on no CPU.
     pub fn waiting(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..MAX_TASKS).filter(|&s| self.tasks[s].state == State::Ready && self.on[s] == 0)
+        (0..self.top).filter(|&s| self.tasks[s].state == State::Ready && self.on[s] == 0)
     }
 
     pub fn block(&mut self, slot: usize, wake: Wake) {
@@ -389,7 +392,7 @@ impl Table {
     }
 
     fn wake_if(&mut self, f: impl Fn(&Wake) -> bool) {
-        for slot in 0..MAX_TASKS {
+        for slot in 0..self.top {
             if let State::Blocked(w) = self.tasks[slot].state {
                 if f(&w) {
                     self.wake(slot);
@@ -433,14 +436,14 @@ impl Table {
             self.wake_parent(parent);
         }
         let mut collected = false;
-        for s in 0..MAX_TASKS {
+        for s in 0..self.top {
             if matches!(self.tasks[s].state, State::Blocked(w) if w.task == Some(id)) {
                 self.wake(s);
                 self.tasks[s].result = Some(outcome);
                 collected = true;
             }
         }
-        for s in 1..MAX_TASKS {
+        for s in 1..self.top {
             if s != slot && self.tasks[s].parent == slot && self.tasks[s].state != State::Free {
                 if heir != JSH {
                     self.tasks[s].parent = heir;
