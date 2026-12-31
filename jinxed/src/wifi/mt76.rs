@@ -322,6 +322,7 @@ impl Bus {
         let whom: &Mac = f.get(4..10)?.try_into().ok()?;
         let group = is_group(whom);
         // Behind a head that is not of whole words the chip wants two bytes.
+        // A guess for the MT7601U: OpenBSD never sends it such a head.
         let head = head_len(f).filter(|n| *n <= f.len())?;
         let pad = head % 4;
         let inside = (20 + f.len() + pad).next_multiple_of(4);
