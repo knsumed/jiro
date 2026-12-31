@@ -42,6 +42,8 @@ const SPIN_POLLS: u32 = (2_000 / crate::arch::pit::HZ) as u32;
 /// Between two looks for the program on the disk, and between two times that
 /// the adapter is started again after a fault.
 const RETRY_MS: u64 = 3000;
+/// How long a command or a piece of a program may take to go out.
+const PIECE_MS: u64 = 1000;
 const AGAIN_MS: u64 = 60_000;
 
 /// How long a tick may do what Realtek's chips ask for (µs): while one starts
@@ -164,6 +166,10 @@ pub struct Wifi {
     rx_head: usize,
     pages: [u64; TX / 2],
     tx: [u64; TX],
+    /// The command or the piece of a program under way: where it is in its
+    /// ring, 0 once it is out, and since when. Its memory is not touched and
+    /// the chip is not asked for anything else until then.
+    piece: Option<(u64, u64)>,
     /// A transfer failed, and when: the adapter may be on its way out.
     bad: Option<u64>,
 }
@@ -235,6 +241,11 @@ impl Wifi {
         at
     }
 
+    /// Puts a command or a piece of a program into the pipe `lane`.
+    fn give(&mut self, db: u64, lane: usize, buf: u64, len: usize) {
+        self.piece = Some((self.push(db, lane, buf, len), sched::now_ms()));
+    }
+
     /// Event `t` of its slot.
     pub fn handle(&mut self, t: &Trb) {
         if t.param == 0 {
@@ -253,7 +264,8 @@ impl Wifi {
             };
             r.1 = Some(((k as u32 + 1) * ring::PART).saturating_sub(rest));
         } else {
-            let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
+            let all = self.piece.iter_mut().map(|p| &mut p.0).chain(self.tx.iter_mut());
+            let Some(at) = all.into_iter().find(|at| **at == t.param) else { return };
             *at = 0;
         }
         if bad {
@@ -465,6 +477,7 @@ impl Xhci {
             rx_head: 0,
             pages,
             tx: [0; TX],
+            piece: None,
             bad: None,
         });
         trouble(Trouble::None);
@@ -502,7 +515,9 @@ impl Xhci {
         let last = unsafe { &mut *addr_of_mut!(AGAIN) };
         if w.kind != Kind::Ath {
             // `run` turns the chip off first. A pipe that is stuck stays so.
-            if w.bad.is_none() {
+            if w.bad.is_some() {
+                let _ = writeln!(crate::serial::Serial, "wifi: {} stays off until it is plugged in again", w.name());
+            } else {
                 w.stage = Stage::File(now + if *last != 0 && now < *last + AGAIN_MS { AGAIN_MS } else { RETRY_MS });
                 *last = now;
             }
@@ -717,6 +732,27 @@ fn talk(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &ath9k::Bus) -> bool {
     }
 }
 
+/// Whether the chip can go on: with no piece under way any more. `done` hears
+/// whether it went out. Most do at once, the others have more ticks.
+fn went(x: &mut Xhci, w: &mut Wifi, done: impl FnOnce(bool)) -> bool {
+    if w.piece.is_some_and(|p| p.0 != 0) && w.bad.is_none() {
+        x.hear(w, 1);
+    }
+    let Some((at, since)) = w.piece else { return true };
+    if at != 0 && w.bad.is_none() {
+        let now = sched::now_ms();
+        if now < since + PIECE_MS {
+            return false;
+        }
+        // It is still in the ring, with its memory, and would go out before
+        // all that comes later: the pipe is not used again.
+        w.bad = Some(now);
+    }
+    w.piece = None;
+    done(w.bad.is_none());
+    true
+}
+
 /// What a Realtek chip asks for, one thing after the other. False: it
 /// stopped.
 fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool {
@@ -725,11 +761,14 @@ fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool 
     // through the other.
     let half = |i: usize| {
         // SAFETY: the adapter's own page; nothing of it is on its way, as
-        // each request is waited for here.
+        // each request is waited for, here or by `went`.
         unsafe { &mut *((buf + i as u64 * 2048) as *mut [u8; 2048]) }
     };
     let budget = if chip.mac().is_some() { WORK_US } else { START_US };
     loop {
+        if !went(x, w, |out| chip.done(out.then_some(&[]))) {
+            return true;
+        }
         if !poll(k, w.kind) {
             return false;
         }
@@ -753,12 +792,7 @@ fn serve(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &realtek::Bus) -> bool 
             }
             Some(Op::Bulk(n)) => {
                 half(1)[..n].copy_from_slice(&k.part[..n]);
-                w.tx[0] = w.push(x.db, OUTS[0], buf + 2048, n);
-                let from = tsc();
-                while w.tx[0] != 0 && w.bad.is_none() && clock::us_since(from) < 200_000 {
-                    x.hear(w, 1);
-                }
-                chip.done((w.tx[0] == 0 && w.bad.is_none()).then_some(&[]));
+                w.give(x.db, OUTS[0], buf + 2048, n);
             }
             Some(Op::Wait(us)) => {
                 clock::delay_us(us.min(1000));
@@ -784,6 +818,9 @@ fn serve_mtk(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &mediatek::Bus) -> 
     let starts = chip.mac().is_none();
     let budget = if starts { START_US } else { WORK_US };
     loop {
+        if !went(x, w, |out| chip.done(out.then_some(&[1]))) {
+            return true;
+        }
         if starts {
             x.hear(w, 0);
             while let Some(b) = w.came(w.rx_head) {
@@ -821,18 +858,12 @@ fn serve_mtk(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &mediatek::Bus) -> 
                 chip.done(Some(&b[..b.len().min(mediatek::CHUNK)]));
             }
             Some(mediatek::Op::Send(pipe, n)) => {
-                let slot = w.tx.iter().position(|at| *at == 0);
-                let Some((i, len)) = slot.zip(mtk::pack(None, &k.part[..n], half(1))) else {
+                let Some(len) = mtk::pack(None, &k.part[..n], half(1)) else {
                     chip.done(Some(&[0]));
                     return true;
                 };
                 let lane = if pipe == Way2::Command { TELL } else { ASK };
-                w.tx[i] = w.push(x.db, lane, buf + 2048, len);
-                let from = tsc();
-                while w.tx[i] != 0 && w.bad.is_none() && clock::us_since(from) < 200_000 {
-                    x.hear(w, 1);
-                }
-                chip.done((w.tx[i] == 0 && w.bad.is_none()).then_some(&[1]));
+                w.give(x.db, lane, buf + 2048, len);
             }
             Some(mediatek::Op::Wait(us)) => {
                 clock::delay_us(us.min(1000));
@@ -855,6 +886,9 @@ fn serve_old(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &mt76::Bus) -> bool
     let budget = if chip.mac().is_some() { WORK_US } else { START_US };
     let mut spent = 0;
     loop {
+        if !went(x, w, |out| chip.done(out.then_some(&[]))) {
+            return true;
+        }
         tells(w, x.db, |b| chip.told(b));
         if !poll(k, w.kind) {
             return false;
@@ -883,19 +917,7 @@ fn serve_old(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, chip: &mt76::Bus) -> bool
             }
             Some(mt76::Op::Bulk(n)) => {
                 page[..n].copy_from_slice(&k.part[..n]);
-                let from = tsc();
-                while !w.tx.contains(&0) && w.bad.is_none() && clock::us_since(from) < 200_000 {
-                    x.hear(w, 1);
-                }
-                let Some(i) = w.tx.iter().position(|at| *at == 0) else {
-                    chip.done(None);
-                    continue;
-                };
-                w.tx[i] = w.push(x.db, ASK, buf, n);
-                while w.tx[i] != 0 && w.bad.is_none() && clock::us_since(from) < 400_000 {
-                    x.hear(w, 1);
-                }
-                chip.done((w.tx[i] == 0 && w.bad.is_none()).then_some(&[]));
+                w.give(x.db, ASK, buf, n);
             }
             Some(mt76::Op::Wait(us)) => {
                 clock::delay_us(us.min(1000));
@@ -1044,14 +1066,14 @@ fn broken(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, now: u64) {
 
 impl Xhci {
     /// The events there, for `w` too, which is taken out; with `ms`, those
-    /// to come until `w` got an answer.
+    /// to come until `w` got an answer or a piece is out.
     fn hear(&mut self, w: &mut Wifi, ms: u32) {
         self.wait(ms, None, |t| {
             if t.kind() != ring::TYPE_TRANSFER_EVENT || t.slot() != w.slot {
                 return false;
             }
             w.handle(t);
-            ms > 0 && t.endpoint() == w.lanes[TELL].dci && w.is_told()
+            ms > 0 && (t.endpoint() == w.lanes[TELL].dci && w.is_told() || w.piece.is_some_and(|p| p.0 == 0))
         });
     }
 }
