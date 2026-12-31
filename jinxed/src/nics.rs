@@ -13,6 +13,7 @@ pub mod nfe;
 pub mod pcnet;
 pub mod r8139;
 pub mod tulip;
+pub mod vge;
 pub mod vmxnet3;
 pub mod vr;
 

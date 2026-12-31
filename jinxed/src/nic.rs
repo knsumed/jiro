@@ -15,6 +15,7 @@ pub mod pcnet;
 pub mod r8139;
 pub mod r8169;
 pub mod tulip;
+pub mod vge;
 pub mod vmxnet3;
 pub mod vr;
 pub mod wires;

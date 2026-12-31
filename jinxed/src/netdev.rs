@@ -34,6 +34,7 @@ use crate::nics::bge::{self, Bge};
 use crate::nics::jme::{self, Jme};
 use crate::nics::msk::{self, Msk};
 use crate::nics::nfe::{self, Nfe};
+use crate::nics::vge::{self, Vge};
 use crate::nics::vr::{self, Vr};
 use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip::Tulip, vmxnet3::Vmxnet3};
 use crate::pci;
@@ -71,6 +72,7 @@ pub enum Card {
     Nvidia(Nfe),
     JMicron(Jme),
     Rhine(Vr),
+    Velocity(Vge),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
     /// Wi-Fi: which one and on which network, and its address.
@@ -96,6 +98,7 @@ macro_rules! driver {
             Card::Nvidia($c) => $do,
             Card::JMicron($c) => $do,
             Card::Rhine($c) => $do,
+            Card::Velocity($c) => $do,
             Card::Usb(..) => $usb,
             Card::Air(..) => $air,
         }
@@ -119,6 +122,7 @@ impl Card {
         let c = c.or_else(|| nfe::init(dev, frames, ram).map(Card::Nvidia));
         let c = c.or_else(|| jme::init(dev, frames, ram).map(Card::JMicron));
         let c = c.or_else(|| vr::init(dev, frames).map(Card::Rhine));
+        let c = c.or_else(|| vge::init(dev, frames, ram).map(Card::Velocity));
         c.or_else(|| Ne2k::init(dev, frames).map(Card::Ne2k))
     }
 
@@ -147,6 +151,7 @@ impl Card {
             Card::Nvidia(_) => "nforce",
             Card::JMicron(_) => "jmc250",
             Card::Rhine(_) => "rhine",
+            Card::Velocity(_) => "velocity",
             Card::Usb(_, _, name) => name,
             Card::Air(..) => wifi::driver(),
         }
