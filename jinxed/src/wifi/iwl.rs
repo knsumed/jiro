@@ -7,10 +7,10 @@
 //! The protection of WPA stays with the station: the card is told to leave
 //! the frames as they are, and has no key.
 //! Those of the 7000s and 8000s hear blocks of frames, two streams with two
-//! antennas (the station's `blocks` puts them in order).
+//! antennas (the station's `blocks` puts them in order), on 40 and 80 MHz of
+//! 802.11n and 802.11ac where the access point has them.
 //! shortcut: all others hear, and all send, one frame at a time (some 20
-//! Mb/s), on 20 MHz of 802.11n: blocks to send and wider channels when there
-//! is a card to try them on.
+//! Mb/s), on 20 MHz of 802.11n: that when there is a card to try it on.
 //!
 //! Written after OpenBSD's if_iwx.c and if_iwxreg.h, whose notices are:
 //!
@@ -334,6 +334,8 @@ pub struct Card<H> {
     antennas: Cell<(u8, u8)>,
     /// Of `CHANNELS`: which there are, and where one may ask.
     channels: Cell<(u64, u64)>,
+    /// And where there are 40 MHz, and 80.
+    wide: Cell<(u64, u64)>,
     goal: Cell<Option<Goal>>,
     have: Cell<Option<Goal>>,
     left: Cell<bool>,
@@ -345,6 +347,10 @@ pub struct Card<H> {
     /// It failed with an access point of 802.11n: from now on without blocks
     /// of frames and second stream, in case it was them.
     plain: Cell<bool>,
+    /// The same with a wide channel, which is tried without first.
+    narrow: Cell<bool>,
+    /// Frames that went out since one came for this PC alone, and when.
+    quiet: Cell<(u32, u64)>,
     /// It has one stream, whatever its antennas are.
     lone: Cell<bool>,
     /// The access point's last beacon: its clock, the card's, and the beacons
@@ -355,10 +361,14 @@ pub struct Card<H> {
     // Of the old ones: whether it follows a country's rules, and has 5 GHz.
     lawful: Cell<bool>,
     five: Cell<bool>,
+    /// 802.11ac.
+    ac: Cell<bool>,
     /// The number of its stay on the access point's channel.
     event: Cell<u32>,
     /// The signal, channel and time of the frame that comes next.
     last_heard: Cell<(i8, u8, u32)>,
+    /// And its speed.
+    last_speed: Cell<u32>,
     /// Where in the list of speeds it starts, the frames that went well since
     /// and those it takes for a step up; and what the card knows of it.
     pace: Cell<(u8, u8, u8)>,
@@ -378,10 +388,13 @@ struct Tally {
     lost: u32,
     /// Of the last one lost.
     status: u8,
+    /// The widest and fastest that came for this PC: width (0: 20 MHz, 1: 40,
+    /// 2: 80), streams, speed.
+    fast: (u8, u8, u8),
 }
 
 impl Tally {
-    const NONE: Tally = Tally { listened: 0, heard: 0, best: -128, damaged: 0, sent: 0, lost: 0, status: 0 };
+    const NONE: Tally = Tally { listened: 0, heard: 0, best: -128, damaged: 0, sent: 0, lost: 0, status: 0, fast: (0, 0, 0) };
 }
 
 /// A message's text.
@@ -479,6 +492,7 @@ impl<H: Host> Card<H> {
             since: Cell::new(0),
             antennas: Cell::new((1, 1)),
             channels: Cell::new((0, 0)),
+            wide: Cell::new((0, 0)),
             goal: Cell::new(None),
             have: Cell::new(None),
             left: Cell::new(false),
@@ -487,13 +501,17 @@ impl<H: Host> Card<H> {
             asked: RefCell::new(Asked { names: [(0, [0; 32]); ASK_MAX], n: 0, more: [0; 128], len: 0 }),
             blocks: [const { Cell::new(Blocks { want: None, have: None, asked: 0, told: 0 }) }; LANES],
             plain: Cell::new(false),
+            narrow: Cell::new(false),
+            quiet: Cell::new((0, 0)),
             lone: Cell::new(false),
             beacon: Cell::new((0, 0, 0, 0)),
             copy: Cell::new((0, 0)),
             lawful: Cell::new(false),
             five: Cell::new(false),
+            ac: Cell::new(false),
             event: Cell::new(0),
             last_heard: Cell::new((-100, 0, 0)),
+            last_speed: Cell::new(0),
             pace: Cell::new((0, 0, 0)),
             paced: Cell::new(0),
             tally: Cell::new(Tally::NONE),
@@ -852,7 +870,11 @@ pub async fn run<H: Host>(c: &Card<H>) {
         }
         c.fault.set(None);
         let why = c.life().await.err().unwrap_or(Stop::Off);
-        if matches!(why, Stop::Fault(_)) && c.takes_blocks() && c.goal.get().and_then(|g| g.peer).is_some_and(|p| p.ht) {
+        let peer = c.goal.get().and_then(|g| g.peer).filter(|p| matches!(why, Stop::Fault(_)) && p.ht);
+        if peer.is_some_and(|p| p.wide > 20) {
+            c.narrow.set(true);
+            c.h.say(format_args!("from now on on channels of 20 MHz"));
+        } else if c.takes_blocks() && peer.is_some() {
             c.plain.set(true);
             c.h.say(format_args!("from now on without blocks of frames and second stream"));
         }

@@ -1186,7 +1186,7 @@ fn who_has_one_on_usb() {
 /// `mt76_connac_mcu_sta_tlv` and its WTBL, for an access point with 802.11n.
 #[test]
 fn an_access_point_with_802_11n() {
-    let p = Peer { bssid: AP, aid: 1, rates: Rates { len: 1, r: [0x82; 12] }, ht: true, short_slot: true, short_preamble: true, interval: 100 };
+    let p = Peer { bssid: AP, aid: 1, rates: Rates { len: 1, r: [0x82; 12] }, ht: true, wide: 20, short_slot: true, short_preamble: true, interval: 100 };
     let mut b = [0; 256];
     let mut w = Body { b: &mut b, n: 0, full: false };
     station(&mut w, &p, 6, Bond::Taken);

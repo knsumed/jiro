@@ -40,6 +40,8 @@ pub const E_RSN: u8 = 48;
 pub const E_MORE_RATES: u8 = 50;
 pub const E_HT: u8 = 45;
 const E_HT_NOW: u8 = 61;
+pub const E_VHT: u8 = 191;
+const E_VHT_NOW: u8 = 192;
 pub const E_TIMEOUT: u8 = 56;
 pub const E_RSNX: u8 = 244;
 pub const E_VENDOR: u8 = 221;
@@ -284,6 +286,10 @@ pub struct Bss {
     /// those all its stations have to know.
     pub rates: Rates,
     pub ht: bool,
+    /// How wide its channel is, in MHz (20, 40 or 80), and whether it has
+    /// 802.11ac there.
+    pub wide: u8,
+    pub vht: bool,
     pub qos: bool,
     pub short_slot: bool,
     pub short_preamble: bool,
@@ -302,6 +308,37 @@ pub const LAST_2GHZ: u8 = 14;
 /// 1 to 54 Mb/s: all that 2.4 GHz has, before 802.11n. 5 GHz has those from
 /// the fifth on.
 pub const ALL_RATES: [u8; 12] = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
+
+/// The middle of the channel of `mhz` (40 or 80) that `channel` is a part of.
+/// They have fixed places in 5 GHz; in 2.4 GHz they would take most of it.
+pub fn middle(channel: u8, mhz: u8) -> Option<u8> {
+    let from = match channel {
+        36..=64 | 100..=144 => 36,
+        149..=177 => 149,
+        _ => return None,
+    };
+    let (at, all) = (channel - from, mhz / 5);
+    (at % 4 == 0).then(|| from + at / all * all + all / 2 - 2)
+}
+
+/// How wide the access point's channel is, and whether it speaks 802.11ac:
+/// what it says has to be a channel there is.
+fn width(list: &[u8], on: u8) -> (u8, bool) {
+    let (Some(ht), Some(now), Some(half)) = (element(list, E_HT), element(list, E_HT_NOW), middle(on, 40)) else { return (20, false) };
+    // It has 40 MHz, uses them, and the other half lies above or below.
+    let side = if half > on { 1 } else { 3 };
+    if ht[0] & 2 == 0 || now.get(1).is_none_or(|n| n & 7 != side | 4) {
+        return (20, false);
+    }
+    let vht = element(list, E_VHT).is_some_and(|v| v.len() == 12 && v[4] & 3 != 3);
+    let whole = match element(list, E_VHT_NOW) {
+        Some(&[1 | 3, at, ..]) => Some(at) == middle(on, 80),
+        // 160 MHz, as they were told of at first: 80 of them.
+        Some(&[2, at, ..]) => middle(on, 80).is_some_and(|m| m.abs_diff(at) == 8),
+        _ => false,
+    };
+    (if vht && whole { 80 } else { 40 }, vht)
+}
 
 impl Bss {
     /// A beacon or a probe answer, heard on `channel`. None if it is not the
@@ -344,6 +381,7 @@ impl Bss {
         }
         // 802.11n only goes with CCMP, or no protection.
         let ht = element(list, E_HT).is_some_and(|h| h.len() >= 26 && h[3] != 0);
+        let (wide, vht) = if ht { width(list, on) } else { (20, false) };
         let wmm = elements(list).any(|(id, b)| id == E_VENDOR && b.starts_with(&[0x00, 0x50, 0xF2, 2]) && b.len() >= 7);
         Some(Bss {
             bssid: head.third,
@@ -357,6 +395,8 @@ impl Bss {
             rsnx_raw: kept.1.unwrap_or(Kept::NONE),
             rates,
             ht: ht && wmm,
+            wide: if wmm { wide } else { 20 },
+            vht: vht && wmm,
             qos: wmm,
             short_slot: caps & 1 << 10 != 0,
             short_preamble: caps & 1 << 5 != 0,
@@ -434,6 +474,31 @@ pub(super) mod tests {
             f[n] ^= 0xFF;
             let _ = read(&f);
         }
+    }
+
+    #[test]
+    fn channels_with_their_neighbours() {
+        let all = |mhz| [36, 40, 44, 48, 64, 100, 144, 149, 161, 165].map(|c| middle(c, mhz).unwrap());
+        assert_eq!(all(40), [38, 38, 46, 46, 62, 102, 142, 151, 159, 167]);
+        assert_eq!(all(80), [42, 42, 42, 42, 58, 106, 138, 155, 155, 171]);
+        assert_eq!([0, 1, 14, 35, 38, 68, 98, 148, 178, 255].map(|c| middle(c, 80)), [None; 10]);
+        let ht = [&[0x6E, 0, 0x1B, 0xFF, 0xFF][..], &[0; 21]].concat();
+        let vht = [0x20, 0, 0, 0, 0xFA, 0xFF, 0, 0, 0xFA, 0xFF, 0, 0];
+        let wmm: (u8, &[u8]) = (E_VENDOR, &[0, 0x50, 0xF2, 2, 1, 1, 0]);
+        let wide = |on: u8, side: u8, now: &[u8]| {
+            let f = beacon(1, &[(E_SSID, b"x"), (E_RATES, &[12]), (E_HT, &ht), (E_HT_NOW, &[on, side, 0]), (E_VHT, &vht), (E_VHT_NOW, now), wmm]);
+            let b = Bss::parse(&Head::parse(&f).unwrap(), &f[24..], on, -50, 0).unwrap();
+            (b.wide, b.vht)
+        };
+        assert_eq!(wide(36, 5, &[1, 42, 0, 0, 0]), (80, true));
+        assert_eq!(wide(48, 7, &[1, 42, 50, 0, 0]), (80, true), "160 MHz, of which 80");
+        assert_eq!(wide(52, 5, &[2, 50, 0, 0, 0]), (80, true));
+        assert_eq!(wide(36, 5, &[0, 0, 0, 0, 0]), (40, true));
+        // Channels there are not, or that do not go together.
+        assert_eq!(wide(36, 5, &[1, 58, 0, 0, 0]), (40, true));
+        assert_eq!(wide(36, 7, &[1, 42, 0, 0, 0]), (20, false));
+        assert_eq!(wide(36, 1, &[1, 42, 0, 0, 0]), (20, false), "it uses 20 MHz now");
+        assert_eq!(wide(6, 5, &[1, 42, 0, 0, 0]), (20, false));
     }
 
     #[test]

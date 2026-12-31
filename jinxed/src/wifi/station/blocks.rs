@@ -11,9 +11,8 @@
 use super::*;
 
 /// The frames kept until those before them come. It has to divide 4096.
-/// shortcut: half of what 802.11n allows, 5 ms at its best speed on 20 MHz;
-/// more with wider channels.
-pub(super) const WINDOW: u16 = 32;
+/// All that 802.11n allows.
+pub(super) const WINDOW: u16 = 64;
 /// A block each for the usual priority and for one other.
 pub const LANES: usize = 2;
 /// The longest frame kept: 1500 bytes and all that goes around them. The
@@ -269,53 +268,53 @@ pub mod tests {
     #[test]
     fn in_their_order_whatever_order_they_come_in() {
         let mut w = agreed(4094);
-        let f: Vec<_> = (0..80).map(|i| numbered(&mut w, 0, 4094 + i, i)).collect();
+        let f: Vec<_> = (0..90).map(|i| numbered(&mut w, 0, 4094 + i, i)).collect();
         for i in [0, 2, 3, 3, 1, 1, 0, 5] {
             w.hear(&f[i]);
         }
         assert_eq!(numbers(&mut w), [0, 1, 2, 3]);
         // The window moves on: 4 is given up, and 5 not when it comes again.
-        w.hear(&f[36]);
+        w.hear(&f[68]);
         assert_eq!(numbers(&mut w), [5]);
         w.hear(&f[4]);
         w.hear(&f[5]);
         assert_eq!(numbers(&mut w), []);
         // Those that waited too long, and not the later one.
         w.run(LATE - 10);
-        w.hear(&f[38]);
+        w.hear(&f[70]);
         assert_eq!(numbers(&mut w), []);
         w.run(20);
-        assert_eq!(numbers(&mut w), [36]);
+        assert_eq!(numbers(&mut w), [68]);
         w.run(LATE);
-        assert_eq!(numbers(&mut w), [38]);
+        assert_eq!(numbers(&mut w), [70]);
         // Given up with a message: nothing moves back, nor for another
         // station or priority, nor by one that is cut.
-        w.hear(&f[41]);
-        w.hear(&f[42]);
-        w.hear(&bar(5, 4094 + 41));
+        w.hear(&f[73]);
+        w.hear(&f[74]);
+        w.hear(&bar(5, 4094 + 73));
         w.hear(&bar(0, 4094 + 20));
-        w.hear(&bar(0, 4094 + 41)[..19]);
-        let mut other = bar(0, 4094 + 41);
+        w.hear(&bar(0, 4094 + 73)[..19]);
+        let mut other = bar(0, 4094 + 73);
         other[9] ^= 1;
         w.hear(&other);
         assert_eq!(numbers(&mut w), []);
-        w.hear(&bar(0, 4094 + 42));
-        assert_eq!(numbers(&mut w), [41, 42]);
+        w.hear(&bar(0, 4094 + 74));
+        assert_eq!(numbers(&mut w), [73, 74]);
         // Another priority goes by itself, and to all as well.
-        w.hear(&f[45]);
+        w.hear(&f[77]);
         let voice = numbered(&mut w, 6, 9, 100);
         w.hear(&voice);
         assert_eq!(numbers(&mut w), [100]);
         // Ended: what is kept is lost, and all goes on without.
         w.manage(frame::ACTION, &OWN, &[3, 2, 0, 0, 1, 0]);
-        w.hear(&f[46]);
+        w.hear(&f[78]);
         w.run(20);
         assert!(w.air.blocks[0].is_some(), "not by the one that gets them");
         w.manage(frame::ACTION, &OWN, &[3, 2, 0, 8, 1, 0]);
         assert_eq!(w.air.blocks[0], None);
-        w.hear(&f[50]);
-        w.hear(&f[48]);
-        assert_eq!(numbers(&mut w), [50]);
+        w.hear(&f[82]);
+        w.hear(&f[80]);
+        assert_eq!(numbers(&mut w), [82]);
     }
 
     #[test]

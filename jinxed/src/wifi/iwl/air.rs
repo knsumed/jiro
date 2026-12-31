@@ -50,6 +50,10 @@ impl<H: Host> Card<H> {
                 }
                 if j.settled {
                     self.lanes().await?;
+                    let (sent, last) = self.quiet.get();
+                    if j.peer.wide > 20 && self.tally.get().fast.0 == 0 && sent >= 20 && self.now.get() > last + 5000 {
+                        self.fail("nothing comes on a wide channel");
+                    }
                 }
                 // The old ones may take a while to begin.
                 let wait = if self.old() == 0 { 200 } else { 1000 };
@@ -166,7 +170,7 @@ impl<H: Host> Card<H> {
         let low = channel <= LAST_2GHZ;
         let radio = (image.two && !low) as u32;
         if self.old() != 0 {
-            self.phy_old(CHANGE, channel, if p.ht { self.hears() } else { 1 }).await?;
+            self.phy_old(CHANGE, channel, if p.ht { self.hears() } else { 1 }, 20).await?;
         } else {
             let mut b = Body::new();
             b.words(&[0, ADD, channel as u32]).put(&[low as u8, 0, 0, 0]).words(&[radio, 0, 0, 0]);
@@ -187,7 +191,7 @@ impl<H: Host> Card<H> {
         if !self.wait(500, || self.guarded.get()).await? {
             self.h.say(format_args!("it does not say that it stays on channel {}", channel));
         }
-        self.count(|t| (t.heard, t.damaged, t.sent, t.lost, t.status) = (0, 0, 0, 0, 0));
+        self.count(|t| (t.heard, t.damaged, t.sent, t.lost, t.status, t.fast) = (0, 0, 0, 0, 0, (0, 0, 0)));
         self.joined.set(Some(j));
         self.check()
     }
@@ -222,6 +226,11 @@ impl<H: Host> Card<H> {
         let j = Joined { peer: p, ..j };
         // Its beacons say when it speaks to all.
         self.wait(300, || self.beacon.get().3 != 0).await?;
+        if p.wide > 20 {
+            self.phy_old(CHANGE, j.channel, self.hears(), p.wide).await?;
+            self.h.say(format_args!("channel {} with {} MHz", j.channel, p.wide));
+        }
+        self.quiet.set((0, 0));
         self.station(1, 0, &p).await?;
         self.mac_text(CHANGE, &j).await?;
         self.buffers(true).await?;
@@ -250,7 +259,11 @@ impl<H: Host> Card<H> {
         let Some(j) = self.joined.get() else { return Ok(()) };
         self.wait(100, || self.head.get() == self.tail.get()).await?;
         let t = self.tally.get();
-        self.h.say(format_args!("left channel {}, it was let in: {}, sent {}, {} not taken (status {:x}), heard {}, {} damaged", j.channel, j.peer.aid != 0, t.sent, t.lost, t.status, t.heard, t.damaged));
+        self.h.say(format_args!("left channel {}, it was let in: {}, sent {}, {} not taken (status {:x}), heard {}, {} damaged, the fastest with {} MHz, {} streams, speed {}", j.channel, j.peer.aid != 0, t.sent, t.lost, t.status, t.heard, t.damaged, 20 << t.fast.0, t.fast.1, t.fast.2));
+        if j.peer.aid != 0 && j.peer.wide > 20 && self.quiet.get().1 == 0 {
+            self.narrow.set(true);
+            self.h.say(format_args!("nothing came on the wide channel: from now on 20 MHz"));
+        }
         // From here on no frame is taken.
         self.joined.set(None);
         self.have.set(None);
@@ -284,7 +297,7 @@ impl<H: Host> Card<H> {
         self.binding(REMOVE, 0).await?;
         self.mac_text(REMOVE, &j).await?;
         if self.old() != 0 {
-            return self.phy_old(CHANGE, 1, 1).await;
+            return self.phy_old(CHANGE, 1, 1, 20).await;
         }
         self.ask(PHY, Body::new().words(&[0, REMOVE]).zeros(24).get()).await
     }
@@ -293,9 +306,11 @@ impl<H: Host> Card<H> {
     /// `flags`, or not.
     async fn station(&self, change: u8, flags: u32, p: &Peer) -> Did {
         const DRAIN: u32 = 1 << 12;
-        // 20 MHz, one stream; blocks of frames as they come.
+        // One stream; blocks of frames as they come.
+        // 80 MHz: 40 as well, as OpenBSD says it.
+        let flags = flags | if p.aid == 0 { 0 } else { (match p.wide { 80 => 3, 40 => 1, _ => 0 }) << 26 };
         let known = 3 << 26 | 3 << 28 | if p.ht { 0xF << 19 | 7 << 23 } else { 0 };
-        let mask = if change != 0 && p.aid == 0 || flags != 0 { DRAIN } else { known | DRAIN };
+        let mask = if change != 0 && p.aid == 0 || flags & DRAIN != 0 { DRAIN } else { known | DRAIN };
         let old = self.old() != 0;
         // Of the old ones the queue is told, and that there are no blocks of
         // frames to send.
@@ -438,6 +453,16 @@ impl<H: Host> Card<H> {
             return heard(f, signal, channel);
         }
         let Some(h) = Head::parse(f) else { return };
+        if h.is_data() && !is_group(&h.to) && self.old() != 0 {
+            self.quiet.set((0, self.now.get()));
+            let speed = self.last_speed.get();
+            let new = match (speed >> 26 & 1, speed >> 8 & 1) {
+                (1, _) => ((speed >> 11 & 3) as u8, (speed >> 4 & 3) as u8 + 1, speed as u8 & 0xF),
+                (_, 1) => ((speed >> 11 & 3) as u8, (speed >> 3 & 3) as u8 + 1, speed as u8 & 7),
+                _ => (0, 1, 0),
+            };
+            self.count(|t| t.fast = t.fast.max(new));
+        }
         if flags & 0x20 != 0 {
             // Two bytes after the head bring what follows to a multiple of 4.
             let head = h.len + if status & 0x700 == 0x200 { super::super::ccmp::BEFORE } else { 0 };
@@ -545,6 +570,7 @@ impl<H: Host> Card<H> {
         if i == self.tail.get() {
             self.since.set(self.now.get());
         }
+        self.quiet.set((self.quiet.get().0.saturating_add(h.is_data() as u32), self.quiet.get().1));
         self.head.set(i.wrapping_add(1));
         fence(Ordering::SeqCst);
         self.h.w32(WRITE_AT, (self.queue.get() as u32) << if old { 8 } else { 16 } | (self.head.get() & self.wrap()) as u32);
@@ -611,6 +637,15 @@ impl<H: Host> Radio for &Card<H> {
     fn leave(&mut self) {
         self.goal.set(None);
         self.left.set(true);
+    }
+
+    fn widest(&self, channel: u8) -> (u8, bool) {
+        let has = |all: u64| index(channel).is_some_and(|i| all >> i & 1 != 0);
+        let (half, whole) = self.wide.get();
+        if !self.takes_blocks() || self.narrow.get() || !has(half) {
+            return (20, false);
+        }
+        (if has(whole) { 80 } else { 40 }, self.ac.get())
     }
 
     fn streams(&self) -> usize {

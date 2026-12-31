@@ -423,24 +423,28 @@ impl<H: Host> Card<H> {
         self.lawful.set(regions);
         self.told_antennas(image.radio, (own[0], own[1]));
         self.five.set(kinds[0] & 2 != 0);
+        self.ac.set(kinds[0] & 1 << 3 != 0);
         // `IWM_NVM_SKU_CAP_MIMO_DISABLE`.
         self.lone.set(kinds[0] & 1 << 5 != 0);
-        self.map_old(|i| flags.get(2 * i).copied().unwrap_or(0), if chip.old == 7 { 39 } else { 51 });
+        self.map_old(|i| le16(&flags, 2 * i).unwrap_or(0), if chip.old == 7 { 39 } else { 51 });
         Ok(())
     }
 
     /// The flags of `n` channels, in the card's order.
-    fn map_old(&self, flags: impl Fn(usize) -> u8, n: usize) {
-        let (mut there, mut asks) = (0u64, 0u64);
+    fn map_old(&self, flags: impl Fn(usize) -> u16, n: usize) {
+        let (mut there, mut asks, mut wide) = (0u64, 0u64, (0u64, 0u64));
         for i in 0..n.min(CHANNELS.len()) {
             // The first ones know 68 to 96 and 169 on neither.
             let to = if n == 39 && i >= 22 { i + 8 } else { i };
             let f = flags(i);
             there |= ((f & 1) as u64) << to;
             asks |= ((f >> 3 & f & 1) as u64) << to;
+            wide.0 |= ((f >> 9 & 1) as u64) << to;
+            wide.1 |= ((f >> 9 & f >> 10 & 1) as u64) << to;
         }
         let bands = if self.five.get() { !0 } else { (1 << 14) - 1 };
         self.channels.set((there & bands, asks & bands));
+        self.wide.set(wide);
     }
 
     /// What the first run learnt: kept as the second one wants it.
@@ -486,7 +490,7 @@ impl<H: Host> Card<H> {
         let mut b = Body::new();
         b.put(&[0, 0, 0xFF, 0xFF]).words(&[4]).zeros(8).put(&[ASKER]).zeros(18).put(&[if chip.old == 7 { 0 } else { 4 }]).zeros(4).words(&[1 << ASKS_QUEUE, 0]);
         self.must(STATION, &b.get()[..self.station_len()], 1).await?;
-        self.phy_old(ADD, 1, 1).await?;
+        self.phy_old(ADD, 1, 1, 20).await?;
         if chip.old == 7 {
             self.ask(COOL, &[0; 4]).await?;
         }
@@ -501,7 +505,7 @@ impl<H: Host> Card<H> {
             self.ask(COUNTRY, Body::new().put(b"ZZ").put(&[0x10]).zeros(25).get()).await?;
             let n = self.word(12).unwrap_or(0) as usize;
             if (14..=CHANNELS.len()).contains(&n) {
-                self.map_old(|i| self.word(16 + 4 * i).unwrap_or(0) as u8, n);
+                self.map_old(|i| self.word(16 + 4 * i).unwrap_or(0) as u16, n);
             }
         }
         if chip.old != 7 {
@@ -537,8 +541,8 @@ impl<H: Host> Card<H> {
         if self.old() == 7 { 44 } else { 48 }
     }
 
-    /// The channel the card is on.
-    pub(super) async fn phy_old(&self, action: u32, channel: u8, streams: usize) -> Did {
+    /// The channel the card is on, and how wide it is (MHz).
+    pub(super) async fn phy_old(&self, action: u32, channel: u8, streams: usize, wide: u8) -> Did {
         let (send, hear) = self.antennas.get();
         let low = (channel <= LAST_2GHZ) as u8;
         let mut b = Body::new();
@@ -546,7 +550,15 @@ impl<H: Host> Card<H> {
         if self.old() == 9 {
             b.words(&[channel as u32]).put(&[low, 0, 0, 0]);
         } else {
-            b.put(&[low, channel, 0, 0]);
+            // Where the channel lies in the wide one: below its middle, next
+            // to it or further away, or above.
+            let place = match channel as i32 - frame::middle(channel, wide).filter(|_| wide > 20).unwrap_or(channel) as i32 {
+                -6 => 1,
+                2 => 4,
+                6 => 5,
+                _ => 0,
+            };
+            b.put(&[low, channel, wide / 40, place]);
         }
         b.words(&[send as u32, (hear as u32) << 1 | (streams as u32) << 10 | (streams as u32) << 12, 0, 0]);
         self.ask(PHY, b.get()).await
@@ -645,6 +657,7 @@ impl<H: Host> Card<H> {
         let (Some(clock), Some(e)) = (le32(b, 4), b.get(28..31)) else { return };
         let best = e.iter().filter(|e| **e != 0).min().map_or(-100, |e| -(*e.min(&127) as i8));
         self.last_heard.set((best, b[22], clock));
+        self.last_speed.set(le32(b, 56).unwrap_or(0));
     }
 
     /// Where the card listens next, as these want it asked for: the bytes of

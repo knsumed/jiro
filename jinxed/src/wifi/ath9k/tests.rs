@@ -80,6 +80,7 @@ const PEER: Peer = Peer {
     aid: 5,
     rates: Rates { len: 4, r: [0x96, 11, 4, 0x82, 0, 0, 0, 0, 0, 0, 0, 0] },
     ht: true,
+    wide: 20,
     short_slot: true,
     short_preamble: true,
     interval: 100,

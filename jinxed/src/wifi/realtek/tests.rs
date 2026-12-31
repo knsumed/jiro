@@ -149,7 +149,7 @@ const ALL: [Model; 6] = [Model::R92c, Model::R88e, Model::R88f, Model::R92e, Mod
 pub fn peer(ht: bool) -> Peer {
     let mut rates = Rates { len: 12, r: RATES };
     rates.r[0] |= 0x80;
-    Peer { bssid: AP, aid: 1, rates, ht, short_slot: true, short_preamble: true, interval: 100 }
+    Peer { bssid: AP, aid: 1, rates, ht, wide: 20, short_slot: true, short_preamble: true, interval: 100 }
 }
 
 #[test]

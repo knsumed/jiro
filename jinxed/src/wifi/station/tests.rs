@@ -62,6 +62,10 @@ impl Radio for Air {
         }
     }
 
+    fn widest(&self, channel: u8) -> (u8, bool) {
+        self.via.as_ref().map_or((20, false), |v| v.widest(channel))
+    }
+
     fn streams(&self) -> usize {
         self.via.as_ref().map_or(1, |v| v.streams())
     }
@@ -134,6 +138,18 @@ impl World {
     pub fn n(mut self) -> World {
         self.beacon.extend([frame::E_HT, 26, 0x2C, 0, 0x17, 0xFF, 0xFF]);
         self.beacon.extend([0; 21]);
+        self
+    }
+
+    /// And 802.11ac, on 80 MHz of which its channel (36) is the first part.
+    pub fn ac(mut self) -> World {
+        self = self.n();
+        let ht = self.beacon.len() - 26;
+        self.beacon[ht] |= 2;
+        self.beacon.extend([61, 22, 36, 5]);
+        self.beacon.extend([0; 20]);
+        self.beacon.extend([frame::E_VHT, 12, 0x20, 0, 0, 0, 0xFA, 0xFF, 0, 0, 0xFA, 0xFF, 0, 0]);
+        self.beacon.extend([192, 5, 1, 42, 0, 0, 0]);
         self
     }
 

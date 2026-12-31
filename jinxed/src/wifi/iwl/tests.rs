@@ -68,6 +68,10 @@ struct Model {
     credit: Option<usize>,
     waiting: VecDeque<Vec<u8>>,
     phy: Option<u8>,
+    /// How wide, and where in it the channel is.
+    width: (u8, u8),
+    /// What it says of the speed of what it hears.
+    speed: u32,
     mac: Option<bool>,
     bound: bool,
     station: bool,
@@ -203,6 +207,9 @@ fn allowed(i: usize) -> u8 {
     (i < 13 || (14..22).contains(&i)) as u8 | if i < 11 || (14..18).contains(&i) { 8 } else { 0 }
 }
 
+/// They have 40 and 80 MHz.
+const WIDE: u8 = 6;
+
 /// The card's stay on a channel begins (1) or ends (2).
 fn stay(what: u32) -> Vec<u8> {
     [0u32, 0, 77, 0, what, 1].iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -254,6 +261,8 @@ impl Model {
             credit: None,
             waiting: VecDeque::new(),
             phy: None,
+            width: (0, 0),
+            speed: 0,
             mac: None,
             bound: false,
             station: false,
@@ -532,12 +541,12 @@ impl Model {
 
     /// What the old card's own memory has in this part.
     fn own(&self, part: u16) -> Option<Vec<u8>> {
-        let flags: Vec<u8> = (0..51).flat_map(|i| [allowed(i) as u8, 0]).collect();
+        let flags: Vec<u8> = (0..51).flat_map(|i| [allowed(i) as u8, WIDE]).collect();
         let mut b = vec![0; 200];
         match (self.old, part) {
             (7, 0) => b[42..48].copy_from_slice(&[OWN[1], OWN[0], OWN[3], OWN[2], OWN[5], OWN[4]]),
             (7, 1) => {
-                b[4] = 7;
+                b[4] = 15;
                 if self.id != 0x24FB {
                     b[64..166].copy_from_slice(&flags);
                 }
@@ -549,7 +558,7 @@ impl Model {
                 b[..102].copy_from_slice(&flags);
                 b[2 * 0x507] = 7;
             }
-            (8 | 9, 12) => b[3..5].copy_from_slice(&[0x33, 7]),
+            (8 | 9, 12) => b[3..5].copy_from_slice(&[0x33, 15]),
             _ => return None,
         }
         Some(b)
@@ -760,10 +769,11 @@ impl Model {
             }
             PHY if self.old != 0 => {
                 assert_eq!(self.phy.is_none(), word(4) == 1);
-                assert!(!self.bound);
+                assert!(!self.bound || self.phy == Some(b[17]), "it only gets wider while it is in use");
                 let (channel, low) = if self.old == 9 { (b[16], b[20]) } else { (b[17], b[16]) };
                 assert_eq!(low, (channel <= 14) as u8);
                 self.phy = Some(channel);
+                self.width = if self.old == 9 { (0, 0) } else { (b[18], b[19]) };
             }
             0x29 => {
                 assert!(self.station);
@@ -819,6 +829,7 @@ impl Model {
                 answer[head - 4] = n as u8;
                 for i in 0..n {
                     answer[head + 4 * i] = allowed(i);
+                    answer[head + 4 * i + 1] = WIDE;
                 }
             }
             PHY => match word(4) {
@@ -1028,6 +1039,7 @@ impl Model {
         if self.old == 7 || self.old == 8 {
             let mut p = [0; 68];
             (p[22], p[28], p[29]) = (channel, 60, 50);
+            p[56..60].copy_from_slice(&self.speed.to_le_bytes());
             self.tell(0xC0, &p);
             let mut b = [&(f.len() as u16).to_le_bytes()[..], &[0; 2], f, &[3, 0, 0, 0]].concat();
             if matches!(self.trick, Trick::Noise(_)) && self.starts == 1 && self.random() % 4 == 0 {
@@ -1207,6 +1219,9 @@ impl Radio for Pc {
     fn leave(&mut self) {
         (&*self.card).leave()
     }
+    fn widest(&self, channel: u8) -> (u8, bool) {
+        self.card.widest(channel)
+    }
     fn streams(&self) -> usize {
         self.card.streams()
     }
@@ -1287,7 +1302,7 @@ fn marked_rates_are_the_same_rates() {
     let peer = |r: &[u8]| {
         let mut rates = frame::Rates { len: r.len() as u8, ..frame::Rates::default() };
         rates.r[..r.len()].copy_from_slice(r);
-        Peer { bssid: AP, aid: 1, rates, ht: false, short_slot: true, short_preamble: true, interval: 100 }
+        Peer { bssid: AP, aid: 1, rates, ht: false, wide: 20, short_slot: true, short_preamble: true, interval: 100 }
     };
     let (marked, plain) = (peer(&[0x82, 0x84, 0x8B, 0x96, 12, 0x98, 24, 108]), peer(&[2, 4, 11, 22, 12, 24, 24, 108]));
     assert_eq!((air::rates(&marked, true), air::rates(&marked, false)), (air::rates(&plain, true), air::rates(&plain, false)));
@@ -1606,7 +1621,7 @@ fn a_part_of_its_memory_that_is_not_there() {
 fn it_says_at_once_that_it_stays() {
     let mut pc = Pc::ready(model(AC8265));
     let rates = frame::Rates { len: 1, ..frame::Rates::default() };
-    pc.tune(6, Some(Peer { bssid: AP, aid: 0, rates, ht: false, short_slot: true, short_preamble: true, interval: 100 }));
+    pc.tune(6, Some(Peer { bssid: AP, aid: 0, rates, ht: false, wide: 20, short_slot: true, short_preamble: true, interval: 100 }));
     pc.step(200);
     assert!(pc.card.ready());
 }
@@ -1711,9 +1726,9 @@ fn blocks_of_frames_through_the_card() {
         // 7 of its chains to hear with: two streams only with two antennas.
         let two = m.0.borrow().commands.iter().rev().find(|c| c.0 == PHY).map(|c| le32(&c.1, 24).unwrap() >> 10).unwrap();
         assert_eq!(two, if which == AC3168 && w.air.streams() == 1 { 0b101 } else { 0b1010 }, "{which:x?}");
-        assert_eq!(asks(&mut w, 0, first, 64), Some((0, 32)));
+        assert_eq!(asks(&mut w, 0, first, 64), Some((0, 64)));
         assert_eq!(asks(&mut w, 6, 7, 16), Some((0, 16)));
-        assert_eq!(m.0.borrow().blocks, HashMap::from([(0, (first, if m.0.borrow().old == 7 { 64 } else { 32 })), (6, (7, if m.0.borrow().old == 7 { 64 } else { 16 }))]));
+        assert_eq!(m.0.borrow().blocks, HashMap::from([(0, (first, 64)), (6, (7, if m.0.borrow().old == 7 { 64 } else { 16 }))]));
         let all: Vec<_> = (0..200).map(|i| numbered(&mut w, 0, first + i, i)).collect();
         for part in all.chunks(8) {
             // The first of each comes again later than the others.
@@ -1731,13 +1746,60 @@ fn blocks_of_frames_through_the_card() {
         w.run(100);
         assert_eq!(numbers(&mut w), [203, 204]);
         // Asked for again, and ended by the access point.
-        assert_eq!(asks(&mut w, 0, 5, 0), Some((0, 32)));
+        assert_eq!(asks(&mut w, 0, 5, 0), Some((0, 64)));
         assert_eq!(m.0.borrow().blocks[&0].0, 5);
         w.manage(frame::ACTION, &OWN, &[3, 2, 0, 0x68, 1, 0]);
         w.run(50);
         assert_eq!(m.0.borrow().blocks.keys().collect::<Vec<_>>(), [&0]);
         goes_through(w, m);
     }
+}
+
+/// The request to be let in, and how wide the card's channel is then.
+fn let_in(w: &mut World) -> Vec<u8> {
+    w.known.put(net("password"));
+    w.until(frame::AUTH);
+    w.manage(frame::AUTH, &OWN, &[0, 0, 2, 0, 0, 0]);
+    w.until(frame::ASSOC_REQUEST)
+}
+
+/// 80 MHz of 802.11ac where both sides have them, asked for and set; and
+/// 20 MHz again if nothing comes there, or if the card stops.
+#[test]
+fn wide_channels() {
+    let ac = |f: &[u8]| frame::element(&f[28..], frame::E_VHT).map(|v| v.to_vec());
+    for which in [AC8265, AC7260, AC3168] {
+        let m = model(which);
+        let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(m)))).ac();
+        let ask = let_in(&mut w);
+        assert_eq!(ac(&ask).unwrap()[4], if w.air.streams() == 2 { 0xFA } else { 0xFE }, "{which:x?}");
+        assert_eq!(m.0.borrow().width, (0, 0), "not before it is let in");
+        let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(model(which))))).ac().joined(RSN_WPA2);
+        w.run(500);
+        assert!(w.st.online());
+    }
+    let m = model(AC8265);
+    let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(m)))).ac().joined(RSN_WPA2);
+    m.0.borrow_mut().speed = 1 << 26 | 2 << 11 | 1 << 4 | 9;
+    w.run(500);
+    assert_eq!(m.0.borrow().width, (2, 1));
+    let told = m.0.borrow().commands.iter().rev().find(|c| c.0 == STATION).map(|c| le32(&c.1, 20).unwrap() >> 26 & 3);
+    assert_eq!(told, Some(3));
+    goes_through(w, m);
+    assert!(m.0.borrow().lines.iter().any(|l| l.contains("80 MHz, 2 streams, speed 9")), "{:?}", m.0.borrow().lines);
+    assert_eq!(m.0.borrow().starts, 1);
+    // An access point that is not heard any more once it is wide.
+    let m = model(AC8265);
+    let mut w = World::with(RSN_WPA2, 36, Some(Box::new(Pc::ready(m)))).ac();
+    let_in(&mut w);
+    w.manage(frame::ASSOC_ANSWER, &OWN, &[0x11, 0, 0, 0, 1, 0xC0]);
+    w.run(200);
+    assert_eq!(m.0.borrow().width, (2, 1));
+    w.air.sent.clear();
+    let f = let_in(&mut w);
+    assert_eq!((ac(&f), m.0.borrow().starts), (None, 1), "{:?}", m.0.borrow().lines);
+    let ht = frame::element(&f[28..], frame::E_HT).unwrap();
+    assert_eq!(ht[0], 0x2C);
 }
 
 /// A card that has no place for blocks, one that stops when it is asked for

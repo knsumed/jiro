@@ -46,6 +46,11 @@ pub trait Radio {
     /// The station has no access point any more: what it sent last is still
     /// to go out.
     fn leave(&mut self) {}
+    /// How wide a channel it hears around this one, in MHz, and whether it
+    /// has 802.11ac.
+    fn widest(&self, _channel: u8) -> (u8, bool) {
+        (20, false)
+    }
     /// How many streams of 802.11n it hears at once.
     fn streams(&self) -> usize {
         1
@@ -69,6 +74,8 @@ pub struct Peer {
     pub aid: u16,
     pub rates: Rates,
     pub ht: bool,
+    /// How wide the channel is, in MHz.
+    pub wide: u8,
     pub short_slot: bool,
     pub short_preamble: bool,
     pub interval: u16,
@@ -174,6 +181,8 @@ struct Target {
     pmf: bool,
     hash: bool,
     aid: u16,
+    /// Width and 802.11ac, as both sides have them.
+    wide: (u8, bool),
 }
 
 #[derive(Clone)]
@@ -458,7 +467,7 @@ impl Station {
             for net in self.trial.iter().chain(nets) {
                 let Some((akm, pmf, hash)) = Station::way(&s.bss, net) else { continue };
                 if best.is_none_or(|b| b.bss.signal < s.bss.signal) {
-                    best = Some(Target { bss: s.bss, net: *net, trial: self.trial.is_some(), akm, pmf, hash, aid: 0 });
+                    best = Some(Target { bss: s.bss, net: *net, trial: self.trial.is_some(), akm, pmf, hash, aid: 0, wide: (20, false) });
                 }
             }
         }
@@ -472,13 +481,17 @@ impl Station {
             aid: t.aid,
             rates: t.bss.rates,
             ht: t.bss.ht,
+            wide: t.wide.0,
             short_slot: t.bss.short_slot,
             short_preamble: t.bss.short_preamble,
             interval: t.bss.interval,
         })
     }
 
-    fn join(&mut self, t: Target, radio: &mut dyn Radio) {
+    fn join(&mut self, mut t: Target, radio: &mut dyn Radio) {
+        let (mhz, ac) = radio.widest(t.bss.channel);
+        let ac = ac && t.bss.vht;
+        t.wide = (t.bss.wide.min(if ac { mhz } else { mhz.min(40) }), ac);
         self.drop_all();
         self.sweep.channel = 0;
         self.signal = t.bss.signal as i32 * 16;
@@ -763,7 +776,10 @@ impl Station {
         rates(&mut w, t.bss.channel);
         w.put(Station::own_elements(t).get());
         if t.bss.ht {
-            ht(&mut w, radio.streams());
+            ht(&mut w, radio.streams(), t.wide.0);
+        }
+        if t.wide.1 && t.wide.0 > 20 {
+            vht(&mut w, radio.streams());
         }
         if t.bss.qos {
             w.element(frame::E_VENDOR, &[0x00, 0x50, 0xF2, 2, 0, 1, 0]);
@@ -777,7 +793,7 @@ impl Station {
         let mut w = Writer::new(&mut self.out, frame::PROBE_REQUEST, 0, to, &self.mac, to, self.seq);
         w.element(frame::E_SSID, name.get());
         rates(&mut w, on);
-        ht(&mut w, radio.streams());
+        ht(&mut w, radio.streams(), 20);
         let n = w.len;
         radio.send(&self.out[..n], false);
     }
@@ -1225,14 +1241,21 @@ fn rates(w: &mut Writer, channel: u8) {
     w.element(frame::E_RATES, &ALL_RATES[..8]).element(frame::E_MORE_RATES, &ALL_RATES[8..]);
 }
 
-/// What the station has of 802.11n: these streams, 20 MHz, short guard
-/// interval.
-fn ht(w: &mut Writer, streams: usize) {
+/// What the station has of 802.11n: these streams, 20 MHz or also 40, short
+/// guard interval.
+fn ht(w: &mut Writer, streams: usize, wide: u8) {
     let mut e = [0; 26];
-    e[0] = 0x2C;
+    e[0] = if wide > 20 { 0x6E } else { 0x2C };
     e[2] = 0x1B;
     e[3..3 + streams.min(4)].fill(0xFF);
     w.element(frame::E_HT, &e);
+}
+
+/// And of 802.11ac: 80 MHz with a short guard interval, frames of 3895 bytes,
+/// 64 KiB of them at once, and the ten speeds of each stream.
+fn vht(w: &mut Writer, streams: usize) {
+    let map = if streams > 1 { 0xFA } else { 0xFE };
+    w.element(frame::E_VHT, &[0x20, 0, 0x80, 0x31, map, 0xFF, 0, 0, map, 0xFF, 0, 0]);
 }
 
 #[cfg(test)]
