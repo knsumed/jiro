@@ -47,7 +47,7 @@
 use core::sync::atomic::{fence, Ordering};
 
 use super::wires::{self, Speed};
-use super::{is_card, Stall};
+use super::{is_card, Restarts, Stall};
 use crate::device::{Dma, Regs};
 
 /// The card's own 256 bytes on the PCI bus, by words. They answer when its
@@ -344,9 +344,24 @@ pub struct Bge<R, C> {
     /// Told to say how far it is.
     now: bool,
     lost: bool,
-    /// How many times in a row it did not start: each takes a while.
-    failed: u8,
+    /// It was started: from here on the timer calls, and stops the whole PC
+    /// while it waits.
+    timer: bool,
+    /// Reset, but not ready yet: what the reset took from it, and for how
+    /// many looks.
+    resetting: Option<(Kept, u8)>,
+    /// How many times in a row its PHY could not be asked.
+    refused: u8,
+    restarts: Restarts,
     stall: Stall,
+}
+
+/// What a reset takes: the MAC's bits, then two PCI registers.
+#[derive(Clone, Copy)]
+struct Kept {
+    mac: u32,
+    cache: u32,
+    command: u32,
 }
 
 impl<R: Regs, C: Config> Bge<R, C> {
@@ -430,7 +445,10 @@ impl<R: Regs, C: Config> Bge<R, C> {
             held: false,
             now: false,
             lost: true,
-            failed: 0,
+            timer: false,
+            resetting: None,
+            refused: 0,
+            restarts: Restarts::default(),
             stall: Stall::default(),
         };
         // How its registers read, before any is.
@@ -451,17 +469,33 @@ impl<R: Regs, C: Config> Bge<R, C> {
             c.share();
         }
         let before = c.address();
-        if !c.reset() {
+        let kept = c.reset();
+        c.regs.delay(if chip.id == 0x4000 { 600_000 } else if express != 0 { 100_000 } else { 1000 });
+        c.back(kept);
+        // Its firmware is done; there is none on some boards.
+        if !c.regs.until(1_000_000, || c.ready()) && chip.asic == B5906 {
             return None;
         }
-        c.prepare();
+        if chip.id == 0x5778_5000 {
+            c.regs.delay(10_000);
+        }
+        if !c.prepare() {
+            return None;
+        }
         // A fibre, by what the board says.
         if c.mem(MEM_BOARD) == MAGIC && c.mem(MEM_BOARD + 4) & 0x30 == 0x20 {
             return None;
         }
         c.mac = [c.address_kept(), before, last].into_iter().find(|&m| is_card(m))?;
         bus_master();
-        c.up().then_some(c)
+        let up = c.up();
+        c.timer = true;
+        up.then_some(c)
+    }
+
+    /// Waits for `done`, up to `us`, or for a millisecond in the timer.
+    fn wait(&self, us: u32, done: impl FnMut() -> bool) -> bool {
+        self.regs.until(if self.timer { us.min(1000) } else { us }, done)
     }
 
     /// The address its firmware left in its memory, or the 5906's flash has.
@@ -487,7 +521,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
     /// Its flash for us, not for its own firmware.
     fn flash_lock(&self) -> bool {
         self.wr(FLASH_LOCK, 1 << 1);
-        self.regs.until(160_000, || self.rd(FLASH_LOCK) & 1 << 9 != 0)
+        self.wait(160_000, || self.rd(FLASH_LOCK) & 1 << 9 != 0)
     }
 
     /// A word of its flash, 0 if it does not answer.
@@ -538,17 +572,24 @@ impl<R: Regs, C: Config> Bge<R, C> {
         }
     }
 
-    /// `f` with what `lock` is for not in the other processor's hands. If it
-    /// does not let go of it, `f` is not run.
+    /// Whether what `lock` is for is not in the other processor's hands, but
+    /// ours until `ape_open`.
+    fn lock(&self, lock: u64) -> bool {
+        let Some(ape) = self.ape else { return true };
+        let (ask, given) = self.ape_locks();
+        ape.w32(ask + 4 * lock, self.ape_us(lock));
+        let ours = self.wait(100_000, || ape.r32(given + 4 * lock) == self.ape_us(lock));
+        if !ours {
+            self.ape_open(lock);
+        }
+        ours
+    }
+
+    /// `f` with `lock`. If the other processor does not let go of it, `f` is
+    /// not run.
     fn locked<T>(&self, lock: u64, f: impl FnOnce() -> T) -> Option<T> {
-        if let Some(ape) = self.ape {
-            let (ask, given) = self.ape_locks();
-            ape.w32(ask + 4 * lock, self.ape_us(lock));
-            // (The reference waits a second; the timer cannot.)
-            if !self.regs.until(100_000, || ape.r32(given + 4 * lock) == self.ape_us(lock)) {
-                self.ape_open(lock);
-                return None;
-            }
+        if !self.lock(lock) {
+            return None;
         }
         let got = f();
         self.ape_open(lock);
@@ -596,47 +637,29 @@ impl<R: Regs, C: Config> Bge<R, C> {
             SEND_RING_DONE, TELL, WRITER,
         ] {
             self.set(part, ON, 0);
-            self.regs.until(10_000, || self.rd(part) & ON == 0);
+            self.wait(10_000, || self.rd(part) & ON == 0);
         }
         self.wr(QUEUES_RESET, !0);
         self.wr(QUEUES_RESET, 0);
     }
 
-    fn reset(&self) -> bool {
-        let (asic, express) = (self.chip.asic, self.express != 0);
-        let first_5750 = self.chip.id == 0x4000;
-        let kept = HALF | PORT | if self.ape.is_some() { MAC_SHARED } else { 0 };
-        let mac = self.rd(MAC) & kept;
-        // Not while its firmware reads its flash.
-        self.flash_lock();
-        if self.locked(LOCK_RESET, || self.reset_now(mac, kept)).is_none() {
-            // It would not let go: as the reference, all the same.
-            self.reset_now(mac, kept);
-        }
-        if asic == B5906 {
-            if !self.regs.until(1_000_000, || self.rd(CPU_5906) & 1 << 26 != 0) {
-                return false;
-            }
-        } else {
-            // Its firmware is done; there is none on some boards.
-            self.regs.until(1_000_000, || self.mem(MEM_BOOT) == !MAGIC);
-            if self.chip.id == 0x5778_5000 {
-                self.regs.delay(10_000);
-            }
-        }
-        if express && !self.chip.new() && !first_5750 {
-            self.set(LINE, 0, 1 << 25);
-        }
-        if asic == B5720 {
-            self.set(CLOCK_OWN, 1 << 31, 0);
-        }
-        self.rd(MODE) != u32::MAX
+    /// What of the MAC's mode a reset leaves as it was.
+    fn mac_kept(&self) -> u32 {
+        HALF | PORT | if self.ape.is_some() { MAC_SHARED } else { 0 }
     }
 
-    /// The reset itself, and what it takes from the PCI bus given back.
-    fn reset_now(&self, mac: u32, kept: u32) {
+    /// Starts a reset. It cannot be spoken to for 100 ms (on PCI Express;
+    /// the first 5750 600), then `back` has to come.
+    fn reset(&self) -> Kept {
         let (asic, express, id) = (self.chip.asic, self.express != 0, self.chip.id);
-        let (cache, command) = (self.config.get(CACHE), self.config.get(COMMAND));
+        self.stop();
+        self.ape_started();
+        let mac = self.rd(MAC) & self.mac_kept();
+        // Not while its firmware reads its flash.
+        self.flash_lock();
+        // If it is not given: as the reference, all the same.
+        self.lock(LOCK_RESET);
+        let kept = Kept { mac, cache: self.config.get(CACHE), command: self.config.get(COMMAND) };
         self.config.set(CONTROL, CONTROL_ALWAYS | CONTROL_STATE);
         if asic == B5752 || asic >= B5755 {
             self.wr(BOOT_FAST, 0);
@@ -669,10 +692,14 @@ impl<R: Regs, C: Config> Bge<R, C> {
         } else {
             self.mem_write(MISC as u32, reset);
         }
-        self.regs.delay(if express { 100_000 } else { 1000 });
-        if express {
-            if id == 0x4000 {
-                self.regs.delay(500_000);
+        kept
+    }
+
+    /// What a reset took from the PCI bus given back.
+    fn back(&self, kept: Kept) {
+        let asic = self.chip.asic;
+        if self.express != 0 {
+            if self.chip.id == 0x4000 {
                 self.config.set(0xC4, self.config.get(0xC4) | 1 << 15);
             }
             // In its writes, order and the cache matter; the most it may
@@ -683,12 +710,18 @@ impl<R: Regs, C: Config> Bge<R, C> {
         }
         self.config.set(CONTROL, CONTROL_ALWAYS | CONTROL_STATE);
         self.config.set(STATE, 0b11 << 5 | if self.ape.is_some() { STATE_SHARED } else { 0 });
-        self.config.set(CACHE, cache);
-        self.config.set(COMMAND, command);
+        self.config.set(CACHE, kept.cache);
+        self.config.set(COMMAND, kept.command);
         self.wr(ARBITER, ON);
         self.wr(MODE, self.swaps());
-        self.set(MAC, kept, mac);
+        self.set(MAC, self.mac_kept(), kept.mac);
         self.regs.delay(40);
+        self.ape_open(LOCK_RESET);
+    }
+
+    /// Whether its own firmware is done after a reset.
+    fn ready(&self) -> bool {
+        if self.chip.asic == B5906 { self.rd(CPU_5906) & 1 << 26 != 0 } else { self.mem(MEM_BOOT) == !MAGIC }
     }
 
     /// How words and bytes are swapped on their way: on a PC, frames only.
@@ -696,9 +729,19 @@ impl<R: Regs, C: Config> Bge<R, C> {
         MODE_ALWAYS | if self.chip.asic == B5720 { MODE_MANAGER } else { 0 }
     }
 
-    /// After a reset: how it is on the PCI bus, and its modes.
-    fn prepare(&self) {
+    /// After a reset: how it is on the PCI bus, and its modes. False if it is
+    /// not there any more.
+    fn prepare(&self) -> bool {
         let asic = self.chip.asic;
+        if self.express != 0 && !self.chip.new() && self.chip.id != 0x4000 {
+            self.set(LINE, 0, 1 << 25);
+        }
+        if asic == B5720 {
+            self.set(CLOCK_OWN, 1 << 31, 0);
+        }
+        if self.rd(MODE) == u32::MAX {
+            return false;
+        }
         self.config.set(CONTROL, CONTROL_ALWAYS | 1);
         for at in MEM_COUNTS.step_by(4) {
             self.mem_write(at, 0);
@@ -728,6 +771,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
             self.rd(MISC);
             self.regs.delay(40);
         }
+        true
     }
 
     /// Describes a ring in its memory: where it is, how long (or bit 1: off),
@@ -745,19 +789,39 @@ impl<R: Regs, C: Config> Bge<R, C> {
         if self.chip.new() { 1024 } else { 512 }
     }
 
-    /// Everything from a reset on: empty rings, all of the card's settings,
-    /// and the PHY looking for a link. False if it does not come back.
+    /// Starts it again, a step at each look: the timer cannot wait for it.
+    fn again(&mut self) {
+        self.link = None;
+        let Some((kept, looks)) = self.resetting else {
+            // Off the bus, all of it is ones.
+            if self.restarts.again() && self.rd(MODE) != u32::MAX {
+                self.resetting = Some((self.reset(), 0));
+            }
+            return;
+        };
+        // Half a second a look. (And two for the first 5750's 600 ms.)
+        self.resetting = Some((kept, looks + 1));
+        let first = if self.chip.id == 0x4000 { 1 } else { 0 };
+        if looks < first {
+            return;
+        }
+        if looks == first {
+            self.back(kept);
+        }
+        let ready = self.ready();
+        if !ready && looks < first + 2 {
+            return;
+        }
+        self.resetting = None;
+        if (ready || self.chip.asic != B5906) && self.prepare() {
+            self.up();
+        }
+    }
+
+    /// Everything after a reset: empty rings, all of the card's settings,
+    /// and the PHY looking for a link. False if it does not do as told.
     fn up(&mut self) -> bool {
-        (self.link, self.lost) = (None, true);
-        if self.rd(MODE) == u32::MAX {
-            return false;
-        }
-        self.stop();
-        self.ape_started();
-        if !self.reset() {
-            return false;
-        }
-        self.prepare();
+        (self.link, self.lost, self.refused) = (None, true, 0);
         for w in 0..8 {
             self.rings.w32(TOLD + 4 * w, 0);
         }
@@ -797,7 +861,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
         self.wr(RX_LOW, if self.chip.asic >= B57765 { 1 } else { 2 });
         self.set(MODE, 0, MODE_THERE);
         self.mailbox(MBX_QUIET, 1);
-        if self.locked(LOCK_PHY[self.port as usize], || self.negotiate()).is_none() {
+        if self.locked(LOCK_PHY[self.port as usize], || self.negotiate()) != Some(true) {
             return false;
         }
         self.lost = false;
@@ -996,10 +1060,13 @@ impl<R: Regs, C: Config> Bge<R, C> {
     }
 
     /// The PHY reset, what is wrong in it set right, and looking for a link
-    /// with all it has to offer.
-    fn negotiate(&self) {
+    /// with all it has to offer. False if it does not answer.
+    fn negotiate(&self) -> bool {
+        if self.status().is_none() {
+            return false;
+        }
         self.phy_write(0, 1 << 15);
-        self.regs.until(100_000, || self.phy(0) & 1 << 15 == 0);
+        self.regs.until(if self.timer { 10_000 } else { 100_000 }, || self.phy(0) & 1 << 15 == 0);
         let asic = self.chip.asic;
         // Values its maker gives, for its signal processor.
         let tune = |list: &[(u16, u16)]| {
@@ -1033,13 +1100,18 @@ impl<R: Regs, C: Config> Bge<R, C> {
         self.phy(9);
         self.phy_write(0, 1 << 12 | 1 << 9);
         self.phy_write(0x1B, 0xFF00);
+        true
+    }
+
+    /// The PHY's status; None if it cannot be asked.
+    fn status(&self) -> Option<u16> {
+        // It says once that the link was lost, then how it is.
+        self.mdio(1, 1 << 27)?;
+        self.mdio(1, 1 << 27)
     }
 
     /// The speed and the duplex both ends agreed on, if there is a link.
-    fn speed(&self) -> Option<Speed> {
-        // It says once that the link was lost, then how it is.
-        self.phy(1);
-        let status = self.phy(1);
+    fn speed(&self, status: u16) -> Option<Speed> {
         if !wires::link(status) || status & 1 << 5 == 0 {
             return None;
         }
@@ -1067,18 +1139,27 @@ impl<R: Regs, C: Config> Bge<R, C> {
         let sent = self.sent();
         let waits = sent.is_some_and(|s| s != self.tx_next);
         if self.lost || self.stall.stuck(self.link.is_some() && waits, sent.unwrap_or(0)) {
-            if self.failed < 3 {
-                self.failed = if self.up() { 0 } else { self.failed + 1 };
-            }
+            self.lost = true;
+            self.again();
+            return false;
+        }
+        if self.rd(MODE) == u32::MAX {
+            (self.link, self.lost) = (None, true);
             return false;
         }
         if self.held && sent.is_some_and(|s| s > 4) {
             self.set(READER_BURST, self.hold(), 0);
             self.held = false;
         }
-        let Some(now) = self.locked(LOCK_PHY[self.port as usize], || self.speed()) else {
-            return self.link.is_some();
+        let asked = self.locked(LOCK_PHY[self.port as usize], || self.status().map(|status| self.speed(status)));
+        let Some(now) = asked.flatten() else {
+            // The other processor may have it for a while, not for good.
+            self.refused += 1;
+            self.lost = self.refused == 4;
+            return self.link.is_some() && !self.lost;
         };
+        self.refused = 0;
+        self.restarts.fine();
         if now != self.link {
             self.link = now;
             if let Some(s) = now {

@@ -30,6 +30,12 @@ struct State {
     came: usize,
     tx: usize,
     sent: Vec<Vec<u8>>,
+    /// How long it still cannot be spoken to after a reset, and how long the
+    /// driver waited, in microseconds.
+    away: u32,
+    waited: u32,
+    /// Its PHY never answers.
+    mute: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +107,9 @@ fn card((device, id, port): (u16, u32, u8)) -> Card {
         came: 0,
         tx: 0,
         sent: vec![],
+        away: 0,
+        waited: 0,
+        mute: false,
     }))));
     let chip = chip(device, &c).unwrap();
     let mut m = c.0.borrow_mut();
@@ -131,6 +140,10 @@ impl State {
         self.r[at as usize..][..4].copy_from_slice(&v.to_le_bytes());
     }
 
+    fn passes(&mut self, us: u32) {
+        self.away = self.away.saturating_sub(us);
+    }
+
     fn master(&self) -> bool {
         self.config[1] & 0b100 != 0
     }
@@ -147,6 +160,7 @@ impl State {
             }
         }
         self.resets += 1;
+        self.away = if self.chip.asic == B5705 { 0 } else if self.chip.id == 0x4000 { 600_000 } else { 100_000 };
         (self.rx, self.came, self.tx) = (0, 0, 0);
         self.r.fill(0);
         if self.stuck {
@@ -206,6 +220,9 @@ impl State {
 
     fn mdio(&mut self, v: u32) {
         assert_eq!(self.get(MDIO_MODE) & MDIO_LOOKS, 0);
+        if self.mute {
+            return;
+        }
         if self.ape_runs() {
             assert!(self.held.contains(&LOCK_PHY[self.port as usize]), "the PHY is shared");
         }
@@ -337,6 +354,7 @@ impl Regs for Both {
             Both::Ape(Ape(m)) => m.borrow().ape[at as usize / 4],
             Both::Card(Card(m)) if m.borrow().gone => !0,
             Both::Card(Card(m)) => {
+                assert_eq!(m.borrow().away, 0, "it is still in its reset");
                 assert!(m.borrow().config[1] & 0b10 != 0, "its registers are off");
                 m.borrow().get(at)
             }
@@ -348,6 +366,7 @@ impl Regs for Both {
             Both::Card(Card(m)) => {
                 let mut m = m.borrow_mut();
                 if !m.gone {
+                    assert_eq!(m.away, 0, "it is still in its reset");
                     m.put(at, v);
                     m.wrote(at, v);
                 }
@@ -374,12 +393,28 @@ impl Regs for Both {
             }
         }
     }
-    fn delay(&self, _: u32) {}
+    fn delay(&self, us: u32) {
+        let (Both::Card(Card(m)) | Both::Ape(Ape(m))) = self;
+        m.borrow_mut().passes(us);
+        m.borrow_mut().waited += us;
+    }
 
     /// (Its waits are long: a few looks are as good here.)
     fn until(&self, us: u32, mut done: impl FnMut() -> bool) -> bool {
-        (0..us.min(50)).any(|_| done())
+        (0..us.min(50)).any(|_| done()) || {
+            self.delay(us);
+            false
+        }
     }
+}
+
+/// The timer looks at the link, half a second later: it never waits long.
+fn look(d: &mut Driver, c: Card) -> bool {
+    c.0.borrow_mut().passes(500_000);
+    c.0.borrow_mut().waited = 0;
+    let up = d.link();
+    assert!(c.0.borrow().waited < 30_000, "{} us", c.0.borrow().waited);
+    up
 }
 
 /// Zeroed frames of the test, at the start of a page.
@@ -490,9 +525,9 @@ fn bad_frames_are_dropped() {
 
 #[test]
 fn a_card_that_lost_its_way_starts_again() {
-    for which in [CARDS[7], CARDS[14]] {
-        let (mut d, c) = start(which);
+    for which in [CARDS[3], CARDS[7], CARDS[14]] {
         for wrong in 0..4 {
+            let (mut d, c) = start(which);
             assert!(c.comes(&[1; 100]));
             // SAFETY: the driver's rings, in memory of the test.
             unsafe {
@@ -509,7 +544,11 @@ fn a_card_that_lost_its_way_starts_again() {
             c.0.borrow().tell();
             d.receive(|_| panic!("not a frame"));
             assert!(!d.has_room() && !d.send(&[0; 60]));
-            assert!(!d.link() && d.link(), "it looks for the link again");
+            assert!(!look(&mut d, c) && !d.has_room(), "in its reset");
+            while c.0.borrow().away > 500_000 || d.lost {
+                assert!(!look(&mut d, c));
+            }
+            assert!(look(&mut d, c), "it looks for the link again");
             assert!(c.comes(&[3; 100]));
             let mut n = 0;
             d.receive(|_| n += 1);
@@ -540,10 +579,10 @@ fn a_full_ring_to_send_waits_for_the_card() {
         c.0.borrow_mut().put(TX_MODE, 0);
         let resets = c.0.borrow().resets;
         for _ in 0..12 {
-            d.link();
+            look(&mut d, c);
         }
         assert_eq!(c.0.borrow().resets, resets + 1);
-        assert!(d.link() && d.send(&[1; 60]));
+        assert!(look(&mut d, c) && d.send(&[1; 60]));
     }
 }
 
@@ -589,7 +628,17 @@ fn the_second_processor() {
     // It keeps the PHY to itself for a while, and nothing waits for it.
     let (mut d, c) = start(CARDS[14]);
     c.0.borrow_mut().taken = Some(LOCK_PHY[1]);
-    assert!(d.link() && c.comes(&[1; 60]) && d.send(&[1; 60]));
+    assert!(look(&mut d, c) && c.comes(&[1; 60]) && d.send(&[1; 60]));
+    c.0.borrow_mut().taken = None;
+    assert!((0..20).all(|_| look(&mut d, c)));
+    // But not for good: then there is no link here, and it is left alone.
+    c.0.borrow_mut().taken = Some(LOCK_PHY[1]);
+    let resets = c.0.borrow().resets;
+    let up: Vec<_> = (0..30).map(|_| look(&mut d, c)).collect();
+    assert_eq!(up.iter().position(|up| !up), Some(3));
+    assert!(!up[3..].contains(&true) && c.0.borrow().resets == resets + 3);
+    c.0.borrow_mut().waited = 0;
+    assert!(!look(&mut d, c) && c.0.borrow().waited == 0, "nothing more is asked");
     let c = card(CARDS[14]);
     c.0.borrow_mut().taken = Some(LOCK_PHY[1]);
     assert!(try_start(c).is_none());
@@ -607,7 +656,12 @@ fn where_the_address_is() {
     c.0.borrow_mut().firmware = false;
     c.0.borrow_mut().put(ADDRESS, 0x0211);
     c.0.borrow_mut().put(ADDRESS + 4, 0x2233_4455);
-    assert_eq!(try_start(c).unwrap().mac(), MAC_IS);
+    let mut d = try_start(c).unwrap();
+    assert_eq!(d.mac(), MAC_IS);
+    assert!(c.0.borrow().waited < 1_500_000, "it is waited for once");
+    // Nor is it waited for when the card is started again.
+    d.lost = true;
+    assert_eq!([0; 5].map(|_| look(&mut d, c)), [false, false, false, false, true]);
     let c = card(CARDS[4]);
     c.0.borrow_mut().firmware = false;
     assert!(try_start(c).is_none(), "none at all");
@@ -633,7 +687,7 @@ fn cards_that_are_gone_or_unknown_are_refused() {
         for _ in 0..100 {
             d.receive(|_| panic!("not a frame"));
             d.send(&[1; 60]);
-            assert!(!d.link());
+            assert!(!look(&mut d, c));
         }
     }
     // One that does not start again is not tried for ever.
@@ -642,7 +696,24 @@ fn cards_that_are_gone_or_unknown_are_refused() {
     d.lost = true;
     let resets = c.0.borrow().resets;
     for _ in 0..100 {
-        assert!(!d.link());
+        assert!(!look(&mut d, c));
+    }
+    assert_eq!(c.0.borrow().resets, resets + 3);
+    // Nor one whose PHY is mute, which is not waited for each time.
+    let (mut d, c) = start(CARDS[4]);
+    c.0.borrow_mut().mute = true;
+    let resets = c.0.borrow().resets;
+    assert_eq!((0..100).filter(|_| look(&mut d, c)).count(), 3);
+    assert_eq!(c.0.borrow().resets, resets + 3);
+    // Nor is one that starts well each time, and goes wrong again.
+    let (mut d, c) = start(CARDS[4]);
+    let resets = c.0.borrow().resets;
+    for _ in 0..100 {
+        if look(&mut d, c) {
+            c.0.borrow_mut().came = 1024;
+            c.0.borrow().tell();
+            d.receive(|_| panic!("not a frame"));
+        }
     }
     assert_eq!(c.0.borrow().resets, resets + 3);
     // A fibre: by its pins, or by what its board says.

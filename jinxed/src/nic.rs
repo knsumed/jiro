@@ -42,6 +42,32 @@ impl Stall {
     }
 }
 
+/// How often a card was started again: one that keeps going wrong, even after
+/// good starts, is given up, as each one stops the PC for a while.
+#[derive(Default)]
+pub struct Restarts {
+    n: u8,
+    fine: u8,
+}
+
+impl Restarts {
+    /// Whether to start it once more: three times, if it did not work for a
+    /// minute in between.
+    pub fn again(&mut self) -> bool {
+        self.fine = 0;
+        self.n = (self.n + 1).min(4);
+        self.n < 4
+    }
+
+    /// It worked, when looked at, twice a second.
+    pub fn fine(&mut self) {
+        self.fine += 1;
+        if self.fine == 120 {
+            *self = Restarts::default();
+        }
+    }
+}
+
 /// What a card says of its cable, the worst first; some cannot tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Link {

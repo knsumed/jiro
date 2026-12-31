@@ -40,7 +40,7 @@
 use core::sync::atomic::{fence, Ordering};
 
 use super::wires::{self, Speed};
-use super::{is_card, Stall};
+use super::{is_card, Restarts, Stall};
 use crate::device::{Dma, Regs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +264,7 @@ pub struct Alc<R> {
     link: Option<Speed>,
     /// It has to be started again: it lost its way.
     lost: bool,
+    restarts: Restarts,
     stall: Stall,
 }
 
@@ -301,6 +302,7 @@ impl<R: Regs> Alc<R> {
             mac: [0; 6],
             link: None,
             lost: false,
+            restarts: Restarts::default(),
             stall: Stall::default(),
         };
         // Taken off the bus, or asleep.
@@ -444,8 +446,12 @@ impl<R: Regs> Alc<R> {
         self.tune(0x0B, 1 << 15, 0);
     }
 
-    /// The PHY finds the link's speed again, offering all it has.
-    fn negotiate(&self) {
+    /// The PHY finds the link's speed again, offering all it has. False if it
+    /// does not answer.
+    fn negotiate(&self) -> bool {
+        if self.mdio(1, false, 1 << 21).is_none() {
+            return false;
+        }
         self.tune(0x29, u16::MAX, 0);
         // Crossed cables and swapped wires are fine; not off with the MAC.
         self.phy_write(16, self.phy(16) & !(1 << 3) | 1 << 11 | 0b11 << 5 | 1 << 1);
@@ -453,16 +459,18 @@ impl<R: Regs> Alc<R> {
         self.phy_write(9, if self.chip.slow() { 0 } else { 0b11 << 8 });
         self.phy_write(0, 1 << 15 | 1 << 12 | 1 << 9);
         self.regs.until(1000, || self.phy(0) & 1 << 15 == 0);
+        true
     }
 
-    /// The speed and the duplex both ends agreed on, if there is a link.
-    fn speed(&self) -> Option<Speed> {
+    /// The speed and the duplex both ends agreed on, if there is a link;
+    /// None if the PHY does not answer.
+    fn speed(&self) -> Option<Option<Speed>> {
         // It says once that the link was lost, then how it is.
-        self.phy(1);
+        self.mdio(1, false, 1 << 21)?;
         if !wires::link(self.phy(1)) {
-            return None;
+            return Some(None);
         }
-        wires::speed_of_17(self.phy(17)).filter(|s| s.mbit < 1000 || !self.chip.slow())
+        Some(wires::speed_of_17(self.phy(17)).filter(|s| s.mbit < 1000 || !self.chip.slow()))
     }
 
     /// Nothing goes in or out any more.
@@ -690,9 +698,8 @@ impl<R: Regs> Alc<R> {
         self.wr(INT_MASK, 0);
         self.wr(INT_STATUS, !0);
         self.wr(INT_STATUS, INT_OFF);
-        self.negotiate();
-        self.lost = false;
-        true
+        self.lost = !self.negotiate();
+        !self.lost
     }
 
     /// How its line sleeps: not at all, but some of this counts awake too.
@@ -740,10 +747,18 @@ impl<R: Regs> Alc<R> {
     pub fn link(&mut self) -> bool {
         let sent = self.sent();
         if self.lost || self.stall.stuck(self.link.is_some() && sent != self.tx_next, sent) {
-            self.up();
+            (self.link, self.lost) = (None, true);
+            // Off the bus, all of it is ones.
+            if self.restarts.again() && self.rd(MASTER) != u32::MAX {
+                self.up();
+            }
             return false;
         }
-        let now = self.speed();
+        let Some(now) = self.speed().filter(|_| self.rd(MASTER) != u32::MAX) else {
+            (self.link, self.lost) = (None, true);
+            return false;
+        };
+        self.restarts.fine();
         if now != self.link {
             self.link = now;
             self.stop_mac();

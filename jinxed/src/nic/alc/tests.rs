@@ -23,6 +23,7 @@ struct State {
     dead: bool,
     /// Off the bus: all its bits are ones.
     gone: bool,
+    mute: bool,
     resets: u32,
     master: bool,
     /// Where the card is in each ring.
@@ -65,6 +66,7 @@ fn card(chip: Chip) -> Card {
         resetting: 0,
         dead: false,
         gone: false,
+        mute: false,
         resets: 0,
         master: false,
         tx: 0,
@@ -133,6 +135,9 @@ impl State {
     fn mdio(&mut self, v: u32) {
         assert_eq!(v & (1 << 23 | 1 << 22), 1 << 23 | 1 << 22);
         assert!(self.get(PHY_POWER) & 1 != 0, "the PHY is still in its reset");
+        if self.mute {
+            return;
+        }
         let (reg, read, data) = ((v >> 16 & 31) as usize, v & 1 << 21 != 0, v as u16);
         let slot = if v & 1 << 30 != 0 {
             self.ext.entry(self.get(MDIO_EXT)).or_default()
@@ -370,9 +375,9 @@ fn bad_frames_are_dropped() {
 
 #[test]
 fn a_card_that_lost_its_way_starts_again() {
-    let (mut d, c) = start(chip(0x1063, 0xC0).unwrap());
     // A buffer there is not, no buffer, or more than one.
     for info in [4095 << 20 | 1 << 16, 256 << 20 | 1 << 16, 0, 2 << 16] {
+        let (mut d, c) = start(chip(0x1063, 0xC0).unwrap());
         assert!(c.comes(&[1; 100]));
         // SAFETY: the driver's ring, in memory of the test.
         unsafe { (*c.0.borrow().last())[0] = info };
@@ -384,11 +389,29 @@ fn a_card_that_lost_its_way_starts_again() {
         d.receive(|_| n += 1);
         assert_eq!(n, 1);
     }
+    // It could not write to memory: now and then it is started again, but
+    // not for ever if that does not help.
+    let (mut d, c) = start(chip(0x1063, 0xC0).unwrap());
+    for (looks, helps) in [(130, true), (130, true), (130, true), (130, true), (1, true), (1, true), (1, false)] {
+        for _ in 0..looks {
+            assert!(d.link());
+        }
+        let resets = c.0.borrow().resets;
+        c.0.borrow_mut().put(INT_STATUS, 1 << 10);
+        d.receive(|_| {});
+        assert!(!d.link());
+        assert_eq!(d.link(), helps);
+        assert_eq!(c.0.borrow().resets, resets + helps as u32);
+    }
+    assert!(!d.has_room() && !d.link());
+    // Its PHY is mute from now on.
+    let (mut d, c) = start(chip(0x1063, 0xC0).unwrap());
+    c.0.borrow_mut().mute = true;
     let resets = c.0.borrow().resets;
-    c.0.borrow_mut().put(INT_STATUS, 1 << 10);
-    d.receive(|_| {});
-    d.link();
-    assert_eq!(c.0.borrow().resets, resets + 1, "it could not write to memory");
+    for _ in 0..30 {
+        assert!(!d.link());
+    }
+    assert_eq!(c.0.borrow().resets, resets + 3);
 }
 
 #[test]
