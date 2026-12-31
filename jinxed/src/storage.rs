@@ -3,6 +3,7 @@
 //! IDENTIFY answers say (the drivers are in the bin: `ahci.rs`, and `nvme.rs`
 //! for what `nvme` here needs of jinxed).
 
+pub mod esp;
 pub mod health;
 pub mod megasas;
 pub mod mpt;
@@ -11,6 +12,8 @@ pub mod pvscsi;
 pub mod rtsx;
 pub mod scsi;
 pub mod sd;
+pub mod siop;
+pub mod spi;
 pub mod ufs;
 pub mod virtio;
 pub mod vmd;

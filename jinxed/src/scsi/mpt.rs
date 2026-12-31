@@ -4,7 +4,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
 use jinxed::storage::mpt::*;
 use jinxed::storage::scsi::{Answer, Outcome, SENSE_LEN};
-use jinxed::storage::{MAX_RUN, SECTOR};
+use jinxed::storage::{spi, MAX_RUN, SECTOR};
 
 use super::COMMAND_US;
 use crate::block::IoError;
@@ -30,6 +30,7 @@ pub struct Mpt {
     regs: Regs,
     mem: Regs,
     pub buf: Regs,
+    pub targets: u16,
 }
 
 pub fn hosts(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut(Mpt)) {
@@ -42,7 +43,7 @@ pub fn hosts(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMu
             // All that the controller is told is below 4 GiB: jinxed's frames are.
             let mem = Regs::frames(frames, 1)?;
             let buf = Regs::frames(frames, ((MAX_RUN * SECTOR) as u64).div_ceil(PAGE))?;
-            Some(Mpt { regs, mem, buf })
+            Some(Mpt { regs, mem, buf, targets: targets(dev.vendor_device().1) })
         };
         if let Some(h) = new().filter(|h| h.start()) {
             each(h);
@@ -76,7 +77,7 @@ impl Mpt {
         }
         self.regs.w32(INTR_MASK, u32::MAX);
         // The first message goes through the doorbell, a word at a time.
-        let m = ioc_init();
+        let m = ioc_init(self.targets);
         self.regs.w32(INTR_STATUS, 0);
         self.regs.w32(DOORBELL, handshake(m.len()));
         if !self.written() {
@@ -154,6 +155,10 @@ impl Mpt {
     pub fn command(&self, target: u16, lun: u16, cdb: &[u8], len: u32, write: bool) -> Result<Answer, IoError> {
         if self.mem.r32(DEAD) != 0 {
             return Err(IoError);
+        }
+        // On a parallel bus that is the controller itself.
+        if self.targets == PARALLEL && target == spi::ID {
+            return Ok((None, 0));
         }
         let id = self.next_id();
         self.send(&scsi_io(id, target as u8, lun, cdb, self.buf.0 as u32, len, write, (self.mem.0 + SENSE) as u32));

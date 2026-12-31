@@ -115,6 +115,14 @@ pub fn wait<T>(us: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     got
 }
 
+/// The time `f` waits is a disk's (`block::WAITED`).
+pub fn counted<T>(f: impl FnOnce() -> T) -> T {
+    let start = crate::rng::tsc();
+    let r = f();
+    crate::block::WAITED.fetch_add(clock::us_since(start), Relaxed);
+    r
+}
+
 /// `wait` for something to be so.
 pub fn until(us: u32, mut f: impl FnMut() -> bool) -> bool {
     wait(us, || f().then_some(())).is_some()
