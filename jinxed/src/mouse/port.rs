@@ -25,13 +25,14 @@ pub enum Pointer {
 }
 
 impl Pointer {
-    /// One byte of its packets, at `now` ms.
-    pub fn feed(&mut self, b: u8, now: u64) -> Option<Packet> {
+    /// One byte of its packets, at `now` ms; `paused`: after a silence of
+    /// `pad::SILENT_MS`.
+    pub fn feed(&mut self, b: u8, now: u64, paused: bool) -> Option<Packet> {
         match self {
             Pointer::None => None,
             Pointer::Mouse(d) => d.feed(b),
             Pointer::Touchpad(t) => t.feed(b, now),
-            Pointer::Pad(p) => p.feed(b, now),
+            Pointer::Pad(p) => p.feed(b, now, paused),
         }
     }
 
@@ -47,6 +48,11 @@ impl Pointer {
     /// When there will be something of that kind, with no byte before.
     pub fn due(&self) -> Option<u64> {
         if let Pointer::Pad(p) = self { p.due() } else { None }
+    }
+
+    /// It started again by itself and needs `Port::init`.
+    pub fn restarted(&self, now: u64) -> bool {
+        matches!(self, Pointer::Pad(p) if p.restarted(now))
     }
 
     pub fn is_touchpad(&self) -> bool {

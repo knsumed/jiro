@@ -149,7 +149,8 @@ fn start<R: Regs>(p: &Port<R>) -> Option<Elantech> {
         return None;
     }
     Some(Elantech {
-        rocker: version == 1 && caps[0] & 4 != 0,
+        // (Later firmwares count the fingers in the same bits.)
+        rocker: firmware < 0x2_0000 && caps[0] & 4 != 0,
         stick: version == 4 && caps[0] & 0x80 != 0,
         crc: version >= 3 && firmware & 0x4000 != 0,
         ..Elantech::new(version, firmware, max)
@@ -324,7 +325,8 @@ impl Elantech {
         if n != 0 && x != 0 && y != 0 && x != self.max.0 && y != self.max.1 {
             self.old = (x, y);
         } else if n != 0 && n as usize != self.count {
-            return Said::Nothing;
+            // Its buttons count all the same.
+            return Said::Fingers(self.frame(self.count, self.old.0, self.old.1));
         }
         Said::Fingers(self.frame(n as usize, self.old.0, self.old.1))
     }
@@ -496,7 +498,7 @@ mod tests {
         for (fw, caps, version, max) in [
             (0x1_0C00, [4, 0, 0], 1, (576, 384)),
             (0x2_0022, [0, 0, 0], 1, (576, 384)),
-            (0x2_0600, [0, 0, 0], 1, (576, 384)),
+            (0x2_0600, [4, 0, 0], 1, (576, 384)),
             (0x2_0030, [0, 0, 0], 2, (1152, 768)),
             (0x2_0B00, [0, 0, 0], 2, (1152, 768)),
             (0x2_0801, [0, 25, 15], 2, (24 * 64, 14 * 64)),
@@ -508,7 +510,7 @@ mod tests {
         ] {
             let e = found(firmware(fw, caps, id));
             assert_eq!((e.version, e.firmware, e.max), (version, fw, max), "{fw:x}");
-            assert_eq!((e.rocker, e.stick, e.crc), (caps[0] == 4, caps[0] == 0x90, fw & 0x4000 != 0), "{fw:x}");
+            assert_eq!((e.rocker, e.stick, e.crc), (fw == 0x1_0C00, caps[0] == 0x90, fw & 0x4000 != 0), "{fw:x}");
         }
         // Traces that are a fixed number of units apart.
         assert_eq!(found(firmware(0x14_0A00, [0, 40, 30], [0, 0x10, 0])).max, (38 * 4, 28 * 4));
@@ -652,6 +654,12 @@ mod tests {
             // Garbage at the edge moves nothing.
             feed(&mut p, &v3(1, 500, 500, 0, crc), 9010);
             assert_eq!(way(&feed(&mut p, &v3(1, 0, 500, 0, crc), 9020)), (0, 0));
+            // Landed there, and a second one: the buttons work.
+            feed(&mut p, &v3(0, 0, 0, 0, crc), 9030);
+            assert_eq!(buttons(&feed(&mut p, &v3(1, 500, 0, 1, crc), 9040)), [1]);
+            assert_eq!(p.n_fingers(), 0);
+            feed(&mut p, &v3(1, 500, 500, 1, crc), 9050);
+            assert_eq!(buttons(&feed(&mut p, &v3(2, 500, 720, 0, crc), 9060)), [0]);
         }
     }
 

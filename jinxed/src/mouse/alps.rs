@@ -635,6 +635,21 @@ mod tests {
         }
         let v = put(&mut p, [0x48, 1, 0x3D, 0x30, 0xBE, 0]);
         assert_eq!(v, [Packet { dx: 0x7D, dy: 8, left: true, ..Packet::default() }], "the stick");
+        // jinxed was busy in the middle of a packet: that is no pause.
+        let said = seven_says(Some((1000, 500)), None, false);
+        for (i, b) in said.into_iter().enumerate() {
+            p.feed(b, 1_900_000 + 500 * (i as u64 / 3), false);
+        }
+        assert_eq!(p.n_fingers(), 1);
+        put(&mut p, IDLE);
+        // Its power was gone for a moment.
+        rest(&mut p, 1_940_000);
+        assert_eq!((p.due(), p.restarted(u64::MAX)), (None, false));
+        feed(&mut p, &[0xAA, 0], 1_950_000);
+        assert_eq!(p.due(), Some(1_950_100));
+        assert!(!p.restarted(1_950_099) && p.restarted(1_950_100));
+        feed(&mut p, &IDLE, 1_950_050);
+        assert!(!p.restarted(u64::MAX), "it was a finger");
         // One byte short, and found again after a pause.
         feed(&mut p, &IDLE[..5], 2_000_000);
         feed(&mut p, &seven_says(Some((1000, 500)), None, false), 2_000_200);

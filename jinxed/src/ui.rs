@@ -457,7 +457,12 @@ pub fn poll() {
     let mut moved = false;
     loop {
         let p = match irq::next_mouse_byte() {
-            Some(b) => ui.mouse.feed(b, now),
+            Some((b, paused)) => ui.mouse.feed(b, now, paused),
+            // It says nothing more until it is set up; no button is down.
+            None if ui.mouse.restarted(now) => {
+                ui.mouse = ps2mouse::init();
+                Some(jinxed::mouse::Packet::default())
+            }
             None => {
                 let Some(p) = irq::next_packet().or_else(|| ui.mouse.owed(now)) else { break };
                 Some(p)

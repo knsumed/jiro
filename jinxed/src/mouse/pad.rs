@@ -9,7 +9,7 @@ use super::touchpad::Stick;
 use super::Packet;
 
 /// No byte for so many ms: the next one starts a packet.
-const SILENT_MS: u64 = 100;
+pub const SILENT_MS: u64 = 100;
 /// Packets that one frame of fingers can come to, and some to spare.
 const QUEUE: usize = 12;
 
@@ -57,9 +57,11 @@ pub struct Pad {
     stick: Stick,
     /// The pad's own buttons, as last told.
     down: u8,
-    /// Fingers in the last frame, and when it came; and the last byte.
+    /// Fingers in the last frame, and when it came.
     n: usize,
     framed: u64,
+    /// The last two bytes, and when the last one was read.
+    tail: [u8; 2],
     last: u64,
     queue: [Packet; QUEUE],
     queued: usize,
@@ -80,6 +82,7 @@ impl Pad {
             down: 0,
             n: 0,
             framed: 0,
+            tail: [0; 2],
             last: 0,
             queue: [Packet::NOTHING; QUEUE],
             queued: 0,
@@ -90,10 +93,11 @@ impl Pad {
         &self.kind
     }
 
-    /// One byte from the pad, at `now` ms.
-    pub fn feed(&mut self, b: u8, now: u64) -> Option<Packet> {
-        let paused = now.saturating_sub(self.last) > SILENT_MS;
-        self.last = now;
+    /// One byte from the pad, at `now` ms; `paused`: the pad was silent for
+    /// `SILENT_MS` before it. (`now` does not tell: it is late when jinxed
+    /// was busy.)
+    pub fn feed(&mut self, b: u8, now: u64, paused: bool) -> Option<Packet> {
+        (self.tail, self.last) = ([self.tail[1], b], now);
         let said = match &mut self.kind {
             Kind::Elantech(e) => e.feed(b, paused),
             Kind::Alps(a) => a.feed(b, paused),
@@ -170,9 +174,21 @@ impl Pad {
         self.next().or_else(|| self.stick.owed(self.down))
     }
 
-    /// When `owed` has something to say.
+    /// When `owed` or `restarted` has something to say.
     pub fn due(&self) -> Option<u64> {
-        self.touch.due()
+        let again = self.says_again().then_some(self.last + SILENT_MS);
+        [self.touch.due(), again].into_iter().flatten().min()
+    }
+
+    /// Its last bytes are those of a device that just got its power.
+    fn says_again(&self) -> bool {
+        self.tail == [0xAA, 0]
+    }
+
+    /// It lost its power for a moment, and is a silent mouse now: OpenBSD has
+    /// seen that. A finger can say the same bytes, but seldom as its last.
+    pub fn restarted(&self, now: u64) -> bool {
+        self.says_again() && now >= self.last + SILENT_MS
     }
 }
 
@@ -190,7 +206,8 @@ pub(super) mod tests {
 
     /// All that `bytes` at `now` come to.
     pub fn feed(p: &mut Pad, bytes: &[u8], now: u64) -> Vec<Packet> {
-        let mut v: Vec<Packet> = bytes.iter().filter_map(|&b| p.feed(b, now)).collect();
+        let mut paused = now.saturating_sub(p.last) > SILENT_MS;
+        let mut v: Vec<Packet> = bytes.iter().filter_map(|&b| p.feed(b, now, std::mem::take(&mut paused))).collect();
         v.extend(rest(p, now));
         v
     }
@@ -220,7 +237,7 @@ pub(super) mod tests {
         for i in 0..200_000usize {
             x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let b = (x >> 24) as u8;
-            p.feed(if x & 0x700 != 0 { fit(i % 6, b) } else { b }, i as u64 / 6 * 10);
+            p.feed(if x & 0x700 != 0 { fit(i % 6, b) } else { b }, i as u64 / 6 * 10, false);
             if i % 64 == 0 {
                 assert!(rest(p, i as u64 / 6 * 10).len() <= QUEUE + 2);
             }
