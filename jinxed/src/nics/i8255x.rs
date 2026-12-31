@@ -8,7 +8,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::nic::i8255x::{self, config, rx_len, ADDRESS, CONFIGURE, DONE, END, OK, PAUSE, TRANSMIT};
 use jinxed::nic::{is_card, wires, Link};
 
-use super::{delay_us, until, Dma, Regs, BUF};
+use super::{delay_us, until, dma, Dma, Regs, BUF};
 use crate::pci;
 
 /// The state of its two halves; a command for them (0 once it is taken),
@@ -80,9 +80,9 @@ impl I8255x {
         let mut c = I8255x {
             regs,
             phy: None,
-            rx: Dma::new(frames, RX_N * BUF)?,
+            rx: dma(frames, RX_N * BUF)?,
             rx_next: 0,
-            tx: Dma::new(frames, TX_N * BUF)?,
+            tx: dma(frames, TX_N * BUF)?,
             tx_next: 0,
             mac,
         };

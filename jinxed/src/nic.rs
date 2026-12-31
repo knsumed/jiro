@@ -3,19 +3,103 @@
 //! the virtqueues of virtio-net; the other cards each have a file. And of
 //! several cards, the one to use.
 
+pub mod alc;
+pub mod bge;
 pub mod e1000;
 pub mod i8255x;
+pub mod jme;
+pub mod msk;
 pub mod ne2k;
+pub mod nfe;
 pub mod pcnet;
 pub mod r8139;
 pub mod r8169;
 pub mod tulip;
+pub mod vge;
 pub mod vmxnet3;
+pub mod vr;
 pub mod wires;
 
 /// Whether `mac` can be one card's address: not empty, nor a group's.
 pub fn is_card(mac: [u8; 6]) -> bool {
     mac != [0; 6] && mac[0] & 1 == 0
+}
+
+/// A card that takes frames to send and sends none: how far it was when last
+/// looked at, twice a second, and for how many looks.
+#[derive(Default)]
+pub struct Stall {
+    at: usize,
+    looks: u8,
+}
+
+impl Stall {
+    /// Whether it has been `at` the same place for some 5 seconds with frames
+    /// `waiting`.
+    pub fn stuck(&mut self, waiting: bool, at: usize) -> bool {
+        self.looks = if waiting && at == self.at { self.looks + 1 } else { 0 };
+        self.at = at;
+        if self.looks < 10 {
+            return false;
+        }
+        self.looks = 0;
+        true
+    }
+}
+
+/// Whether a PCI function of that class (its first byte) is a wired network
+/// card. NVIDIA's say, on many boards, that they are a bridge.
+pub fn is_wired(class: u8, vendor: u16, device: u16) -> bool {
+    class == 2 || class == 6 && vendor == 0x10DE && nfe::known(device)
+}
+
+/// When the PC's cards are looked at (`link`): twice a second at most, by the
+/// clock. The drivers count on it: they time a stall in looks, and leave a
+/// card that was reset alone until the next one.
+pub struct Looks(u64);
+
+impl Looks {
+    const MS: u64 = 500;
+
+    /// The cards were just started, at `now`.
+    pub const fn new(now: u64) -> Looks {
+        Looks(now + Looks::MS)
+    }
+
+    /// Whether it is time.
+    pub fn due(&mut self, now: u64) -> bool {
+        let due = now >= self.0;
+        if due {
+            *self = Looks::new(now);
+        }
+        due
+    }
+}
+
+/// How often a card was started again: one that keeps going wrong, even after
+/// good starts, is given up, as each one stops the PC for a while.
+#[derive(Default)]
+pub struct Restarts {
+    n: u8,
+    fine: u8,
+}
+
+impl Restarts {
+    /// Whether to start it once more: three times, if it did not work for a
+    /// minute in between.
+    pub fn again(&mut self) -> bool {
+        self.fine = 0;
+        self.n = (self.n + 1).min(4);
+        self.n < 4
+    }
+
+    /// It worked, when looked at, twice a second.
+    pub fn fine(&mut self) {
+        self.fine += 1;
+        if self.fine == 120 {
+            *self = Restarts::default();
+        }
+    }
 }
 
 /// What a card says of its cable, the worst first; some cannot tell.

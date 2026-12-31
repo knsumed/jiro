@@ -1,6 +1,41 @@
 use super::virtq::{self, Layout};
 use super::*;
 
+/// Zeroed frames for a model of a card, at the start of a page: all in the same 4 GiB,
+/// for rings that only have half of an address.
+pub fn frames(pages: u64) -> Option<u64> {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::OnceLock;
+    static ALL: OnceLock<usize> = OnceLock::new();
+    static USED: AtomicUsize = AtomicUsize::new(0);
+    const LEN: usize = 64 << 20;
+    // Twice as much: one half or the other crosses no 4 GiB.
+    let all = *ALL.get_or_init(|| {
+        let at = (std::vec![0u8; 2 * LEN + 4096].leak().as_ptr() as usize).next_multiple_of(4096);
+        if at >> 32 == (at + LEN - 1) >> 32 { at } else { at + LEN }
+    });
+    let at = USED.fetch_add(pages as usize * 4096, std::sync::atomic::Ordering::Relaxed);
+    assert!(at + pages as usize * 4096 <= LEN);
+    Some((all + at) as u64)
+}
+
+#[test]
+fn wired_cards_by_class() {
+    assert!(is_wired(2, 0x8086, 0x100E) && is_wired(2, 0x10DE, 0x0269));
+    assert!(is_wired(6, 0x10DE, 0x0269), "an nForce port that says it is a bridge");
+    assert!(!is_wired(6, 0x10DE, 0x0260), "the same chip's real bridge");
+    assert!(!is_wired(6, 0x8086, 0x0269) && !is_wired(1, 0x10DE, 0x0269));
+}
+
+#[test]
+fn looks_go_by_the_clock() {
+    let mut looks = Looks::new(1000);
+    // Asked more often, as when something is plugged into USB.
+    let at: std::vec::Vec<u64> = (1000..3000).step_by(7).filter(|&now| looks.due(now)).collect();
+    assert_eq!(at.len(), 3);
+    assert!(at[0] >= 1500 && at.windows(2).all(|w| w[1] - w[0] >= 500));
+}
+
 #[test]
 fn intel_families() {
     assert_eq!(intel_family(0x100E), Some(Family::E1000), "QEMU's default");

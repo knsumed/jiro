@@ -24,11 +24,18 @@ use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::net::{ntp, Addr, Config, Error, Poll, Socket, Stack};
-use jinxed::nic::{choose_with_air as choose, Link};
+use jinxed::nic::{choose_with_air as choose, is_wired, Link, Looks};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
 use crate::e1000::{self, E1000};
+use crate::nics::alc::{self, Alc};
+use crate::nics::bge::{self, Bge};
+use crate::nics::jme::{self, Jme};
+use crate::nics::msk::{self, Msk};
+use crate::nics::nfe::{self, Nfe};
+use crate::nics::vge::{self, Vge};
+use crate::nics::vr::{self, Vr};
 use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip::Tulip, vmxnet3::Vmxnet3};
 use crate::pci;
 use crate::r8169::{self, R8169};
@@ -59,6 +66,13 @@ pub enum Card {
     Amd(Pcnet),
     Dec(Tulip),
     Ne2k(Ne2k),
+    Atheros(Alc),
+    Broadcom(Bge),
+    Marvell(Msk),
+    Nvidia(Nfe),
+    JMicron(Jme),
+    Rhine(Vr),
+    Velocity(Vge),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
     /// Wi-Fi: which one and on which network, and its address.
@@ -78,6 +92,13 @@ macro_rules! driver {
             Card::Amd($c) => $do,
             Card::Dec($c) => $do,
             Card::Ne2k($c) => $do,
+            Card::Atheros($c) => $do,
+            Card::Broadcom($c) => $do,
+            Card::Marvell($c) => $do,
+            Card::Nvidia($c) => $do,
+            Card::JMicron($c) => $do,
+            Card::Rhine($c) => $do,
+            Card::Velocity($c) => $do,
             Card::Usb(..) => $usb,
             Card::Air(..) => $air,
         }
@@ -95,6 +116,13 @@ impl Card {
         let c = c.or_else(|| I8255x::init(dev, frames).map(Card::Intel100));
         let c = c.or_else(|| Pcnet::init(dev, frames).map(Card::Amd));
         let c = c.or_else(|| Tulip::init(dev, frames).map(Card::Dec));
+        let c = c.or_else(|| alc::init(dev, frames, ram).map(Card::Atheros));
+        let c = c.or_else(|| bge::init(dev, frames, ram).map(Card::Broadcom));
+        let c = c.or_else(|| msk::init(dev, frames, ram).map(Card::Marvell));
+        let c = c.or_else(|| nfe::init(dev, frames, ram).map(Card::Nvidia));
+        let c = c.or_else(|| jme::init(dev, frames, ram).map(Card::JMicron));
+        let c = c.or_else(|| vr::init(dev, frames).map(Card::Rhine));
+        let c = c.or_else(|| vge::init(dev, frames, ram).map(Card::Velocity));
         c.or_else(|| Ne2k::init(dev, frames).map(Card::Ne2k))
     }
 
@@ -110,6 +138,7 @@ impl Card {
         match self {
             Card::Intel(c) => c.name(),
             Card::Realtek(c) => c.name(),
+            Card::Atheros(c) => c.name(),
             Card::Virtio(_) => "virtio-net",
             Card::Vmware(_) => "vmxnet3",
             Card::Realtek100(_) => "rtl8139",
@@ -117,6 +146,12 @@ impl Card {
             Card::Amd(_) => "pcnet",
             Card::Dec(_) => "tulip",
             Card::Ne2k(_) => "ne2000",
+            Card::Broadcom(_) => "bcm57xx",
+            Card::Marvell(_) => "yukon2",
+            Card::Nvidia(_) => "nforce",
+            Card::JMicron(_) => "jmc250",
+            Card::Rhine(_) => "rhine",
+            Card::Velocity(_) => "velocity",
             Card::Usb(_, _, name) => name,
             Card::Air(..) => wifi::driver(),
         }
@@ -196,9 +231,7 @@ const USB: usize = 4;
 const AIR: usize = 5;
 static mut NICS: [Option<Nic>; AIR + 1] = [const { None }; AIR + 1];
 static mut NOW: Option<usize> = None;
-static mut LOOK_AT: u64 = 0;
-/// Between two looks at the links, in ms.
-const LINK_MS: u64 = 500;
+static mut LOOKS: Looks = Looks::new(0);
 /// The stack is there, from boot on: with no card too, as one may come.
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
@@ -361,7 +394,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
 /// Starts the PC's cards, and chooses the one used.
 fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     let kept = frames.keep(true);
-    let found = pci::devices().filter(|d| d.class().0 == 2).filter_map(|d| Card::take(d, frames, ram));
+    let found = pci::devices().filter(|d| is_wired(d.class().0, d.vendor_device().0, d.vendor_device().1)).filter_map(|d| Card::take(d, frames, ram));
     for (place, c) in nics()[..USB].iter_mut().zip(found) {
         *place = Some(Nic::new(c));
     }
@@ -373,7 +406,10 @@ fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     crate::mtw::init(frames, ram);
     frames.keep(kept);
     let now = choose(&links(), None);
-    unsafe { *addr_of_mut!(NOW) = now };
+    unsafe {
+        *addr_of_mut!(NOW) = now;
+        *addr_of_mut!(LOOKS) = Looks::new(sched::now_ms());
+    }
 }
 
 /// After a sleep: the cards are started again, and the network looks where it
@@ -408,8 +444,8 @@ fn look(now: u64) {
     let (there, air) = (usb::card(), wifi::card());
     let moved = which(USB) != there.map(|c| c.0);
     let roamed = which(AIR) != air.map(|c| c.0);
-    let next_look = unsafe { &mut *addr_of_mut!(LOOK_AT) };
-    if !moved && !roamed && now < *next_look {
+    let due = unsafe { (*addr_of_mut!(LOOKS)).due(now) };
+    if !moved && !roamed && !due {
         return;
     }
     if moved {
@@ -419,11 +455,13 @@ fn look(now: u64) {
         nics()[AIR] = air.map(|(k, mac)| Nic::new(Card::Air(k, mac)));
     }
     let was_up = card().is_some_and(|c| c.up());
-    for n in nics().iter_mut().flatten() {
+    for n in nics().iter_mut().flatten().filter(|n| due || matches!(n.card, Card::Usb(..) | Card::Air(..))) {
         n.link = n.card.link();
     }
     // From the end of this one: a slow adapter must not take all the time.
-    *next_look = sched::now_ms() + LINK_MS;
+    if due {
+        unsafe { *addr_of_mut!(LOOKS) = Looks::new(sched::now_ms()) };
+    }
     let in_use = unsafe { &mut *addr_of_mut!(NOW) };
     let next = choose(&links(), *in_use);
     let other = next != *in_use || moved && next == Some(USB) || roamed && next == Some(AIR);

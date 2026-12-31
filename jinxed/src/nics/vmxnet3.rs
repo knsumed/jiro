@@ -8,7 +8,7 @@ use jinxed::memory::MemRegion;
 use jinxed::nic::is_card;
 use jinxed::nic::vmxnet3::{done, rx_len, rx_word, shared, tx_words, Rings, RX2_N, RX_DONE_N, RX_N, SHARED, TX_N};
 
-use super::{map, until, Dma, Regs, BUF};
+use super::{map, until, dma, Dma, Regs, BUF};
 use crate::pci;
 
 /// In the first BAR: no interrupts; how far each ring is filled.
@@ -87,20 +87,20 @@ impl Vmxnet3 {
         let mut c = Vmxnet3 {
             data,
             regs,
-            rx: Dma::new(frames, RX_N * 16)?,
-            rx_bufs: Dma::new(frames, RX_N * BUF)?,
+            rx: dma(frames, RX_N * 16)?,
+            rx_bufs: dma(frames, RX_N * BUF)?,
             rx_fill: At::START,
-            rx_done: Dma::new(frames, RX_DONE_N * 16)?,
+            rx_done: dma(frames, RX_DONE_N * 16)?,
             rx_seen: At::START,
-            tx: Dma::new(frames, TX_N * 16)?,
-            tx_bufs: Dma::new(frames, TX_N * BUF)?,
+            tx: dma(frames, TX_N * 16)?,
+            tx_bufs: dma(frames, TX_N * BUF)?,
             tx_fill: At::START,
-            tx_done: Dma::new(frames, TX_N * 16)?,
+            tx_done: dma(frames, TX_N * 16)?,
             tx_seen: At::START,
             tx_busy: 0,
             mac,
         };
-        let rx2 = Dma::new(frames, RX2_N * 16)?;
+        let rx2 = dma(frames, RX2_N * 16)?;
         let rings = Rings {
             rx: c.rx.at(0) as u64,
             rx2: rx2.at(0) as u64,
@@ -108,7 +108,7 @@ impl Vmxnet3 {
             tx: c.tx.at(0) as u64,
             tx_done: c.tx_done.at(0) as u64,
         };
-        let page = Dma::new(frames, SHARED)?;
+        let page = dma(frames, SHARED)?;
         let mut b = [0; SHARED];
         shared(&mut b, page.at(0) as u64, &rings);
         page.put(0, &b);

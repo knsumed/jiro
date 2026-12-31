@@ -737,7 +737,7 @@ fn wifi_out(what: Wifi, out: &mut dyn Write) -> bool {
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = bad!(out, "network: no card (jinxed knows most of Intel's and Realtek's, virtio-net, vmxnet3, pcnet, tulip, NE2000 on PCI, and phones and adapters on USB)");
+        let _ = bad!(out, "network: no card (jinxed knows most wired cards of PCs and virtual machines, and phones and adapters on USB)");
         return false;
     }
     let _ = match netdev::config() {

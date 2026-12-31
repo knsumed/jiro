@@ -75,6 +75,36 @@ pub fn full_duplex(ours: u16, theirs: u16) -> bool {
     }
 }
 
+/// What both ends of a cable agreed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speed {
+    pub mbit: u16,
+    pub full: bool,
+}
+
+/// From register 17 of Atheros' and Marvell's PHYs: None until they agree.
+pub fn speed_of_17(v: u16) -> Option<Speed> {
+    let mbit = [10, 100, 1000].get((v >> 14) as usize).filter(|_| v & 1 << 11 != 0)?;
+    Some(Speed { mbit: *mbit, full: v & 1 << 13 != 0 })
+}
+
+/// The same from the registers any PHY has, for one that says it is done:
+/// what this end offers (4) and the other (5), and for a gigabit (9, 10).
+/// None if they have nothing in common.
+pub fn agreed(ours: u16, theirs: u16, ours_fast: u16, theirs_fast: u16) -> Option<Speed> {
+    // The other end's bits are two places further.
+    let fast = ours_fast & theirs_fast >> 2;
+    if fast & 0b11 << 8 != 0 {
+        return Some(Speed { mbit: 1000, full: fast & 1 << 9 != 0 });
+    }
+    let mbit = match ours & theirs {
+        both if both & 0b11 << 7 != 0 => 100,
+        both if both & 0b11 << 5 != 0 => 10,
+        _ => return None,
+    };
+    Some(Speed { mbit, full: full_duplex(ours, theirs) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +151,19 @@ mod tests {
     }
 
     #[test]
+    fn what_two_ends_agree_on() {
+        let speed = |mbit, full| Some(Speed { mbit, full });
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x300, 0x3800), speed(1000, true));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x300, 0x0400), speed(1000, false));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x200, 0x0400), speed(100, true));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0, 0x3800), speed(100, true));
+        assert_eq!(agreed(0x1E1, 0x00E1, 0x300, 0), speed(100, false));
+        assert_eq!(agreed(0x1E1, 0x0061, 0x300, 0), speed(10, true));
+        assert_eq!(agreed(0x1E1, 0x0021, 0x300, 0), speed(10, false));
+        assert_eq!(agreed(0x1E1, 1, 0x300, 0), None);
+    }
+
+    #[test]
     fn no_eeprom() {
         // Nothing drives the wire: all ones, or all zeros.
         assert!(!eeprom(&mut [0; 3], |_| {}, |_| true));
@@ -149,5 +192,8 @@ mod tests {
         assert!(!full_duplex(0x01E1, 0x40E1), "100 half before 10 full");
         assert!(full_duplex(0x01E1, 0x4061));
         assert!(!full_duplex(0x01E1, 0), "nothing said: half");
+        assert_eq!(speed_of_17(0xA800), Some(Speed { mbit: 1000, full: true }));
+        assert_eq!(speed_of_17(0x4800), Some(Speed { mbit: 100, full: false }));
+        assert_eq!((speed_of_17(0xA000), speed_of_17(0xFFFF)), (None, None));
     }
 }
