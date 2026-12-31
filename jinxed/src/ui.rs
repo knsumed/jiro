@@ -345,6 +345,14 @@ pub fn init(
     (true, name)
 }
 
+/// What is on the PS/2 mouse's port, for the hardware report.
+pub fn ps2_pointer(o: &mut dyn core::fmt::Write) -> core::fmt::Result {
+    match ui() {
+        Some(ui) => write!(o, "{}", ui.mouse),
+        None => o.write_str("not looked at"),
+    }
+}
+
 /// A USB or virtio mouse was found: show the pointer even with no PS/2
 /// mouse.
 pub fn mouse_plugged() {
@@ -427,6 +435,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
+    due = due.min(ui.mouse.due().unwrap_or(due));
     let behind = (crate::gpu::behind() || crate::lx::drm::dying()).then(|| sched::now_ms() + 10);
     for t in [crate::intel::next_due(), compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
         due = due.min(t);
@@ -450,7 +459,7 @@ pub fn poll() {
         let p = match irq::next_mouse_byte() {
             Some(b) => ui.mouse.feed(b, now),
             None => {
-                let Some(p) = irq::next_packet().or_else(|| ui.mouse.owed()) else { break };
+                let Some(p) = irq::next_packet().or_else(|| ui.mouse.owed(now)) else { break };
                 Some(p)
             }
         };

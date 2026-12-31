@@ -99,6 +99,9 @@ fn write(o: &mut Text) -> fmt::Result {
     writeln!(o, "time stamp counter: {} kHz", clock::khz())?;
     writeln!(o, "timer: {}", intr::source())?;
     writeln!(o, "keyboard controller: {}", if arch::ps2mouse::there() { "yes" } else { "none" })?;
+    o.write_str("PS/2 mouse or touchpad: ")?;
+    crate::ui::ps2_pointer(o)?;
+    writeln!(o)?;
     writeln!(o, "serial port: {}", if crate::serial::there() { "yes" } else { "none" })?;
 
     writeln!(o, "\n== Memory ==")?;

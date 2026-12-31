@@ -3,7 +3,8 @@
 //! that comes is the port's: a key pressed at the wrong moment must not be
 //! taken for how the controller is set, nor a finger on the pad for an answer.
 
-use super::{touchpad, touchpad::Touchpad, Decoder, Packet};
+use super::pad::{Kind, Pad};
+use super::{alps, elantech, touchpad, touchpad::Touchpad, Decoder, Packet};
 use crate::device::Regs;
 
 pub const DATA: u64 = 0x60;
@@ -17,7 +18,10 @@ pub const NOTHING: u8 = 0xFF;
 pub enum Pointer {
     None,
     Mouse(Decoder),
+    /// Synaptics'.
     Touchpad(Touchpad),
+    /// Elantech's or ALPS'.
+    Pad(Pad),
 }
 
 impl Pointer {
@@ -27,19 +31,26 @@ impl Pointer {
             Pointer::None => None,
             Pointer::Mouse(d) => d.feed(b),
             Pointer::Touchpad(t) => t.feed(b, now),
+            Pointer::Pad(p) => p.feed(b, now),
         }
     }
 
-    /// What is still to be told once there are no more bytes.
-    pub fn owed(&mut self) -> Option<Packet> {
+    /// What is still to be told once there are no more bytes, at `now` ms.
+    pub fn owed(&mut self, now: u64) -> Option<Packet> {
         match self {
             Pointer::Touchpad(t) => t.owed(),
+            Pointer::Pad(p) => p.owed(now),
             _ => None,
         }
     }
 
+    /// When there will be something of that kind, with no byte before.
+    pub fn due(&self) -> Option<u64> {
+        if let Pointer::Pad(p) = self { p.due() } else { None }
+    }
+
     pub fn is_touchpad(&self) -> bool {
-        matches!(self, Pointer::Touchpad(_))
+        matches!(self, Pointer::Touchpad(_) | Pointer::Pad(_))
     }
 
     /// For the boot log.
@@ -49,6 +60,24 @@ impl Pointer {
             Pointer::Mouse(d) if d.has_wheel() => "PS/2 with a wheel",
             Pointer::Mouse(_) => "PS/2",
             Pointer::Touchpad(_) => "PS/2 touchpad",
+            Pointer::Pad(p) => match p.kind() {
+                Kind::Elantech(_) => "PS/2 touchpad (Elantech)",
+                Kind::Alps(_) => "PS/2 touchpad (ALPS)",
+            },
+        }
+    }
+}
+
+/// For the hardware report: its name, and what tells its kin apart.
+impl core::fmt::Display for Pointer {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str(self.name())?;
+        match self {
+            Pointer::Pad(p) => match p.kind() {
+                Kind::Elantech(e) => write!(f, ", version {}, firmware {:06x}, {} by {}", e.version, e.firmware, e.max.0, e.max.1),
+                Kind::Alps(a) => write!(f, ", model {:04x}{}", a.model, if a.seven { ", version 7" } else { "" }),
+            },
+            _ => Ok(()),
         }
     }
 }
@@ -113,7 +142,7 @@ impl<R: Regs> Port<R> {
 
     /// A byte for the mouse; whether it took it. What it sends by itself (the
     /// firmware left it on, and it is touched) is no answer.
-    fn say(&self, b: u8) -> bool {
+    pub(super) fn say(&self, b: u8) -> bool {
         for _ in 0..3 {
             if !self.command(0xD4) || !self.write(b) {
                 return false;
@@ -155,27 +184,30 @@ impl<R: Regs> Port<R> {
 
     /// A byte for a Synaptics touchpad, as mice are never told: four `E8`,
     /// each with two bits of it, the highest first.
-    fn say_pad(&self, b: u8) -> bool {
+    pub(super) fn say_pad(&self, b: u8) -> bool {
         [6, 4, 2, 0].into_iter().all(|at| self.say(0xE8) && self.say(b >> at & 3))
     }
 
-    /// Its answer to query `q`.
-    fn ask(&self, q: u8) -> Option<[u8; 3]> {
-        if !self.say_pad(q) || !self.say(0xE9) {
+    /// The three bytes that `E9` asks for.
+    pub(super) fn status3(&self) -> Option<[u8; 3]> {
+        if !self.say(0xE9) {
             return None;
         }
         Some([self.read()?, self.read()?, self.read()?])
     }
 
-    /// Puts a Synaptics touchpad in its absolute mode, if that is what is
-    /// there and it tells two fingers from one.
-    fn touchpad_on(&self) -> bool {
-        if self.ask(0).is_none_or(|r| r[1] != touchpad::MAGIC) {
-            return false;
-        }
+    /// Its answer to query `q`.
+    pub(super) fn ask(&self, q: u8) -> Option<[u8; 3]> {
+        if self.say_pad(q) { self.status3() } else { None }
+    }
+
+    /// Puts a Synaptics touchpad in its absolute mode, if it tells two
+    /// fingers from one. None: what is there is not one of Synaptics'.
+    fn touchpad_on(&self) -> Option<bool> {
+        self.ask(0).filter(|r| r[1] == touchpad::MAGIC)?;
         let (good, stick) = self.ask(2).map_or((false, false), touchpad::can);
         if !good {
-            return false;
+            return Some(false);
         }
         if stick {
             // The pointing stick behind it is told to report too: the rate
@@ -186,7 +218,32 @@ impl<R: Regs> Port<R> {
         // Told to report before it is done, it refuses (as OpenBSD's pms(4)
         // has it).
         self.0.delay(10_000);
-        on
+        Some(on)
+    }
+
+    /// A touchpad of another maker, told to say where the fingers are. One
+    /// that does not do as told is a mouse again. Each question is one that a
+    /// mouse answers too, and what they changed the defaults put right.
+    fn other_pad(&self) -> Option<Pad> {
+        self.say(0xF6);
+        let mut found = alps::find(self).map(|a| a.map(Kind::Alps));
+        if found.is_none() {
+            self.say(0xF6);
+            found = elantech::find(self).map(|e| e.map(Kind::Elantech));
+        }
+        let kind = found?;
+        if kind.is_none() {
+            self.reset();
+        }
+        kind.map(Pad::new)
+    }
+
+    /// All it was told is forgotten; it is still after that. It says `AA 00`
+    /// once it is done.
+    fn reset(&self) {
+        if self.say(0xFF) && (0..5).any(|_| self.read() == Some(0xAA)) {
+            self.read();
+        }
     }
 
     /// Turns the mouse on (defaults, what more it can do, then reporting).
@@ -199,8 +256,11 @@ impl<R: Regs> Port<R> {
             if !set || !self.say(0xF5) || !self.say(0xF6) {
                 return None;
             }
-            let found = if self.touchpad_on() {
+            let synaptics = self.touchpad_on();
+            let found = if synaptics == Some(true) {
                 Pointer::Touchpad(Touchpad::new())
+            } else if let Some(pad) = if synaptics.is_none() { self.other_pad() } else { None } {
+                Pointer::Pad(pad)
             } else {
                 // What was asked of a touchpad changed a mouse's resolution.
                 self.say(0xF6);
@@ -214,14 +274,41 @@ impl<R: Regs> Port<R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::boxed::Box;
     use std::collections::VecDeque;
     use std::vec::Vec;
 
+    /// Another device on the port: what it says to a byte.
+    pub trait Model {
+        fn byte(&mut self, b: u8) -> Vec<u8>;
+    }
+
+    /// One that is looked at later, or that goes through another start.
+    pub type Shared<M> = std::rc::Rc<RefCell<M>>;
+
+    impl<M: Model> Model for Shared<M> {
+        fn byte(&mut self, b: u8) -> Vec<u8> {
+            self.borrow_mut().byte(b)
+        }
+    }
+
+    /// What is found when `m` is on the port, how the port was left, and
+    /// how many ms went by.
+    pub fn with(m: Box<dyn Model>) -> (Pointer, u8, u64) {
+        let p = pc(None);
+        p.borrow_mut().other = Some(m);
+        let found = Port(Io(&p)).init(|_| {});
+        let p = p.borrow();
+        (found, p.config, p.waited / 1000)
+    }
+
     /// The controller, and what is on its second port.
     struct Pc {
+        other: Option<Box<dyn Model>>,
+        waited: u64,
         config: u8,
         /// What the next byte at DATA is for, and what comes out: whether
         /// from the second port, and the byte.
@@ -248,6 +335,8 @@ mod tests {
 
     fn pc(caps: Option<[u8; 3]>) -> RefCell<Pc> {
         RefCell::new(Pc {
+            other: None,
+            waited: 0,
             config: 0x65,
             next: 0,
             out: VecDeque::new(),
@@ -336,7 +425,10 @@ mod tests {
             }
             match std::mem::replace(&mut p.next, 0) {
                 0x60 => p.config = v,
-                0xD4 => p.mouse(v),
+                0xD4 => match p.other.as_mut().map(|m| m.byte(v)) {
+                    Some(answer) => p.out.extend(answer.into_iter().map(|b| (true, b))),
+                    None => p.mouse(v),
+                },
                 _ => panic!("for the keyboard"),
             }
         }
@@ -354,6 +446,7 @@ mod tests {
         }
         fn delay(&self, us: u32) {
             let mut p = self.0.borrow_mut();
+            p.waited += us as u64;
             p.busy = p.busy.saturating_sub(us);
         }
     }

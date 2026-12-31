@@ -1,8 +1,8 @@
 //! The PS/2 controller, its keyboard's settings, and the mouse or touchpad on
 //! its second port.
 //! Its bytes come with IRQ 12 (see `irq`). A touchpad speaks as a mouse
-//! does until told otherwise: Synaptics ones are, for two fingers to
-//! scroll; the others (ALPS, Elantech...) stay mice (`jinxed::mouse::port`).
+//! does until told otherwise: Synaptics', Elantech's and ALPS' are, for two
+//! fingers to scroll; the others stay mice (`jinxed::mouse::port`).
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 

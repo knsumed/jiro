@@ -292,7 +292,7 @@ impl Touch {
     }
 
     /// The fingers on a pad of `size` and its buttons (1: the pad itself,
-    /// 2 and 4: left and right beside it), at `now` ms, `dt` tenths of a ms
+    /// 2, 4 and 8: left, right and middle beside it), at `now` ms, `dt` tenths of a ms
     /// after the last ones.
     pub fn pad(&mut self, (contacts, size): (&[Contact], (i32, i32)), buttons: u8, now: u64, dt: u32, taste: Taste, out: &mut impl FnMut(Packet)) {
         let far = self.follow(contacts);
@@ -313,7 +313,7 @@ impl Touch {
                 self.doing = Doing::Three(0);
             }
         }
-        self.beside = buttons >> 1 & (LEFT | RIGHT);
+        self.beside = buttons >> 1 & (LEFT | RIGHT | MIDDLE);
         if buttons & 1 == 0 {
             self.pressed = 0;
         } else if self.pressed == 0 {
@@ -458,6 +458,11 @@ impl Touch {
         }
         self.tell(None, out);
         true
+    }
+
+    /// When `tick` has something to do.
+    pub fn due(&self) -> Option<u64> {
+        (self.tapped && self.hold != 0).then_some(self.hold)
     }
 
     /// It is gone, or went silent: no finger is on it, no button is down.
