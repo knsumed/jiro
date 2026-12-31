@@ -371,6 +371,7 @@ fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     crate::rtw::init(frames, ram);
     crate::iwl::init(frames, ram);
     crate::mtw::init(frames, ram);
+    crate::ath::init(frames, ram);
     frames.keep(kept);
     let now = choose(&links(), None);
     unsafe { *addr_of_mut!(NOW) = now };

@@ -204,6 +204,7 @@ fn sleep(others: u64) -> Result<u64, Why> {
     crate::rtw::stop();
     crate::iwl::stop();
     crate::mtw::stop();
+    crate::ath::stop();
     BUSY.store(true, Relaxed);
     let keys = ps2mouse::config();
     xhci::stop(frames);

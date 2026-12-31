@@ -1,7 +1,7 @@
 //! Wi-Fi, what does not touch the hardware: 802.11's frames (`frame`), the
 //! protection of WPA2 and WPA3 (`sae`, `keys`, `ccmp`), a station that finds
 //! networks and joins them (`station`), the ones the user knows (`known`), and
-//! how to talk to Atheros' USB adapters (`ath9k`). Written from IEEE
+//! how to talk to Atheros' USB adapters and cards (`ath9k`). Written from IEEE
 //! 802.11-2020 and the RFCs named in each file.
 
 use crate::sha256::hmac;

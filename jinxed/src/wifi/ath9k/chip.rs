@@ -18,7 +18,8 @@
 //! OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 use super::super::Mac;
-use super::eeprom::{self, Eeprom};
+use super::common::{self, iq, mhz, Steps, DO_CAL, TIMING4};
+use super::eeprom::{Eeprom, SMALL};
 use super::{tables, Bus};
 
 /// The noise a quiet channel has, in dBm: at most, at least, usually.
@@ -29,11 +30,8 @@ const CLOCK: u32 = 44;
 const AGC: u32 = 0x9860;
 const AGC_CAL: u32 = 1;
 const AGC_NOISE: u32 = 2;
-const TIMING4: u32 = 0x9920;
-const DO_CAL: u32 = 1 << 16;
 const STA_ID1: u32 = 0x8004;
 const TURBO: u32 = 0x9804;
-const RF_CTL3: u32 = 0x9828;
 
 pub struct Chip {
     pub eeprom: Eeprom,
@@ -47,31 +45,6 @@ pub struct Chip {
     short_at: u64,
     /// The receiver's two halves are being compared.
     iq: bool,
-}
-
-pub fn mhz(channel: u8) -> u32 {
-    2407 + 5 * channel.clamp(1, 13) as u32
-}
-
-/// The channel's frequency as the correlators want it (get_delta_slope_vals):
-/// mantissa and exponent.
-fn slope(x: u32) -> (u32, u32) {
-    let exp = 14 + 24 - x.max(1).ilog2();
-    ((x + (1 << (24 - exp - 1))) >> (24 - exp), exp - 16)
-}
-
-/// The correction for the receiver's two halves, from their powers and
-/// their product.
-fn iq(i: u32, q: u32, product: u32) -> Option<(u32, u32)> {
-    let (by_i, by_q) = ((i / 2 + q / 2) / 128, q / 64);
-    if q == 0 || by_i == 0 || by_q == 0 {
-        return None;
-    }
-    let negative = product > 0x8000_0000;
-    let size = if negative { product.wrapping_neg() } else { product };
-    let a = size / by_i & 0x3F;
-    let b = (i / by_q) as i32 - 64;
-    Some((if negative { a } else { 0x40 - a }, b.clamp(-16, 15) as u32))
 }
 
 impl Chip {
@@ -89,13 +62,13 @@ impl Chip {
             return None;
         }
         let magic = b.read(0x2000).await as u16;
-        let mut words = [0; eeprom::LEN / 2];
+        let mut words = [0; SMALL.len / 2];
         for (i, w) in words.chunks_mut(8).enumerate() {
-            let at = |k: usize| 0x2000 + 4 * (eeprom::START + 8 * i as u32 + k as u32);
+            let at = |k: usize| 0x2000 + 4 * (SMALL.start + 8 * i as u32 + k as u32);
             let got = b.read_all(&core::array::from_fn::<u32, 8, _>(at)[..w.len()]).await;
             w.iter_mut().zip(got).for_each(|(w, g)| *w = g as u16);
         }
-        let Some(eeprom) = Eeprom::new(magic, &words) else {
+        let Some(eeprom) = Eeprom::new(&SMALL, magic, &words) else {
             b.fail("its EEPROM is not readable");
             return None;
         };
@@ -145,7 +118,7 @@ impl Chip {
         load(b, if self.eeprom.high_power() { tables::GAIN_HIGH } else { tables::GAIN_NORMAL }).await;
         if self.revision == 0 {
             b.set(0x9910, 1).await;
-            b.field(RF_CTL3, 0xFF00_0000, 0xA).await;
+            b.field(0x9828, 0xFF00_0000, 0xA).await;
         }
         load(b, tables::COMMON).await;
         b.set(0x8048, 0x0200_0020).await;
@@ -160,8 +133,8 @@ impl Chip {
 
         b.write(0xA200, 4).await;
         b.field(0x8060, 0xFFFF_0000, 0xC7FF).await;
-        self.tune(b, channel).await;
-        self.board(b).await;
+        apply(b, &common::spurs(&self.eeprom, mhz(channel))).await;
+        apply(b, &common::board_small(&self.eeprom, true)).await;
 
         // Its address, as a station (reset_opmode).
         let word = |i: usize| u32::from_le_bytes([mac[i], mac[i + 1], *mac.get(i + 2).unwrap_or(&0), *mac.get(i + 3).unwrap_or(&0)]);
@@ -222,7 +195,7 @@ impl Chip {
         if !self.power(b, channel).await {
             return false;
         }
-        self.tune(b, channel).await;
+        apply(b, &common::spurs(&self.eeprom, mhz(channel))).await;
         b.write(0x981C, 1).await;
         b.flush().await;
         b.write(0x997C, 0).await;
@@ -290,124 +263,15 @@ impl Chip {
     }
 
     async fn power(&mut self, b: &Bus, channel: u8) -> bool {
-        let Some(p) = self.eeprom.power(mhz(channel)) else {
+        let mhz = mhz(channel);
+        let Some((p, d)) = self.eeprom.power(mhz, 1).and_then(|p| Some((self.eeprom.detector(mhz, 0, &p)?, p))).map(|(d, p)| (p, d)) else {
             b.fail("its EEPROM has no usable calibration");
             return false;
         };
-        b.modify(0xA258, p.count << 14 | p.gains[0] << 16 | p.gains[1] << 18, 0x3F_C000).await;
-        let bounds = p.bounds.iter().enumerate().fold(p.overlap as u32, |r, (i, &v)| r | (v as u32 & 0x3F) << (4 + 6 * i));
-        b.write(0xA26C, bounds).await;
-        for (i, w) in p.table.chunks(4).enumerate() {
-            b.write(0xA280 + 4 * i as u32, u32::from_le_bytes([w[0], w[1], w[2], w[3]])).await;
-        }
-        // The registers count from -5 dBm.
-        let reg = |r: [u8; 4]| u32::from_le_bytes(r.map(|p| (p + 10) & 0x3F));
-        let (c, o, h) = (p.cck, p.ofdm, p.ht);
-        b.write(0x9934, reg([o[0]; 4])).await;
-        b.write(0x9938, reg(o)).await;
-        b.write(0xA234, reg([c[0], o[0], c[1], c[1]])).await;
-        b.write(0xA238, reg([c[2], c[2], c[3], c[3]])).await;
-        b.write(0xA38C, reg([h[0], h[1], h[2], h[3]])).await;
-        b.write(0xA390, reg([h[4], h[5], h[6], h[7]])).await;
-        b.write(0x993C, 63).await;
+        apply(b, &common::gains(&p)).await;
+        apply(b, &common::detector(&p, &d)).await;
+        apply(b, &common::rates(&p, 10)).await;
         true
-    }
-
-    /// What depends on the frequency besides the synthesizer.
-    async fn tune(&mut self, b: &Bus, channel: u8) {
-        let x = 0x6400_0000 / mhz(channel);
-        let (man, exp) = slope(x);
-        b.modify(0x9814, (man << 17) | (exp << 13 & 0x1E000), 0xFFFF_E000).await;
-        let (man, exp) = slope(9 * x / 10);
-        b.modify(0x99D0, (man << 4 & 0x7FFF0) | (exp & 0xF), 0x7FFFF).await;
-
-        // Frequencies it disturbs itself are left out (spur_mitigate).
-        b.clear(0xA22C, 0x40).await;
-        let near = self.eeprom.spurs().map(|s| s - mhz(channel) as i32).find(|s| (-9..10).contains(s));
-        let Some(spur) = near else { return };
-        b.set(TIMING4, 0xF000_0000).await;
-        b.write(0x994C, 0x03FF_FF28).await;
-        let phase = (spur * 524_288 / 10) as u32 & 0xF_FFFF;
-        let freq = (spur * 2048 / 44) as u32 & 0x3FF;
-        b.write(0x99A0, 1 << 30 | freq << 20 | phase).await;
-        b.write(0x99C0, 0).await;
-        let bin = spur * 320;
-        for (i, (pilot, chan)) in [(0x9980, 0x9998), (0x9984, 0x999C), (0xA3B0, 0x99D4), (0xA3B4, 0x99D8)].into_iter().enumerate() {
-            let first = -6000 + 3000 * i as i32 + if i > 1 { 100 } else { 0 };
-            let mask = (0..30).filter(|k| (first + 100 * k - bin).abs() < 100).fold(0, |m, k| m | 1 << k);
-            b.write(pilot, mask).await;
-            b.write(chan, mask).await;
-        }
-        // Two bits for each carrier near it, below 0 and above.
-        let m = |i: i32| (i != 0 && (-100 * i - bin).abs() < 75) as u32;
-        let p = |i: i32| (i != 0 && (100 * i - bin).abs() < 75) as u32;
-        let pack = |of: &dyn Fn(i32) -> u32| (0..16).fold(0, |w, k| w << 2 | of(k));
-        let odd = [16, 16, 18, 18, 20, 20, 22, 22, 24, 24, 25, 26, 27, 28, 29, 30];
-        for (r, copy, v) in [
-            (0x9900, 0xA3A0, pack(&|k| m(46 + k))),
-            (0x9904, 0xA3A4, pack(&|k| if k == 0 { 0 } else { m(30 + k) })),
-            (0x9908, 0xA3A8, pack(&|k| m(odd[k as usize]))),
-            (0x990C, 0xA3AC, pack(&m)),
-            (0x9988, 0xA3B8, pack(&|k| p(if k == 0 { 0 } else { 16 - k }))),
-            (0x998C, 0xA3BC, pack(&|k| p(if k == 0 { 0 } else { 31 - k }))),
-            (0x9990, 0xA3C0, pack(&|k| p(if k == 0 { 0 } else { 46 - k }))),
-            (0x9994, 0xA3C4, pack(&|k| p(61 - k))),
-        ] {
-            b.write(r, v).await;
-            b.write(copy, v).await;
-        }
-    }
-
-    /// What the EEPROM says of the adapter's own parts (set_board_values).
-    async fn board(&mut self, b: &Bus) {
-        let e = &self.eeprom;
-        let rev = e.revision();
-        b.write(0x9964, e.modal_long(4)).await;
-        b.set(0x9960, e.modal_long(0)).await;
-        b.modify(TIMING4, (e.modal(22) << 5 & 0x7E0) | (e.modal(23) & 0x1F), 0x7FF).await;
-        let mut attenuation = 23;
-        if rev >= 3 {
-            attenuation = e.modal(10);
-            let gain = (e.modal(32) << 12 & 0x1F000) | (e.modal(31) & 0x3F) | (e.modal(35) << 17 & 0x3E_0000) | (e.modal(34) << 6 & 0xFC0);
-            for r in [0xA20C, 0xB20C] {
-                b.modify(r, gain, 0x3F_FFFF).await;
-            }
-        }
-        for r in [0x9848, 0xA848] {
-            b.modify(r, (attenuation << 7 & 0x3F80) | (e.modal(11) << 14 & 0x1F_C000), 0x1F_FF80).await;
-        }
-        let version = e.modal(37);
-        if version >= 3 {
-            let (one, two) = (e.halves(39).1, e.halves(41).1);
-            let v = (one & 1) << 24 | (two & 3) << 25 | (two >> 2 & 3) << 27 | (one >> 1 & 1) << 29 | (one >> 2 & 1) << 30;
-            b.modify(0x99AC, v, 0x7F00_0000).await;
-            b.modify(0xA208, (one >> 3 & 1) << 13, 1 << 13).await;
-        }
-        // The output stages' currents.
-        let (ob, db1, db2) = (e.halves(25), e.halves(26), e.halves(36));
-        let ob = match version {
-            2.. => [ob.0, ob.1, e.halves(38).0],
-            1 => [ob.0, ob.1, ob.1],
-            _ => [ob.0; 3],
-        };
-        let db2 = if version >= 1 { db2.0 } else { db1.0 };
-        b.modify(0x7828, (ob[0] & 7) << 18 | (ob[1] & 7) << 15 | (ob[2] & 7) << 12 | (db1.0 & 7) << 21, 0xFF_F000).await;
-        b.modify(0x782C, (db2 & 7) << 29, 0xE000_0000).await;
-        b.field(0x9844, 0x3F80, e.modal(9)).await;
-        b.field(0x9850, 0xFF, e.modal(12)).await;
-        b.set(0x9834, e.modal(15) * 0x0101_0000 | e.modal(17) * 0x0101).await;
-        b.field(RF_CTL3, 0xFF_0000, e.modal(16)).await;
-        b.field(0x9864, 0xF_F000, e.modal(18)).await;
-        b.field(0x99B8, 0xFF, e.modal(18)).await;
-        if rev >= 2 {
-            b.modify(0x9824, e.modal(28) | e.modal(29) << 8, 0xFFFF).await;
-        }
-        let scale = e.modal(46) & 0x1F;
-        if !e.high_power() && scale != 0 {
-            for (r, mask) in [(0xA278, 0x210_8421), (0xA394, 0x210_8421), (0xA3DC, 0x210_8421), (0xA27C, 0x8021), (0xA398, 0x21), (0xA3E0, 0x21)] {
-                b.modify(r, mask * scale, mask * 0x1F).await;
-            }
-        }
     }
 
     /// After a reset (init_cal).
@@ -456,6 +320,16 @@ impl Chip {
         // It may hear a frame now: the next time then.
         if b.until(AGC, AGC_NOISE, 0).await {
             b.modify(0x9864, (-50i32 as u32) << 1 & 0x1FF, 0x1FF).await;
+        }
+    }
+}
+
+async fn apply(b: &Bus, s: &Steps) {
+    for &(r, v, mask) in s.list() {
+        if mask == !0 {
+            b.write(r, v).await;
+        } else {
+            b.modify(r, v, mask).await;
         }
     }
 }
@@ -582,27 +456,4 @@ async fn amplifier(b: &Bus) {
         b.write(r, v).await;
     }
     b.flush().await;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_for_the_correlators() {
-        // Worked out by hand from the formula, for channel 1.
-        let x = 0x6400_0000 / 2412;
-        let (man, exp) = slope(x);
-        assert_eq!(exp, 14 + 24 - 19 - 16);
-        assert_eq!(man, (x + (1 << 4)) >> 5);
-        assert!((1..=13).all(|c| slope(0x6400_0000 / mhz(c)).0 < 1 << 15));
-    }
-
-    #[test]
-    fn halves_of_the_receiver() {
-        assert_eq!(iq(0, 0, 5), None);
-        assert_eq!(iq(6400, 6400, 0), Some((0x40, 0)));
-        assert_eq!(iq(6400, 6400, 500u32.wrapping_neg()), Some((10, 0)));
-        assert_eq!(iq(25600, 6400, 0), Some((0x40, 15)));
-    }
 }
