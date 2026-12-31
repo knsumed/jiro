@@ -236,7 +236,7 @@ fn cpu(o: &mut Text) -> fmt::Result {
 /// IDE whose disk is asked for at the old ports.
 fn missed(d: &pci::Device) -> bool {
     let ide = d.class().0 == 1 && d.class().1 == 1 && block::disks().any(|b| b.driver() == "ATA");
-    !ide && !d.driven() && d.kind() == 0 && !matches!(d.class().0, 0x03 | 0x05 | 0x06 | 0x08 | 0x0B | 0x11)
+    !ide && !d.driven() && d.kind() == 0 && !d.is_bridge() && !matches!(d.class().0, 0x03 | 0x05 | 0x08 | 0x0B | 0x11)
 }
 
 /// What the class of a device says, for those people know.

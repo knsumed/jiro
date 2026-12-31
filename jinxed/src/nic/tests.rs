@@ -20,6 +20,23 @@ pub fn frames(pages: u64) -> Option<u64> {
 }
 
 #[test]
+fn wired_cards_by_class() {
+    assert!(is_wired(2, 0x8086, 0x100E) && is_wired(2, 0x10DE, 0x0269));
+    assert!(is_wired(6, 0x10DE, 0x0269), "an nForce port that says it is a bridge");
+    assert!(!is_wired(6, 0x10DE, 0x0260), "the same chip's real bridge");
+    assert!(!is_wired(6, 0x8086, 0x0269) && !is_wired(1, 0x10DE, 0x0269));
+}
+
+#[test]
+fn looks_go_by_the_clock() {
+    let mut looks = Looks::new(1000);
+    // Asked more often, as when something is plugged into USB.
+    let at: std::vec::Vec<u64> = (1000..3000).step_by(7).filter(|&now| looks.due(now)).collect();
+    assert_eq!(at.len(), 3);
+    assert!(at[0] >= 1500 && at.windows(2).all(|w| w[1] - w[0] >= 500));
+}
+
+#[test]
 fn intel_families() {
     assert_eq!(intel_family(0x100E), Some(Family::E1000), "QEMU's default");
     assert_eq!(intel_family(0x10D3), Some(Family::E1000e), "QEMU's e1000e, the 82574L");

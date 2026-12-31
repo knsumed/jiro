@@ -799,7 +799,7 @@ impl<R: Regs, C: Config> Bge<R, C> {
             }
             return;
         };
-        // Half a second a look. (And two for the first 5750's 600 ms.)
+        // Half a second a look at least (`Looks`). (And two for the first 5750's 600 ms.)
         self.resetting = Some((kept, looks + 1));
         let first = if self.chip.id == 0x4000 { 1 } else { 0 };
         if looks < first {

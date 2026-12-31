@@ -117,7 +117,7 @@ type Saved = [Option<(pci::Device, [u32; 16])>; FUNCTIONS];
 static mut PCI: Saved = [None; FUNCTIONS];
 
 fn is_bridge(d: &pci::Device) -> bool {
-    d.class().0 == 6 || d.is_vmd()
+    d.is_bridge() || d.is_vmd()
 }
 
 /// Notes what the PCI functions are set to, then keeps the devices from the

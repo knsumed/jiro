@@ -46,6 +46,35 @@ impl Stall {
     }
 }
 
+/// Whether a PCI function of that class (its first byte) is a wired network
+/// card. NVIDIA's say, on many boards, that they are a bridge.
+pub fn is_wired(class: u8, vendor: u16, device: u16) -> bool {
+    class == 2 || class == 6 && vendor == 0x10DE && nfe::known(device)
+}
+
+/// When the PC's cards are looked at (`link`): twice a second at most, by the
+/// clock. The drivers count on it: they time a stall in looks, and leave a
+/// card that was reset alone until the next one.
+pub struct Looks(u64);
+
+impl Looks {
+    const MS: u64 = 500;
+
+    /// The cards were just started, at `now`.
+    pub const fn new(now: u64) -> Looks {
+        Looks(now + Looks::MS)
+    }
+
+    /// Whether it is time.
+    pub fn due(&mut self, now: u64) -> bool {
+        let due = now >= self.0;
+        if due {
+            *self = Looks::new(now);
+        }
+        due
+    }
+}
+
 /// How often a card was started again: one that keeps going wrong, even after
 /// good starts, is given up, as each one stops the PC for a while.
 #[derive(Default)]

@@ -64,6 +64,8 @@ fn card((id, rev, room, model): (u8, u8, u8, u16)) -> Card {
     r[REVISION as usize] = rev << 4;
     r[MEMORY as usize] = room;
     r[ADDRESS as usize..][..6].copy_from_slice(&MY_MAC);
+    // Its PHYs off, and in their coma.
+    r[PCI as usize + 0x43] = 0b1111 << 2;
     let chip = Chip { id, rev };
     let cable = if matches!(id, FE | FE_P) { FAST } else { GIGABIT };
     let m = State {
@@ -339,6 +341,20 @@ fn each_chip_is_set_up_as_it_needs() {
             assert_eq!(m.r[(MAC_IS + 12 + i / 2 * 4 + i % 2) as usize], MY_MAC[i as usize]);
         }
     }
+}
+
+#[test]
+fn it_is_left_alone_while_another_card_is_used() {
+    let (mut d, c) = start(CARDS[1]);
+    let resets = c.0.borrow().resets;
+    // Sent and reported, but nobody receives from it any more.
+    assert!(d.send(&[1; 60]) && c.0.borrow().sent.len() == 1);
+    for _ in 0..30 {
+        assert!(d.link());
+    }
+    assert_eq!(c.0.borrow().resets, resets);
+    d.receive(|_| panic!("nothing came"));
+    assert!(d.send(&[2; 60]) && d.link());
 }
 
 #[test]

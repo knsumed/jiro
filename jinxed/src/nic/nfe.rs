@@ -45,15 +45,19 @@ pub struct Chip {
     rev: u8,
 }
 
-/// The chip with NVIDIA's PCI id `device` and this revision, if it is one.
-pub fn chip(device: u16, rev: u8) -> Option<Chip> {
-    let known = matches!(
+/// Whether NVIDIA's PCI id `device` is one of these ports.
+pub(super) fn known(device: u16) -> bool {
+    matches!(
         device,
         0x01C3 | 0x0066 | 0x00D6 | 0x0086 | 0x008C | 0x00DF | 0x00E6 | 0x0056 | 0x0057 | 0x0037 | 0x0038 | 0x0268 | 0x0269
             | 0x0372 | 0x0373 | 0x03E5 | 0x03E6 | 0x03EE | 0x03EF | 0x0450..=0x0453 | 0x054C..=0x054F | 0x07DC..=0x07DF
             | 0x0760..=0x0763 | 0x0AB0..=0x0AB3 | 0x0D7D
-    );
-    known.then_some(Chip { device, rev })
+    )
+}
+
+/// The chip with NVIDIA's PCI id `device` and this revision, if it is one.
+pub fn chip(device: u16, rev: u8) -> Option<Chip> {
+    known(device).then_some(Chip { device, rev })
 }
 
 impl Chip {

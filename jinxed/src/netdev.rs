@@ -24,7 +24,7 @@ use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::net::{ntp, Addr, Config, Error, Poll, Socket, Stack};
-use jinxed::nic::{choose_with_air as choose, Link};
+use jinxed::nic::{choose_with_air as choose, is_wired, Link, Looks};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
@@ -226,9 +226,7 @@ const USB: usize = 4;
 const AIR: usize = 5;
 static mut NICS: [Option<Nic>; AIR + 1] = [const { None }; AIR + 1];
 static mut NOW: Option<usize> = None;
-static mut LOOK_AT: u64 = 0;
-/// Between two looks at the links, in ms.
-const LINK_MS: u64 = 500;
+static mut LOOKS: Looks = Looks::new(0);
 /// The stack is there, from boot on: with no card too, as one may come.
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
@@ -391,7 +389,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
 /// Starts the PC's cards, and chooses the one used.
 fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     let kept = frames.keep(true);
-    let found = pci::devices().filter(|d| d.class().0 == 2).filter_map(|d| Card::take(d, frames, ram));
+    let found = pci::devices().filter(|d| is_wired(d.class().0, d.vendor_device().0, d.vendor_device().1)).filter_map(|d| Card::take(d, frames, ram));
     for (place, c) in nics()[..USB].iter_mut().zip(found) {
         *place = Some(Nic::new(c));
     }
@@ -403,7 +401,10 @@ fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     crate::mtw::init(frames, ram);
     frames.keep(kept);
     let now = choose(&links(), None);
-    unsafe { *addr_of_mut!(NOW) = now };
+    unsafe {
+        *addr_of_mut!(NOW) = now;
+        *addr_of_mut!(LOOKS) = Looks::new(sched::now_ms());
+    }
 }
 
 /// After a sleep: the cards are started again, and the network looks where it
@@ -438,11 +439,10 @@ fn look(now: u64) {
     let (there, air) = (usb::card(), wifi::card());
     let moved = which(USB) != there.map(|c| c.0);
     let roamed = which(AIR) != air.map(|c| c.0);
-    let next_look = unsafe { &mut *addr_of_mut!(LOOK_AT) };
-    if !moved && !roamed && now < *next_look {
+    let due = unsafe { (*addr_of_mut!(LOOKS)).due(now) };
+    if !moved && !roamed && !due {
         return;
     }
-    *next_look = now + LINK_MS;
     if moved {
         nics()[USB] = there.map(|(k, mac, name)| Nic::new(Card::Usb(k, mac, name)));
     }
@@ -450,7 +450,7 @@ fn look(now: u64) {
         nics()[AIR] = air.map(|(k, mac)| Nic::new(Card::Air(k, mac)));
     }
     let was_up = card().is_some_and(|c| c.up());
-    for n in nics().iter_mut().flatten() {
+    for n in nics().iter_mut().flatten().filter(|n| due || matches!(n.card, Card::Usb(..) | Card::Air(..))) {
         n.link = n.card.link();
     }
     let in_use = unsafe { &mut *addr_of_mut!(NOW) };

@@ -469,8 +469,8 @@ impl<R: Regs> Msk<R> {
         self.wr(CLOCK_CONTROL, 1);
         self.wr8(CLOCK_GATE, if self.chip.upside_down() { 0x77 } else { 0 });
         // The PHYs on, and (upside down, too) not in their coma.
-        let v = self.rd(PCI + 0x40) & !(0b11 << 26);
-        let phys = if self.chip.upside_down() { v | 1 << 28 } else { v };
+        let v = self.rd(PCI + 0x40) & !(0b1111 << 26);
+        let phys = if self.chip.upside_down() { v | 0b11 << 28 } else { v };
         if self.chip.sleeper() {
             self.wr(PCI + 0x84, self.rd(PCI + 0x84) & 0xF000);
             self.wr(PCI + 0x88, self.rd(PCI + 0x88) & 0b11 << 27);
@@ -778,7 +778,11 @@ impl<R: Regs> Msk<R> {
     /// Whether there is a link; the card follows it, and is started again if
     /// it lost its way.
     pub fn link(&mut self) -> bool {
-        if self.lost || self.stall.stuck(self.link.is_some() && self.tx_sent != self.tx_next, self.tx_sent) {
+        // While another card is used nobody reads what this one reports: it
+        // may well have sent them.
+        let told = self.rings.r32(self.skip + REPORTS_AT + 8 * self.report + 4) & OWNED != 0;
+        let waits = self.link.is_some() && self.tx_sent != self.tx_next && !told;
+        if self.lost || self.stall.stuck(waits, self.tx_sent) {
             (self.link, self.lost) = (None, true);
             // Off the bus, all of it is ones.
             if self.restarts.again() && self.regs.r8(CHIP) == self.chip.id {

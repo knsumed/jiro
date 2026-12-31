@@ -5,6 +5,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion};
+use jinxed::nic::is_wired;
 use jinxed::storage::vmd;
 
 use crate::arch::{inl, outl};
@@ -88,6 +89,12 @@ impl Device {
     /// 0: a device, 1: a bridge to another bus, 2: a CardBus one.
     pub fn kind(&self) -> u32 {
         self.read(0x0C) >> 16 & 0x7F
+    }
+
+    /// Whether it is a bridge of the PC's own, to be left as it is.
+    pub fn is_bridge(&self) -> bool {
+        let (class, (vendor, device)) = (self.class().0, self.vendor_device());
+        class == 6 && !is_wired(class, vendor, device)
     }
 
     /// Whether a driver of jinxed has it: only they let a device reach the
@@ -238,7 +245,7 @@ fn settle(d: Device) {
     // The USB controllers are taken from the firmware first, which plays a
     // keyboard with them; the screen is the firmware's; and host bridges
     // are no device.
-    if !matches!(d.class(), (0x0C, 0x03, _) | (0x03 | 0x06, ..)) {
+    if !matches!(d.class(), (0x0C, 0x03, _) | (0x03, ..)) && !d.is_bridge() {
         d.write(4, command & !0b100);
     }
 }
