@@ -1,5 +1,6 @@
 //! USB: what does not touch the hardware (the xHCI driver is in the bin).
 
+pub mod adapter;
 pub mod asix;
 pub mod audio;
 pub mod bt;
@@ -8,13 +9,16 @@ pub mod hid;
 pub mod hotplug;
 pub mod hub;
 pub mod iso;
+pub mod moschip;
 pub mod msc;
 pub mod net;
 pub mod ohci;
 pub mod pad;
 pub mod pipe;
+pub mod realtek;
 pub mod report;
 pub mod ring;
+pub mod smsc;
 pub mod uas;
 pub mod uhci;
 pub mod video;

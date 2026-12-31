@@ -2,8 +2,9 @@
 //! at a time. What they say is in `jinxed::usb::net`; `netdev` moves frames.
 
 use jinxed::net::Mac;
-use jinxed::usb::asix::{self, Asix, Wire};
-use jinxed::usb::net::{self, rndis, Carry, Kind, Layout, BUF};
+use jinxed::usb::adapter::{Adapter, Chip, Wire};
+use jinxed::usb::net::{self, rndis, Carry, Kind, Layout, BIG, BUF};
+use jinxed::usb::realtek;
 
 use super::*;
 use crate::usbbus::next_gen;
@@ -23,6 +24,7 @@ pub struct Net {
     gen: u32,
     pub slot: u32,
     kind: Kind,
+    name: &'static str,
     layout: Layout,
     mac: Mac,
     dci_in: u32,
@@ -40,7 +42,7 @@ pub struct Net {
     carry: Carry,
     /// An adapter whose cable jinxed itself looks at: with its endpoint 0
     /// and a page for it.
-    asix: Option<(Asix, Ring, u64)>,
+    adapter: Option<(Adapter, Ring, u64)>,
     count: u16,
     /// Since when it has taken no frame, with no room for more.
     full: Option<u64>,
@@ -55,9 +57,9 @@ impl Net {
     }
 
     /// How many transfers wait for frames, and how long each is: an AX88179
-    /// sends up to a page at once.
+    /// and Realtek's send up to a page at once.
     fn shape(&self) -> (usize, usize) {
-        if self.kind == Kind::Ax179 { (RX / 2, 2 * BUF) } else { (RX, BUF) }
+        if matches!(self.kind, Kind::Ax179 | Kind::Realtek) { (RX / 2, BIG) } else { (RX, BUF) }
     }
 
     fn rx_buf(&self, i: usize) -> u64 {
@@ -98,7 +100,7 @@ impl Net {
     }
 }
 
-/// Endpoint 0 of an ASIX adapter; what is asked and answered is at `buf`.
+/// Endpoint 0 of an adapter; what is asked and answered is at `buf`.
 struct Zero<'a> {
     x: &'a mut Xhci,
     ep0: &'a mut Ring,
@@ -131,12 +133,26 @@ impl Wire for Zero<'_> {
 }
 
 impl Xhci {
-    /// One of ASIX's adapters that speaks only ASIX's way: its chip.
-    pub(super) fn asix(&mut self, id: Option<(u16, u16)>, buf: u64) -> Option<asix::Chip> {
+    /// One of the adapters that speak only their maker's way: its chip.
+    pub(super) fn chip(&mut self, id: Option<(u16, u16)>, buf: u64) -> Option<Chip> {
         let (vendor, product) = id?;
         // `maker` left the device's descriptor there.
         let release = unsafe { read_volatile((buf + 2048 + 12) as *const u16) };
-        asix::chip(vendor, product, release)
+        Chip::find(vendor, product, release)
+    }
+
+    /// One of Realtek's of a version that jinxed knows; the others, and one
+    /// that did not start, are left to CDC. It is asked in its first
+    /// configuration, `config`, the maker's own.
+    pub(super) fn realtek(&mut self, id: Option<(u16, u16)>, ep0: &mut Ring, slot: u32, config: u8, buf: u64) -> Option<Chip> {
+        id.filter(|id| realtek::known(id.0, id.1) && !self.realtek_failed)?;
+        self.net_from = self.total;
+        if !self.ask(ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
+            return None;
+        }
+        // The descriptors in the first three quarters of the page stay.
+        let version = realtek::version(&mut Zero { x: self, ep0, slot, buf: buf + 3072 })?;
+        Some(Chip::Realtek(version))
     }
 
     /// As `control`; one the device refuses leaves endpoint 0 halted, one
@@ -183,9 +199,9 @@ impl Xhci {
     }
 
     /// Network device `f` in `slot`: configured, told to start, and
-    /// listened to. `chip`: it is one of ASIX's.
+    /// listened to. `chip`: it speaks its maker's way.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, chip: Option<asix::Chip>, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+    pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, chip: Option<Chip>, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
         if !self.net_free() {
             return None;
         }
@@ -218,13 +234,15 @@ impl Xhci {
             }
         }
         let mac = if let Some(chip) = chip {
-            let at = self.state.page_for(frames, slot)?;
-            let Some(a) = Asix::start(&mut Zero { x: self, ep0: &mut ep0, slot, buf: at }, chip) else {
-                crate::serial::write_str("usb: an ASIX network adapter did not start\n");
+            let mem = self.state.page_for(frames, slot)?;
+            let Some(a) = Adapter::start(&mut Zero { x: self, ep0: &mut ep0, slot, buf: mem }, chip, at.speed) else {
+                let _ = core::fmt::Write::write_fmt(&mut crate::serial::Serial, format_args!("usb: a network adapter did not start: {}\n", chip.name()));
+                // The next time by CDC.
+                self.realtek_failed |= matches!(chip, Chip::Realtek(_));
                 return None;
             };
-            let mac = a.mac;
-            started = Some((a, at));
+            let mac = a.mac();
+            started = Some((a, mem));
             mac
         } else if f.kind == Kind::Rndis {
             self.rndis(&mut ep0, slot, control, rndis::INIT, buf)?;
@@ -242,7 +260,7 @@ impl Xhci {
         if f.setting != 0 && !self.ask(&mut ep0, slot, setup(1, 11, f.setting as u16, f.data as u16, 0), None) {
             return None;
         }
-        if matches!(f.kind, Kind::Ecm | Kind::Ncm) {
+        if chip.is_none() && matches!(f.kind, Kind::Ecm | Kind::Ncm) {
             // Frames for this card, for all, and for groups. Some know no
             // filter, and give all there is.
             self.ask(&mut ep0, slot, setup(0x21, 0x43, 0xE, control, 0), None);
@@ -251,6 +269,7 @@ impl Xhci {
             gen: next_gen(),
             slot,
             kind: f.kind,
+            name: chip.map_or(f.kind.name(), Chip::name),
             layout,
             mac,
             dci_in,
@@ -263,7 +282,7 @@ impl Xhci {
             tx: [0; TX],
             head: 0,
             carry: Carry::new(),
-            asix: started.map(|(a, at)| (a, ep0, at)),
+            adapter: started.map(|(a, at)| (a, ep0, at)),
             count: 0,
             full: None,
             dead: false,
@@ -314,19 +333,19 @@ fn both() -> Option<(&'static mut Xhci, u32)> {
 /// address and its driver.
 pub fn card() -> Option<(u32, Mac, &'static str)> {
     let (x, gen) = both()?;
-    x.net.as_ref().map(|n| (gen, n.mac, n.kind.name()))
+    x.net.as_ref().map(|n| (gen, n.mac, n.name))
 }
 
 /// Whether its cable is in, as far as it says.
 pub fn link() -> bool {
     let Some((x, _)) = both() else { return false };
-    let Some((mut a, mut ep0, buf)) = x.net.as_mut().and_then(|n| n.asix.take()) else { return true };
+    let Some((mut a, mut ep0, buf)) = x.net.as_mut().and_then(|n| n.adapter.take()) else { return true };
     let slot = x.net.as_ref().map_or(0, |n| n.slot);
     x.net_from = x.total;
     let up = a.link(&mut Zero { x, ep0: &mut ep0, slot, buf });
     // It may have been unplugged meanwhile, but its slot is still its own.
     if let Some(n) = x.net.as_mut().filter(|n| n.slot == slot) {
-        n.asix = Some((a, ep0, buf));
+        n.adapter = Some((a, ep0, buf));
         n.dead |= up.is_none();
     }
     up == Some(true)
