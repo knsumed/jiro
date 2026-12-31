@@ -81,7 +81,7 @@ impl Stick {
 
 pub struct Touchpad {
     bytes: [u8; 6],
-    n: usize,
+    pub(super) n: usize,
     /// Fingers on it (2: two or more), and where the first is.
     fingers: u8,
     at: (i32, i32),

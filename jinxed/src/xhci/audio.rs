@@ -219,7 +219,7 @@ impl Xhci {
         self.audio_place()?;
         let total = unsafe { read_volatile((buf + 2) as *const u16) }.clamp(9, PAGE as u16);
         if total > 255 {
-            self.net_from = self.total;
+            self.allow(net::SETUP_MS);
             clear(buf, PAGE as usize);
             if !self.ask(ep0, slot, setup(0x80, 6, 0x0200, 0, total), Some((buf, total))) {
                 return None;
@@ -235,7 +235,7 @@ impl Xhci {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn audio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: Found, keys: u32, input: u64, ep0: &mut Ring, buf: u64) -> Option<u32> {
         let place = self.audio_place()?;
-        self.net_from = self.total;
+        self.allow(net::SETUP_MS);
         let high = at.speed >= hub::HIGH;
         let mut ears = None;
         let mut way = |x: &mut Xhci, s: Option<Stream>, out: bool| {
@@ -423,7 +423,7 @@ impl Xhci {
         let a = self.audio[i].as_mut()?;
         let (slot, buf) = (a.slot, a.buf);
         let mut ep0 = a.ep0.take()?;
-        self.net_from = self.total;
+        self.allow(net::SETUP_MS);
         let r = f(self, &mut ep0, slot, buf);
         if let Some(a) = self.audio[i].as_mut() {
             a.ep0 = Some(ep0);

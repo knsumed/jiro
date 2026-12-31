@@ -54,6 +54,8 @@ pub(crate) use size::driven;
 /// Redraws at most this often (pointer moves are drawn at once).
 pub(crate) const FRAME_MS: u64 = 16;
 const CLOCK_MS: u64 = 1000;
+/// As `Ui::mouse_again`.
+const MOUSE_AGAIN: u8 = 5;
 /// jyu's window content: the cells, with a margin and a status line.
 const PAD_X: i32 = 12;
 const PAD_Y: i32 = 10;
@@ -167,6 +169,9 @@ struct Ui {
     desktop: Desktop,
     assets: Assets,
     mouse: ps2mouse::Pointer,
+    /// How often it was set up again since it last said something: one that
+    /// starts again each time, and is slow at it, must not hold up the rest.
+    mouse_again: u8,
     /// The buttons but the left one that are down, and in which window each
     /// was pressed (0: none).
     others: (u8, [u32; 5]),
@@ -309,6 +314,7 @@ pub fn init(
         desktop,
         assets: Assets::load(),
         mouse,
+        mouse_again: 0,
         others: (0, [0; 5]),
         full: false,
         has_mouse,
@@ -435,7 +441,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
-    due = due.min(ui.mouse.due().unwrap_or(due));
+    due = due.min(ui.mouse.due().filter(|_| ui.mouse_again < MOUSE_AGAIN).unwrap_or(due));
     let behind = (crate::gpu::behind() || crate::lx::drm::dying()).then(|| sched::now_ms() + 10);
     for t in [crate::intel::next_due(), compositor::next_due(), notes::next_due(ui), control::next_due(), behind].into_iter().flatten() {
         due = due.min(t);
@@ -457,9 +463,16 @@ pub fn poll() {
     let mut moved = false;
     loop {
         let p = match irq::next_mouse_byte() {
-            Some((b, paused)) => ui.mouse.feed(b, now, paused),
+            Some((b, paused)) => {
+                let p = ui.mouse.feed(b, now, paused);
+                if p.is_some() {
+                    ui.mouse_again = 0;
+                }
+                p
+            }
             // It says nothing more until it is set up; no button is down.
-            None if ui.mouse.restarted(now) => {
+            None if ui.mouse_again < MOUSE_AGAIN && ui.mouse.restarted(now) => {
+                ui.mouse_again += 1;
                 ui.mouse = ps2mouse::init();
                 Some(jinxed::mouse::Packet::default())
             }

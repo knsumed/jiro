@@ -139,10 +139,11 @@ struct Xhci {
     /// Sound cards, the last one plugged in first.
     audio: [Option<audio::Audio>; audio::MAX],
     video: Option<video::Video>,
-    /// `total` when the network device was first asked something.
-    net_from: u64,
-    /// One of Realtek's network adapters did not start by its own protocol.
-    realtek_failed: bool,
+    /// The device that is set up is asked nothing once `total` is past this.
+    net_until: u64,
+    /// The last of Realtek's network adapters that did not start by its own
+    /// protocol, or carried nothing: it is not tried again.
+    realtek_failed: Option<(u16, u16)>,
     /// How many polls the last `wait` took, and all of them.
     polls: u32,
     total: u64,
@@ -341,8 +342,8 @@ impl Xhci {
             stranger: None,
             audio: [const { None }; audio::MAX],
             video: None,
-            net_from: 0,
-            realtek_failed: false,
+            net_until: 0,
+            realtek_failed: None,
             polls: 0,
             total: 0,
             bad_probes: 0,
@@ -707,8 +708,12 @@ impl Xhci {
         // A stick or a hub is that; anything else may have inputs.
         let has_inputs = inputs[0].is_some() && !known.is_some_and(|(_, i)| matches!(i.class, Class::Hub | Class::Storage));
         let config = desc[5];
-        if lan.is_none() {
-            chip = chip.or_else(|| self.realtek(id, &mut ep0, slot, config, buf));
+        let own = usb::adapter::pipes(desc).filter(|_| lan.is_none() && known.is_none() && !has_inputs);
+        let mut ready = None;
+        if own.is_some() && chip.is_none() {
+            if let Some((c, a)) = self.realtek(id, speed, &mut ep0, slot, config, buf) {
+                (chip, ready) = (Some(c), Some(a));
+            }
         }
         if lan.is_none() && chip.is_none() {
             let camera = self.find_video(frames, &mut ep0, slot, buf, speed);
@@ -743,21 +748,23 @@ impl Xhci {
             }
         }
         if lan.is_none() && known.is_none() && !has_inputs {
-            let own = chip.zip(usb::adapter::pipes(desc)).map(|(chip, (bulk_in, bulk_out))| {
+            let own = chip.zip(own).map(|(chip, (bulk_in, bulk_out))| {
                 usb::net::Found { kind: chip.kind(), config, control: 0, data: 0, setting: 0, mac: 0, bulk_in, bulk_out }
             });
             // CDC is preferred, but for the Realtek chips that are known.
-            if own.is_none() || !matches!(chip, Some(usb::adapter::Chip::Realtek(_))) {
+            if ready.is_none() {
                 lan = self.find_net(&mut ep0, slot, buf);
+                // One that has no such way may try its maker's again.
+                self.realtek_failed.take_if(|r| lan.is_none() && Some(*r) == id);
             }
             if let (None, Some(f)) = (lan, own) {
-                return self.net(frames, at, slot, f, chip, input, ep0, buf);
+                return self.net(frames, at, slot, f, chip, ready, id, input, ep0, buf);
             }
         }
         // One that is also something else is that if there is a network
         // device already.
         if let Some(f) = lan.filter(|_| known.is_none() && !has_inputs || self.net_free()) {
-            return self.net(frames, at, slot, f, None, input, ep0, buf);
+            return self.net(frames, at, slot, f, None, None, id, input, ep0, buf);
         }
         if known.is_none() && !has_inputs || !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
@@ -1012,7 +1019,7 @@ impl Xhci {
             return false;
         }
         if let Some(n) = self.net.as_mut().filter(|n| n.slot == t.slot()) {
-            n.handle(t);
+            n.handle(t, now);
             return false;
         }
         if let Some(r) = self.radio.as_mut().filter(|r| r.slot == t.slot()) {

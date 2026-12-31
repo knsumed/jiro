@@ -3,7 +3,7 @@
 //! that comes is the port's: a key pressed at the wrong moment must not be
 //! taken for how the controller is set, nor a finger on the pad for an answer.
 
-use super::pad::{Kind, Pad};
+use super::pad::{self, Kind, Pad};
 use super::{alps, elantech, touchpad, touchpad::Touchpad, Decoder, Packet};
 use crate::device::Regs;
 
@@ -17,11 +17,37 @@ pub const NOTHING: u8 = 0xFF;
 /// What is on the port, and how its bytes read.
 pub enum Pointer {
     None,
-    Mouse(Decoder),
+    Mouse(Decoder, Again),
     /// Synaptics'.
-    Touchpad(Touchpad),
+    Touchpad(Touchpad, Again),
     /// Elantech's or ALPS'.
     Pad(Pad),
+}
+
+/// Whether a device just got its power back and is still: it says `AA 00`,
+/// then nothing. Both can be in the middle of a packet too, or end one; but
+/// neither starts one, so only those that no packet took count, and a hand
+/// at work never comes to this.
+#[derive(Default)]
+pub struct Again {
+    /// How many of the two came, and when the last did.
+    n: u8,
+    at: u64,
+}
+
+impl Again {
+    fn hear(&mut self, b: u8, now: u64, stray: bool) {
+        self.n = match (stray, b, self.n) {
+            (true, 0xAA, _) => 1,
+            (true, 0, 1) => 2,
+            _ => 0,
+        };
+        self.at = now;
+    }
+
+    fn due(&self) -> Option<u64> {
+        (self.n == 2).then_some(self.at + pad::SILENT_MS)
+    }
 }
 
 impl Pointer {
@@ -30,8 +56,18 @@ impl Pointer {
     pub fn feed(&mut self, b: u8, now: u64, paused: bool) -> Option<Packet> {
         match self {
             Pointer::None => None,
-            Pointer::Mouse(d) => d.feed(b),
-            Pointer::Touchpad(t) => t.feed(b, now),
+            Pointer::Mouse(d, again) => {
+                let first = d.n == 0;
+                let p = d.feed(b);
+                again.hear(b, now, first && d.n == 0);
+                p
+            }
+            Pointer::Touchpad(t, again) => {
+                let first = t.n == 0;
+                let p = t.feed(b, now);
+                again.hear(b, now, first && t.n == 0);
+                p
+            }
             Pointer::Pad(p) => p.feed(b, now, paused),
         }
     }
@@ -39,33 +75,41 @@ impl Pointer {
     /// What is still to be told once there are no more bytes, at `now` ms.
     pub fn owed(&mut self, now: u64) -> Option<Packet> {
         match self {
-            Pointer::Touchpad(t) => t.owed(),
+            Pointer::Touchpad(t, _) => t.owed(),
             Pointer::Pad(p) => p.owed(now),
             _ => None,
         }
     }
 
-    /// When there will be something of that kind, with no byte before.
+    /// When `owed` or `restarted` will have something, with no byte before.
     pub fn due(&self) -> Option<u64> {
-        if let Pointer::Pad(p) = self { p.due() } else { None }
+        match self {
+            Pointer::None => None,
+            Pointer::Mouse(_, again) | Pointer::Touchpad(_, again) => again.due(),
+            Pointer::Pad(p) => p.due(),
+        }
     }
 
     /// It started again by itself and needs `Port::init`.
     pub fn restarted(&self, now: u64) -> bool {
-        matches!(self, Pointer::Pad(p) if p.restarted(now))
+        match self {
+            Pointer::None => false,
+            Pointer::Mouse(_, again) | Pointer::Touchpad(_, again) => again.due().is_some_and(|at| now >= at),
+            Pointer::Pad(p) => p.restarted(now),
+        }
     }
 
     pub fn is_touchpad(&self) -> bool {
-        matches!(self, Pointer::Touchpad(_) | Pointer::Pad(_))
+        matches!(self, Pointer::Touchpad(..) | Pointer::Pad(_))
     }
 
     /// For the boot log.
     pub fn name(&self) -> &'static str {
         match self {
             Pointer::None => "none",
-            Pointer::Mouse(d) if d.has_wheel() => "PS/2 with a wheel",
-            Pointer::Mouse(_) => "PS/2",
-            Pointer::Touchpad(_) => "PS/2 touchpad",
+            Pointer::Mouse(d, _) if d.has_wheel() => "PS/2 with a wheel",
+            Pointer::Mouse(..) => "PS/2",
+            Pointer::Touchpad(..) => "PS/2 touchpad",
             Pointer::Pad(p) => match p.kind() {
                 Kind::Elantech(_) => "PS/2 touchpad (Elantech)",
                 Kind::Alps(_) => "PS/2 touchpad (ALPS)",
@@ -264,13 +308,13 @@ impl<R: Regs> Port<R> {
             }
             let synaptics = self.touchpad_on();
             let found = if synaptics == Some(true) {
-                Pointer::Touchpad(Touchpad::new())
+                Pointer::Touchpad(Touchpad::new(), Again::default())
             } else if let Some(pad) = if synaptics.is_none() { self.other_pad() } else { None } {
                 Pointer::Pad(pad)
             } else {
                 // What was asked of a touchpad changed a mouse's resolution.
                 self.say(0xF6);
-                Pointer::Mouse(Decoder::new(self.wheel_on()))
+                Pointer::Mouse(Decoder::new(self.wheel_on()), Again::default())
             };
             self.say(0xF4).then_some(found)
         });
@@ -467,6 +511,57 @@ pub(super) mod tests {
         let p = p.borrow();
         assert!(p.stick && p.absolute && p.reports);
         assert_eq!(p.config, 0x47);
+    }
+
+    /// Its power was gone for a moment: it is set up again, once it is still.
+    #[test]
+    fn set_up_again() {
+        for caps in [None, Some(T480)] {
+            let p = pc(caps);
+            let mut m = Port(Io(&p)).init(|_| {});
+            let packet: &[u8] = if caps.is_some() { &[0x90, 0x22, 60, 0xC0, 9, 9] } else { &[8, 1, 1, 0] };
+            for (before, after) in [(0, 1), (3, 1), (2, 0)] {
+                (0..before).for_each(|_| packet.iter().for_each(|&b| _ = m.feed(b, 900, false)));
+                assert_eq!(m.due(), None);
+                m.feed(0xAA, 1000, true);
+                assert_eq!(m.due(), None);
+                m.feed(0, 1001, false);
+                assert!(m.due() == Some(1101) && !m.restarted(1100) && m.restarted(1101));
+                // More follows: it was none.
+                (0..after).for_each(|_| packet.iter().for_each(|&b| _ = m.feed(b, 1050, false)));
+                assert_eq!(m.restarted(u64::MAX), after == 0);
+            }
+            m.feed(0xAA, 2000, true);
+            m.feed(0, 2000, false);
+            assert!(m.restarted(3000));
+            p.borrow_mut().reports = false;
+            m = Port(Io(&p)).init(|_| {});
+            assert!(p.borrow().reports && p.borrow().absolute == caps.is_some() && m.due().is_none());
+        }
+    }
+
+    /// Whatever fingers, the stick and mice say in whole packets, `AA 00` in
+    /// them too, never sets them up again.
+    #[test]
+    fn no_hand_sets_it_up_again() {
+        let bytes = [0, 0xAA, 0x08, 0xFF];
+        for i in 0..4usize.pow(5) {
+            let [a, b, c, d, e] = core::array::from_fn(|n| bytes[i >> (2 * n) & 3]);
+            let packets: [(Pointer, &[u8]); 5] = [
+                (Pointer::Mouse(Decoder::new(0), Again::default()), &[a & 0x37 | 8, b, c]),
+                (Pointer::Mouse(Decoder::new(3), Again::default()), &[a & 0x37 | 8, b, c, d]),
+                (Pointer::Touchpad(Touchpad::new(), Again::default()), &[0x80 | a & 0x37, b, c, 0xC0 | d & 0x37, e, a]),
+                (Pointer::Touchpad(Touchpad::new(), Again::default()), &[0x80 | a & 0x37, b, c, 0xC0 | d & 0x37, 0xAA, 0]),
+                // The stick behind the pad.
+                (Pointer::Touchpad(Touchpad::new(), Again::default()), &[0x84, 8 | a & 0x37, 0, 0xC4 | b & 3, 0xAA, 0]),
+            ];
+            for (mut m, packet) in packets {
+                for &b in packet.iter().chain(packet) {
+                    m.feed(b, 1000, false);
+                    assert!(m.due().is_none() && !m.restarted(u64::MAX), "{packet:x?}");
+                }
+            }
+        }
     }
 
     #[test]

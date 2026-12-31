@@ -294,7 +294,7 @@ impl Xhci {
         let (at, input, dci) = (c.at, c.input, c.dci);
         c.rings.iter_mut().for_each(|r| r.drop_all());
         let next = [c.rings[0].next(), c.rings[1].next()];
-        self.net_from = self.total;
+        self.allow(net::SETUP_MS);
         if mps == 0 {
             for d in dci {
                 let _ = self.command(Trb::new(ring::TYPE_STOP_ENDPOINT, 0, 0, slot << 24 | d << 16));
