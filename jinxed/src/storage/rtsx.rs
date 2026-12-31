@@ -1,5 +1,5 @@
 //! Realtek's SD card readers on PCI Express (RTS5209, 5227, 5229, 522A,
-//! 5249 and 525A), in most laptops: how one is started, how a card gets its
+//! 5249, 525A and 5260, RTL8402, 8411 and 8411B), in most laptops: how one is started, how a card gets its
 //! power and clock, and a command with its data. The registers that matter
 //! are inside the chip, reached one at a time through a window or by a list
 //! of accesses the chip runs by itself. After OpenBSD's rtsx.c, and
@@ -39,8 +39,8 @@
 //!
 //! shortcut: 50 MHz at most, as `sdhci`; no saving of power on the link; how
 //! strongly the PC's maker wants the lines driven (in the chip's PCI
-//! registers) is not read. RTS5260 and later need other steps: add them when
-//! a PC has one.
+//! registers) is not read. RTS5228 and 5261 need other steps, which neither
+//! of the two has.
 
 use super::sd::{good, Answer, Cmd, STOP};
 use super::SECTOR;
@@ -61,7 +61,7 @@ pub trait Bus {
 pub const LIST: usize = 64;
 
 /// The chips, a bit each, and those of revision C.
-type Set = u8;
+type Set = u16;
 const R5209: Set = 1;
 const R5227: Set = 2;
 const R5229: Set = 4;
@@ -70,7 +70,18 @@ const R525A: Set = 8;
 const REV_C: Set = 16;
 const R522A: Set = 32;
 const R5249: Set = 64;
+const R5260: Set = 128;
+const R8402: Set = 256;
+const R8411: Set = 512;
+const R8411B: Set = 1024;
+/// An 8411B in its small package, with fewer pins.
+const SMALL: Set = 2048;
 const ALL: Set = !0;
+/// Those before the 5260 but the 5209: their power is switched alike.
+const MIDDLE: Set = R5227 | R5229 | R525A | REV_C | R522A | R5249;
+const OLD: Set = R5209 | MIDDLE;
+/// Beside a network card, in one chip.
+const RTL: Set = R8402 | R8411 | R8411B | SMALL;
 
 /// The chip with PCI ids `id`, and the BAR its registers are in.
 pub fn chip(id: (u16, u16)) -> Option<(Rtsx, u8)> {
@@ -81,6 +92,10 @@ pub fn chip(id: (u16, u16)) -> Option<(Rtsx, u8)> {
         (0x10EC, 0x5229) => (R5229, 0),
         (0x10EC, 0x5249) => (R5249, 0),
         (0x10EC, 0x525A) => (R525A, 1),
+        (0x10EC, 0x5260) => (R5260, 0),
+        (0x10EC, 0x5286) => (R8402, 0),
+        (0x10EC, 0x5289) => (R8411, 0),
+        (0x10EC, 0x5287) => (R8411B, 0),
         _ => return None,
     };
     Some((Rtsx(set), bar))
@@ -111,6 +126,7 @@ const SSC_N: u16 = 0xFC0F;
 const SSC_1: u16 = 0xFC11;
 const SSC_2: u16 = 0xFC12;
 const SOURCES: u16 = 0xFC2E;
+const PACKAGE: u16 = 0xFD51;
 const CARD_STOP: u16 = 0xFD54;
 const DATA_FROM: u16 = 0xFD5B;
 const CONFIG_1: u16 = 0xFDA0;
@@ -126,6 +142,7 @@ const DMA_LEN: u16 = 0xFE28;
 const DMA: u16 = 0xFE2C;
 const RING: u16 = 0xFE34;
 const PHY: u16 = 0xFE3C;
+const DMA_5260: u16 = 0xFEBF;
 const LONG_ANSWER: u16 = 0xFA00;
 
 /// A register of the chips in the set: the bits changed, and to what.
@@ -137,7 +154,7 @@ const FIRST: &[Step] = &[(ALL, 0xFE72, 2, 0), (ALL, 0xFC00, 1, 0)];
 /// A register of the chip's analog half: the bits kept, and the others.
 type Phy = (Set, u8, u16, u16);
 /// The link to the PC.
-const PHYS: &[Phy] = &[(R5209, 0x00, 0, 0xB966), (!R5209, 0x00, 0, 0xBA42)];
+const PHYS: &[Phy] = &[(R5209, 0x00, 0, 0xB966), (MIDDLE, 0x00, 0, 0xBA42)];
 /// The card's lines at 3.3 V: a system before this one may have left them at
 /// 1.8 V, for a fast card.
 const VOLTS: &[Phy] = &[(R5209 | R5227 | R5229, 0x08, 0, 0x4FE4), (R522A, 0x08, 0, 0x57E4), (R5249, 0x08, 0xFC3F, 0x03C0)];
@@ -146,7 +163,10 @@ const VOLTS: &[Phy] = &[(R5209 | R5227 | R5229, 0x08, 0, 0x4FE4), (R522A, 0x08, 
 #[rustfmt::skip]
 const LINES: &[Step] = &[
     (R525A, 0xFF71, 7, 7), (R525A, 0xFDA6, 0x80, 0),
-    (R5209 | R5229, 0xFD5E, 7, 1),
+    (R5260, 0xFF71, 4, 4), (R5260, 0xFF70, 0x70, 0x70), (R5260, 0xFDA6, 0x80, 0),
+    (R5260, 0xFD5A, 0xFF, 0x33), (R5260, 0xFD5E, 0xFF, 0x33), (R5260, 0xFD5F, 0xFF, 0x33),
+    (R5209 | R5229 | RTL, 0xFD5E, 7, 1),
+    (R8402, 0xFC1E, 0xE4, 0xE4), (R8411 | R8411B | SMALL, 0xFC1E, 0x74, 0x74),
     (R5227 | R522A | R5249 | R525A, 0xFD5A, 0xFF, 0x96), (R5227 | R522A | R5249 | R525A, 0xFD5E, 0xFF, 0x96), (R5227 | R522A | R5249 | R525A, 0xFD5F, 0xFF, 0x96),
 ];
 
@@ -156,19 +176,35 @@ const START: &[Step] = &[
     (ALL, CLOCK_DIV, 0x07, 0x07), (ALL, 0xFE60, 3, 0), (ALL, 0xFD69, 0x1E, 0), (ALL, 0xFE5B, 0x0E, 0),
     // Its clock, spread by 4 MHz, and what is around it.
     (ALL, SSC_1, 0xFF, 0x50), (ALL, SSC_2, 0xFF, 0x12), (ALL, 0xFE5B, 0x10, 0x10), (ALL, EVENTS_0, 0x20, 0x20),
-    (ALL, 0xFE5C, 0xFF, 0x80), (ALL, 0xFC14, 1, 0), (ALL, 0xFE49, 8, 8),
+    (ALL, 0xFE5C, 0xFF, 0x80), (ALL, 0xFC14, 1, 0), (OLD, 0xFE49, 8, 8),
     // The lamp, and the chip's 3.3 V from the right place.
     (R5209, 0xFD58, 0xFF, 3), (R5209, 0xFD57, 0xFF, 3),
-    (!R5209, 0xFC1F, 2, 2), (!R5209, 0xFE78, 3, 0), (!R5209, 0xFE78, 1, 1), (!R5209, 0xFC1E, 2, 2),
+    (MIDDLE, 0xFC1F, 2, 2), (MIDDLE, 0xFE78, 3, 0), (MIDDLE, 0xFE78, 1, 1), (MIDDLE, 0xFC1E, 2, 2),
+    // No watch over the current; how strongly the chip drives its pins.
+    (R5260 | RTL, 0xFC00, 2, 2), (R5260, 0xFD53, 0xFF, 0x41), (RTL, 0xFD53, 0xFF, 0x54),
+    // Its clocks, 3.3 V from its own regulator, and its half of the link to
+    // the PC kept awake.
+    (R5260, 0xFE58, 1, 1), (R5260, SSC_N, 0xFF, 0x5D), (R5260, 0xFF7F, 0xFF, 0x8A), (R5260, 0xFF72, 0x70, 0x70),
+    (R5260, 0xFE55, 0x20, 0x20), (R5260, 0xFE8D, 1, 0), (R5260, 0xFE8F, 0xFF, 0), (R5260, 0xFE76, 0xFF, 0xFF),
+    (R5260, 0xFE75, 1, 1), (R5260, 0xFE97, 0x10, 0x10), (R5260, RING, 0x20, 0), (R5260, 0xFF03, 0xB0, 0x80),
+    (R5260, 0xFE4C, 3, 0), (R5260, 0xFF73, 0x84, 0), (R5260, 0xFF7E, 0x10, 0),
+    // Whether there is a card is looked at.
+    (SMALL, 0xFD62, 0xFF, 0xF5), (RTL, 0xFD5E, 0xFF, 1), (RTL, 0xFD73, 0x47, 0), (R8411B | SMALL, 0xFE59, 6, 0),
 ];
 
 #[rustfmt::skip]
 const POWER_OFF: &[Step] = &[
     (ALL, 0xFD69, 0x1E, 0), (ALL, 0xFDA5, 0x40, 0x40), (ALL, 0xFD55, 0x0E, 0),
-    (R5209, 0xFE75, 6, 6), (!R5209, 0xFE75, 6, 0), (ALL, 0xFD50, 3, 3), (ALL, 0xFD50, 0x10, 0),
+    (R5209, 0xFE75, 6, 6), (MIDDLE, 0xFE75, 6, 0), (OLD, 0xFD50, 3, 3), (OLD, 0xFD50, 0x10, 0),
+    (R5260, 0xFF73, 8, 0), (R5260, 0xFF71, 8, 0),
+    (RTL, 0xFD50, 0x0F, 0x0F), (RTL, 0xFC1E, 3, 2),
     // Its pins are let go.
-    (ALL, 0xFD60, 0xFF, 0x55), (ALL, 0xFD61, 0xFF, 0x55), (ALL, 0xFD62, 0xFF, 0xD5), (REV_C, 0xFD62, 0xFF, 0xE5),
-    (R5249 | R525A, 0xFD60, 0xFF, 0x66), (R5249 | R525A, 0xFD63, 0xFF, 0x55),
+    (OLD, 0xFD60, 0xFF, 0x55), (ALL, 0xFD61, 0xFF, 0x55), (OLD | R5260, 0xFD62, 0xFF, 0xD5), (REV_C, 0xFD62, 0xFF, 0xE5),
+    (R5249 | R525A | R5260, 0xFD60, 0xFF, 0x66), (R5249 | R525A | R5260, 0xFD63, 0xFF, 0x55),
+    (R8402 | R8411, 0xFD60, 0xFF, 0x65), (R8402 | R8411, 0xFD62, 0xFF, 0x95), (R8402 | R8411, 0xFD63, 0xFF, 0x09),
+    (R8402 | R8411, 0xFD64, 0xFF, 0x05), (R8402 | R8411, 0xFD65, 0xFF, 0x04),
+    (R8411B, 0xFD60, 0xFF, 0x65), (R8411B, 0xFD62, 0xFF, 0xD5), (R8411B, 0xFD63, 0xFF, 0x59), (R8411B, 0xFD64, 0xFF, 0x55),
+    (SMALL, 0xFD62, 0xFF, 0xF5), (R8411B | SMALL, 0xFD65, 0xFF, 0x15),
 ];
 
 /// In two steps with a pause between: all at once is too much.
@@ -176,13 +212,27 @@ const POWER_OFF: &[Step] = &[
 const POWER_SOME: &[Step] = &[
     // An SD card, its clock, its pins.
     (R525A, 0xFF73, 7, 7), (ALL, 0xFD5C, 0xFF, 0x02), (ALL, 0xFD52, 0xFF, 0x04), (ALL, 0xFD69, 0x04, 0x04),
-    (ALL, 0xFD60, 0xFF, 0xAA), (ALL, 0xFD61, 0xFF, 0xAA), (ALL, 0xFD62, 0xFF, 0xE9), (REV_C, 0xFD62, 0xFF, 0xD9),
-    (R5249 | R525A, 0xFD60, 0xFF, 0x66), (R5249 | R525A, 0xFD63, 0xFF, 0xAA),
+    (OLD, 0xFD60, 0xFF, 0xAA), (ALL, 0xFD61, 0xFF, 0xAA), (OLD | R5260, 0xFD62, 0xFF, 0xE9), (REV_C, 0xFD62, 0xFF, 0xD9),
+    (R5249 | R525A | R5260, 0xFD60, 0xFF, 0x66), (R5249 | R525A | R5260, 0xFD63, 0xFF, 0xAA),
+    (R8402 | R8411, 0xFD60, 0xFF, 0xAA), (R8402 | R8411, 0xFD62, 0xFF, 0xA9), (R8402 | R8411, 0xFD63, 0xFF, 0x09),
+    (R8402 | R8411, 0xFD64, 0xFF, 0x09), (R8402 | R8411, 0xFD65, 0xFF, 0x04),
+    (R8411B, 0xFD60, 0xFF, 0xAA), (R8411B, 0xFD62, 0xFF, 0xD9), (R8411B, 0xFD63, 0xFF, 0x59), (R8411B, 0xFD64, 0xFF, 0x55),
+    (R8411B, 0xFD65, 0xFF, 0x15), (SMALL, 0xFD62, 0xFF, 0xF9), (SMALL, 0xFD65, 0xFF, 0x19),
     // Both bits: 3 and 6 are "off", and 1 bit set alone leaves them so.
-    (ALL, 0xFD50, 3, 1), (R5209, 0xFE75, 6, 4), (!R5209, 0xFE75, 6, 2),
+    (OLD, 0xFD50, 3, 1), (R5209, 0xFE75, 6, 4), (MIDDLE, 0xFE75, 6, 2),
+    // The 5260 has one step, and time to get there.
+    (R5260, 0xFF72, 0x70, 0x70), (R5260, 0xFF73, 8, 8), (R5260, 0xFF71, 8, 8),
 ];
+/// Beside a network card: a twentieth, a tenth, 15 % and all of it.
+const POWER_RTL: [u8; 4] = [0x0E, 0x0C, 0x08, 0];
 #[rustfmt::skip]
-const POWER_FULL: &[Step] = &[(ALL, 0xFD50, 3, 0), (R5209, 0xFE75, 6, 0), (!R5209, 0xFE75, 6, 6), (ALL, 0xFD55, 0xFF, 0x04)];
+const POWER_FULL: &[Step] = &[
+    (OLD, 0xFD50, 3, 0), (R5209, 0xFE75, 6, 0), (MIDDLE, 0xFE75, 6, 6), (RTL, 0xFC1E, 3, 0),
+    // Slow and simple, whatever it did for a card before; what went wrong is forgotten.
+    (R5260, CONFIG_1, 0xFF, 0x80), (R5260, SAMPLE, 0xFF, 0), (R5260, PUSH, 0xFF, 0), (R5260, CARD_STOP, 0x44, 0x44),
+    (R5260, 0xFDA2, 0x10, 0), (R5260, 0xFDB8, 7, 0), (R5260, 0xFD70, 1, 0),
+    (ALL, 0xFD55, 0xFF, 0x04),
+];
 
 /// How long a command, and its data or a busy card, may take, in µs.
 const COMMAND_US: u32 = 1_000_000;
@@ -251,6 +301,9 @@ impl Rtsx {
                 _ => return Err(()),
             }
         }
+        if self.0 == R8411B && self.read(b, PACKAGE)? & 2 != 0 {
+            self.0 = SMALL;
+        }
         self.steps(b, FIRST)?;
         b.sleep(200);
         self.phys(b, PHYS)?;
@@ -262,6 +315,9 @@ impl Rtsx {
     }
 
     pub fn power(&self, b: &mut impl Bus, on: bool) -> Result<(), ()> {
+        if self.0 == R5260 {
+            self.stop(b);
+        }
         self.steps(b, POWER_OFF)?;
         if on {
             self.phys(b, VOLTS)?;
@@ -270,6 +326,12 @@ impl Rtsx {
             self.steps(b, POWER_SOME)?;
             // As long as the slowest of them needs.
             b.sleep(20_000);
+            if self.0 & RTL != 0 {
+                for v in POWER_RTL {
+                    self.write(b, 0xFD50, 0x0F, v)?;
+                    b.sleep(150);
+                }
+            }
             self.steps(b, POWER_FULL)?;
             b.sleep(200);
         }
@@ -297,11 +359,13 @@ impl Rtsx {
     /// The card's clock, at most `khz` and 50 MHz.
     pub fn clock(&self, b: &mut impl Bus, khz: u32) -> Result<(), ()> {
         // The chip's own runs at n + 2 MHz, divided by a power of two; while
-        // a card is looked for by 128 more.
+        // a card is looked for by 128 more. Beside a network card: at 5/4 of
+        // that.
+        let rtl = self.0 & RTL != 0;
         let (slow, n, div) = match khz {
-            0..25_000 => (0x80, 80, 4),
-            25_000..50_000 => (0, 100, 3),
-            _ => (0, 100, 2),
+            0..25_000 => (0x80, if rtl { 94 } else { 80 }, 4),
+            25_000..50_000 => (0, if rtl { 158 } else { 100 }, if rtl { 4 } else { 3 }),
+            _ => (0, if rtl { 158 } else { 100 }, if rtl { 3 } else { 2 }),
         };
         self.steps(b, &[
             (ALL, CONFIG_1, 0xCC, slow),
@@ -383,7 +447,8 @@ impl Rtsx {
     pub fn stop(&self, b: &mut impl Bus) -> bool {
         b.w32(LIST_GO, 1 << 28);
         b.w32(DATA_GO, 1 << 28);
-        for (at, v) in [(DMA, 0x80), (RING, 0x80), (CARD_STOP, 0x44)] {
+        let dma = if self.0 == R5260 { (DMA_5260, 0xC0) } else { (DMA, 0x80) };
+        for (at, v) in [dma, (RING, 0x80), (CARD_STOP, 0x44)] {
             let _ = self.write(b, at, v, v);
         }
         for _ in 0..1000 {
@@ -623,7 +688,65 @@ mod tests {
             m.events = 0;
             assert!(!c.there(&mut m));
         }
-        assert_eq!(chip((0x10EC, 0x5260)), None);
+        assert_eq!(chip((0x10EC, 0x5261)), None);
+    }
+
+    /// The values are those of FreeBSD's rtsx_init and rtsx_bus_power_on.
+    #[test]
+    fn the_5260_and_those_beside_a_network_card() {
+        for (id, package) in [(0x5260, 0), (0x5286, 0), (0x5289, 2), (0x5287, 0), (0x5287, 2)] {
+            let mut m = Model::new();
+            m.regs.extend([(0xFDA6, 0x80), (0xFF73, 0x84), (0xFE59, 7), (PACKAGE, package)]);
+            let (mut c, bar) = chip((0x10EC, id)).unwrap();
+            // Again after sleep.
+            c.start(&mut m).unwrap();
+            c.start(&mut m).unwrap();
+            assert_eq!((bar, m.phy.contains_key(&0)), (0, false), "the link to the PC is as it was");
+            let pulls = |m: &Model| [0xFD60, 0xFD61, 0xFD62, 0xFD63, 0xFD64, 0xFD65].map(|r| m.reg(r));
+            let small = (id, package) == (0x5287, 2);
+            let (off, on) = match id {
+                0x5260 => ([0x66, 0x55, 0xD5, 0x55, 0, 0], [0x66, 0xAA, 0xE9, 0xAA, 0, 0]),
+                0x5287 if small => ([0, 0x55, 0xF5, 0, 0, 0x15], [0, 0xAA, 0xF9, 0, 0, 0x19]),
+                0x5287 => ([0x65, 0x55, 0xD5, 0x59, 0x55, 0x15], [0xAA, 0xAA, 0xD9, 0x59, 0x55, 0x15]),
+                _ => ([0x65, 0x55, 0x95, 0x09, 0x05, 0x04], [0xAA, 0xAA, 0xA9, 0x09, 0x09, 0x04]),
+            };
+            assert_eq!(pulls(&m), off, "{id:x}");
+            let rtl = id != 0x5260;
+            assert_eq!((m.reg(0xFD50), m.reg(0xFC1E) & 3), if rtl { (0x0F, 2) } else { (0, 0) });
+            m.power.clear();
+            c.power(&mut m, true).unwrap();
+            assert_eq!((pulls(&m), m.reg(0xFD55)), (on, 4), "{id:x}");
+            // The registers of the others' power are other things here.
+            assert_eq!((m.reg(0xFE75), m.reg(0xFE78), m.reg(0xFC1F), m.reg(0xFE49)), (!rtl as u8, 0, 0, 0));
+            if rtl {
+                assert_eq!(m.power.iter().map(|p| p.1).collect::<Vec<_>>(), [3, 2, 0, 0, 0]);
+                assert!(m.power.windows(2).skip(1).all(|p| p[1].0 >= p[0].0 + 150));
+                assert_eq!((m.reg(0xFD50), m.reg(0xFC1E), m.reg(0xFD5E)), (0, if id == 0x5286 { 0xE4 } else { 0x74 }, 1));
+                assert_eq!(m.reg(0xFE59), if id == 0x5287 { 1 } else { 7 });
+            } else {
+                assert_eq!([0xFF70, 0xFF71, 0xFF72, 0xFF73, 0xFDA6, 0xFD5A, 0xFD5E, 0xFD5F].map(|r| m.reg(r)), [0x70, 0x0C, 0x70, 0x08, 0, 0x33, 0x33, 0x33]);
+            }
+            // The clock in kHz.
+            let clock = |m: &Model| {
+                let ssc = (m.reg(SSC_N) as u32 + 2) * if rtl { 1250 } else { 1000 };
+                ssc >> (m.reg(CLOCK_DIV) >> 4) - 1 >> if m.reg(CONFIG_1) & 0x80 != 0 { 7 } else { 0 }
+            };
+            for (khz, least) in [(400, 50), (25_000, 24_000), (50_000, 48_000)] {
+                c.clock(&mut m, khz).unwrap();
+                assert!((least..=khz * 103 / 100).contains(&clock(&m)), "{id:x} {khz}: {}", clock(&m));
+            }
+            c.width(&mut m, 4).unwrap();
+            c.command(&mut m, Cmd(18, 2, Answer::Short), (0x1000, 1024, false)).unwrap();
+            assert_eq!(m.memory[..1024], m.card[1024..2048]);
+            m.memory[..512].fill(0xAB);
+            c.command(&mut m, Cmd(25, 5, Answer::Short), (0x1000, 1024, true)).unwrap();
+            assert_eq!(m.card[2560..3584], m.memory[..1024]);
+            m.regs.extend([(DMA, 0), (DMA_5260, 0)]);
+            assert!(c.stop(&mut m));
+            assert_eq!((m.reg(DMA), m.reg(DMA_5260)), if rtl { (0x80, 0) } else { (0, 0xC0) });
+            c.power(&mut m, false).unwrap();
+            assert_eq!((pulls(&m), m.reg(0xFD55), m.reg(0xFF73) & 8), (off, 0, if rtl { m.reg(0xFF73) & 8 } else { 0 }));
+        }
     }
 
     /// The values are rtsxreg.h's and rtsx.c's of FreeBSD: SD_PWR_OFF 3,
@@ -697,10 +820,10 @@ mod tests {
 
     #[test]
     fn one_that_goes_away() {
-        for life in (0..900).step_by(7) {
+        for (life, id) in (0..900).step_by(7).flat_map(|l| [(l, 0x5249), (l, 0x5260), (l, 0x5287)]) {
             let mut m = Model::new();
             m.life = life;
-            let (mut c, _) = chip((0x10EC, 0x5249)).unwrap();
+            let (mut c, _) = chip((0x10EC, id)).unwrap();
             let ok = c.start(&mut m).is_ok() && c.power(&mut m, true).is_ok() && c.clock(&mut m, 400).is_ok() && c.command(&mut m, Cmd(17, 0, Answer::Short), (0x1000, 512, false)).is_ok();
             assert!(!ok || m.life > 0, "{life}");
             assert!(m.slept < 1_000_000, "{life}: {}", m.slept);
