@@ -25,6 +25,7 @@ mod report;
 mod scsi;
 mod sdhci;
 mod virtio_disk;
+mod vsound;
 mod fb;
 mod gpu;
 mod panic_screen;

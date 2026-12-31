@@ -66,6 +66,7 @@ pub mod uart;
 pub mod usb;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod virtio_sound;
 pub mod volume;
 pub mod watch;
 pub mod wifi;

@@ -58,13 +58,13 @@ boot() {
   local img=$1 name=$2; shift 2
   rm -f "build/$name.serial" "build/$name.vga" "build/$name.ppm"
   local drives=(-drive "format=raw,file=$img,index=0")
-  # BOOT_SOUND=FILE.wav: an AC'97 card (BOOT_SOUND_CARD=hda: HD Audio)
-  # whose sound is recorded in FILE.
+  # BOOT_SOUND=FILE.wav: an AC'97 card (BOOT_SOUND_CARD=hda: HD Audio, or
+  # another card of QEMU's) whose sound is recorded in FILE.
   if [ -n "${BOOT_SOUND:-}" ]; then
     rm -f "$BOOT_SOUND"
     drives+=(-audiodev "wav,id=snd,path=$BOOT_SOUND")
     if [ "${BOOT_SOUND_CARD:-}" = hda ]; then drives+=(-device intel-hda -device hda-output,audiodev=snd)
-    else drives+=(-device AC97,audiodev=snd); fi
+    else drives+=(-device "${BOOT_SOUND_CARD:-AC97},audiodev=snd"); fi
   fi
   # BOOT_EFI: start with the UEFI firmware (OVMF) from "fat" (the folder
   # build/esp as a disk), "cd" (build/arcane.iso as a CD) or "usb" (the same
@@ -1605,6 +1605,28 @@ if python3 tools/check-sound.py build/sound-hda.wav 440:400-600 660+880:4000-500
      262+330+392:600-900 > build/sound-hda.check; then cat build/sound-hda.check
 else cat build/sound-hda.check; ok=0; fi
 if grep -q "jinxed panic" build/sound-hda.serial 2>/dev/null; then echo "FAIL [sound-hda] unexpected panic"; ok=0; fi
+
+# sound-pci: the same with an Ensoniq AudioPCI and with virtio-sound; then a
+# sound after a sleep, in a boot of its own: QEMU starts the recording again.
+for card in ES1370 virtio-sound; do
+  n=sound-$card dev=$card
+  [ $card = virtio-sound ] && dev=virtio-sound-pci
+  # shellcheck disable=SC2046
+  BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_SOUND_CARD=$dev boot build/arcane.img "$n" \
+    $(keys "run beep 440 500") pause1 $(keys "go beep 660 4500" "run beep 880 1000") pause2 \
+    $(keys "run beep 300 5000") pause1 ctrl-c pause1 $(keys "run tune c e g") pause1
+  # shellcheck disable=SC2046
+  BOOT_WAIT=3 BOOT_SOUND=build/$n-woken.wav BOOT_SOUND_CARD=$dev BOOT_EXTRA="-device virtio-keyboard-pci" boot build/arcane.img "$n-woken" \
+    $(keys "suspend") $(wake) $(keys "run beep 440 500") pause3
+  serial_has "$n" "sound: $card, 48000 Hz"
+  serial_has "$n-woken" "awake again after"
+  for check in "$n.wav 440:400-600 660+880:4000-5000 300:300-3000 262+330+392:600-900" "$n-woken.wav 440:400-600"; do
+    # shellcheck disable=SC2086
+    if python3 tools/check-sound.py build/$check > "build/$n.check"; then sed "s/\[sound\]/[${check%%.*}]/" "build/$n.check"
+    else sed "s/\[sound\]/[${check%%.*}]/" "build/$n.check"; ok=0; fi
+  done
+  for b in "$n" "$n-woken"; do serial_lacks "$b" "jinxed panic"; done
+done
 
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root
@@ -3338,14 +3360,14 @@ for n in microphone microphone-session microphone-text; do serial_lacks $n "jinx
 rm -rf build/mic-root build/mic.img
 
 # record: the microphone of an AC'97, then the line input and the microphone
-# of an HD Audio card, hear 600 Hz: arecord writes it (through alsa-lib, at
+# of an HD Audio card, an ES1370 and virtio-sound, hear 600 Hz: arecord writes it (through alsa-lib, at
 # 8 kHz too, and mapped), and aplay plays it on a USB card.
 if [ -x build/alsa-tools/usr/bin/arecord ] && command -v pulseaudio >/dev/null; then
   bin=/arcane/linux/usr/bin
   tools/make-pulse.sh "$PWD/build/pulse" 600 2>/dev/null & pulse=$!
   for _ in $(seq 100); do pactl -s "unix:$PWD/build/pulse/pulse" list short sinks 2>/dev/null | grep -qw out && break; sleep 0.1; done
   pa=server=unix:$PWD/build/pulse/pulse,in.name=tone.monitor,out.name=out,in.latency=10000,out.latency=10000
-  for card in "ac97 -device AC97," "line -device intel-hda -device hda-duplex," "micro -device intel-hda -device hda-micro,"; do
+  for card in "ac97 -device AC97," "line -device intel-hda -device hda-duplex," "micro -device intel-hda -device hda-micro," "es1370 -device ES1370," "virtio -device virtio-sound-pci,"; do
     n=record-${card%% *}
     rm -f "build/$n.wav"; cp build/alsa.img build/record.img
     # shellcheck disable=SC2046

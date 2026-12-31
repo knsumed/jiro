@@ -1,4 +1,4 @@
-//! Sound: the PC's card (`azalia.rs`, `pcisound.rs`), the one
+//! Sound: the PC's card (`azalia.rs`, `pcisound.rs`, `vsound.rs`), the one
 //! plugged in on USB (`xhci/audio.rs`) and Bluetooth headphones (`bluetooth.rs`), of which the
 //! last that came plays while it is there; and the streams of programs
 //! (`jinxed::mixer`).
@@ -23,7 +23,7 @@ use crate::lx::snd;
 use crate::nics::Regs;
 use crate::process;
 use crate::serial::Serial;
-use crate::{bluetooth, pcisound, sched};
+use crate::{bluetooth, pcisound, sched, vsound};
 use crate::xhci::audio as usb;
 
 /// Samples a stream holds: half a second.
@@ -33,6 +33,7 @@ enum Card {
     Hda(Azalia),
     Ac97(Ac97<Regs>),
     AudioPci(ensoniq::Card<Regs>),
+    Virtio(vsound::Card),
 }
 
 static mut CARD: Option<Card> = None;
@@ -127,7 +128,8 @@ fn find(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Card> {
     let card = Azalia::init(frames)
         .map(Card::Hda)
         .or_else(|| pcisound::ac97(frames, ram).map(Card::Ac97))
-        .or_else(|| pcisound::ensoniq(frames).map(Card::AudioPci));
+        .or_else(|| pcisound::ensoniq(frames).map(Card::AudioPci))
+        .or_else(|| vsound::Card::init(frames, ram).map(Card::Virtio));
     frames.keep(kept);
     card
 }
@@ -150,6 +152,7 @@ pub fn name() -> Option<&'static str> {
         Card::Hda(_) => "HD Audio",
         Card::Ac97(_) => "AC'97",
         Card::AudioPci(c) => c.chip.name(),
+        Card::Virtio(_) => "virtio-sound",
     })
 }
 
@@ -194,6 +197,7 @@ pub fn hears() -> bool {
         || match card() {
             Some(Card::Hda(c)) => c.hears(),
             Some(Card::Ac97(_) | Card::AudioPci(_)) => true,
+            Some(Card::Virtio(c)) => c.hears(),
             None => false,
         }
 }
@@ -245,6 +249,7 @@ pub fn tick() {
         Some(Card::Hda(c)) => c.tick(own),
         Some(Card::Ac97(c)) => c.tick(own),
         Some(Card::AudioPci(c)) => c.tick(own),
+        Some(Card::Virtio(c)) => c.tick(own),
         None => {}
     }
     // Nothing hears the programs, but they go on, as fast as the clock.
@@ -266,6 +271,7 @@ pub fn tick() {
         Some(Card::Hda(c)) => c.record(own, hear),
         Some(Card::Ac97(c)) => c.record(own, hear),
         Some(Card::AudioPci(c)) => c.record(own, hear),
+        Some(Card::Virtio(c)) => c.record(own, hear),
         None => {}
     }
     // The microphone was taken out: programs hear nothing, but they go on.
