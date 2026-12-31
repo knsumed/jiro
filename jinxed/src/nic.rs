@@ -3,6 +3,7 @@
 //! the virtqueues of virtio-net; the other cards each have a file. And of
 //! several cards, the one to use.
 
+pub mod alc;
 pub mod e1000;
 pub mod i8255x;
 pub mod ne2k;
@@ -16,6 +17,28 @@ pub mod wires;
 /// Whether `mac` can be one card's address: not empty, nor a group's.
 pub fn is_card(mac: [u8; 6]) -> bool {
     mac != [0; 6] && mac[0] & 1 == 0
+}
+
+/// A card that takes frames to send and sends none: how far it was when last
+/// looked at, twice a second, and for how many looks.
+#[derive(Default)]
+pub struct Stall {
+    at: usize,
+    looks: u8,
+}
+
+impl Stall {
+    /// Whether it has been `at` the same place for some 5 seconds with frames
+    /// `waiting`.
+    pub fn stuck(&mut self, waiting: bool, at: usize) -> bool {
+        self.looks = if waiting && at == self.at { self.looks + 1 } else { 0 };
+        self.at = at;
+        if self.looks < 10 {
+            return false;
+        }
+        self.looks = 0;
+        true
+    }
 }
 
 /// What a card says of its cable, the worst first; some cannot tell.

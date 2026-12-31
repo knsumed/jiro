@@ -9,7 +9,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::nic::tulip::{self, rx_len, LAST, OWN, SETUP, SETUP_LEN, WHOLE};
 use jinxed::nic::wires;
 
-use super::{delay_us, until, Dma, Regs, BUF};
+use super::{delay_us, until, dma, Dma, Regs, BUF};
 use crate::pci;
 
 /// Its registers, eight bytes apart: how it uses the bus; look at the ring
@@ -94,11 +94,11 @@ impl Tulip {
             regs,
             phy,
             full: false,
-            rx: Dma::new(frames, RX_N * 16)?,
-            rx_bufs: Dma::new(frames, RX_N * BUF)?,
+            rx: dma(frames, RX_N * 16)?,
+            rx_bufs: dma(frames, RX_N * BUF)?,
             rx_next: 0,
-            tx: Dma::new(frames, TX_N * 16)?,
-            tx_bufs: Dma::new(frames, TX_N * BUF)?,
+            tx: dma(frames, TX_N * 16)?,
+            tx_bufs: dma(frames, TX_N * BUF)?,
             tx_next: 1,
             mac,
         };

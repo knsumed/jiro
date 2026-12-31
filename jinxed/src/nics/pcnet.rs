@@ -7,7 +7,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::nic::is_card;
 use jinxed::nic::pcnet::{init_block, length, rx_len, OWN, WHOLE};
 
-use super::{delay_us, until, Dma, Regs, BUF};
+use super::{delay_us, until, dma, Dma, Regs, BUF};
 use crate::pci;
 
 /// The card's numbered registers are written and read through these, once
@@ -62,11 +62,11 @@ impl Pcnet {
         regs.w32(CONTROL, 0);
         let c = Pcnet {
             regs,
-            rx: Dma::new(frames, RX_N * 16)?,
-            rx_bufs: Dma::new(frames, RX_N * BUF)?,
+            rx: dma(frames, RX_N * 16)?,
+            rx_bufs: dma(frames, RX_N * BUF)?,
             rx_next: 0,
-            tx: Dma::new(frames, TX_N * 16)?,
-            tx_bufs: Dma::new(frames, TX_N * BUF)?,
+            tx: dma(frames, TX_N * 16)?,
+            tx_bufs: dma(frames, TX_N * BUF)?,
             tx_next: 0,
             mac,
         };
@@ -88,7 +88,7 @@ impl Pcnet {
         for i in 0..TX_N {
             c.tx.w32(i * 16, c.tx_bufs.at(i * BUF));
         }
-        let first = Dma::new(frames, 28)?;
+        let first = dma(frames, 28)?;
         for (i, w) in init_block(mac, (RX_BITS, c.rx.at(0)), (TX_BITS, c.tx.at(0))).into_iter().enumerate() {
             first.w32(i * 4, w);
         }

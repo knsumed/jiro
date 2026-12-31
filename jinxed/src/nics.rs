@@ -3,6 +3,7 @@
 //! drivers of the less common cards are below; none uses interrupts:
 //! `netdev` asks for frames on every timer tick.
 
+pub mod alc;
 pub mod i8255x;
 pub mod ne2k;
 pub mod pcnet;
@@ -106,49 +107,25 @@ pub fn map(dev: &pci::Device, bar: u8, len: u64, frames: &mut FrameAllocator, ra
     mmio::map(frames, phys, len)
 }
 
-/// Memory the card reads and writes itself: whole pages, below 4 GiB as
-/// jinxed's all are, at the same address for jinxed and for the card.
-#[derive(Clone, Copy)]
-pub struct Dma {
-    at: u64,
-    len: usize,
+/// Lets `dev` answer, but not reach the memory: until it is reset, it may
+/// still write where the firmware had its rings.
+pub fn registers_only(dev: &pci::Device) {
+    dev.write(4, dev.read(4) & 0xFFFF & !0b100 | 0b10);
 }
 
-impl Dma {
-    /// `len` bytes of zeros, kept for good.
-    pub fn new(frames: &mut FrameAllocator, len: usize) -> Option<Dma> {
-        zeroed(frames, (len as u64).div_ceil(PAGE)).map(|at| Dma { at, len })
+/// A card that did not start does not reach the memory it was given.
+pub fn started<T>(dev: &pci::Device, card: Option<T>) -> Option<T> {
+    if card.is_none() {
+        registers_only(dev);
     }
+    card
+}
 
-    /// Where byte `o` is, for the card.
-    pub fn at(self, o: usize) -> u32 {
-        (self.at + o as u64) as u32
-    }
+pub use jinxed::device::Dma;
 
-    // SAFETY (the next five): `o` and the length are cut to the pages of
-    // `new`.
-    pub fn r32(self, o: usize) -> u32 {
-        unsafe { read_volatile((self.at + o.min(self.len - 4) as u64) as *const u32) }
-    }
-
-    pub fn w32(self, o: usize, v: u32) {
-        unsafe { write_volatile((self.at + o.min(self.len - 4) as u64) as *mut u32, v) }
-    }
-
-    pub fn w16(self, o: usize, v: u16) {
-        unsafe { write_volatile((self.at + o.min(self.len - 2) as u64) as *mut u16, v) }
-    }
-
-    pub fn bytes(&self, o: usize, len: usize) -> &[u8] {
-        let o = o.min(self.len);
-        unsafe { core::slice::from_raw_parts((self.at + o as u64) as *const u8, len.min(self.len - o)) }
-    }
-
-    pub fn put(self, o: usize, b: &[u8]) {
-        let o = o.min(self.len);
-        let n = b.len().min(self.len - o);
-        unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), (self.at + o as u64) as *mut u8, n) };
-    }
+/// `len` bytes of zeros a card reads and writes itself, kept for good.
+pub fn dma(frames: &mut FrameAllocator, len: usize) -> Option<Dma> {
+    Dma::new(&mut |pages| zeroed(frames, pages), len)
 }
 
 /// `pages` pages of zeros in a row.

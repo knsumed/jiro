@@ -75,6 +75,19 @@ pub fn full_duplex(ours: u16, theirs: u16) -> bool {
     }
 }
 
+/// What both ends of a cable agreed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speed {
+    pub mbit: u16,
+    pub full: bool,
+}
+
+/// From register 17 of Atheros' and Marvell's PHYs: None until they agree.
+pub fn speed_of_17(v: u16) -> Option<Speed> {
+    let mbit = [10, 100, 1000].get((v >> 14) as usize).filter(|_| v & 1 << 11 != 0)?;
+    Some(Speed { mbit: *mbit, full: v & 1 << 13 != 0 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +162,8 @@ mod tests {
         assert!(!full_duplex(0x01E1, 0x40E1), "100 half before 10 full");
         assert!(full_duplex(0x01E1, 0x4061));
         assert!(!full_duplex(0x01E1, 0), "nothing said: half");
+        assert_eq!(speed_of_17(0xA800), Some(Speed { mbit: 1000, full: true }));
+        assert_eq!(speed_of_17(0x4800), Some(Speed { mbit: 100, full: false }));
+        assert_eq!((speed_of_17(0xA000), speed_of_17(0xFFFF)), (None, None));
     }
 }

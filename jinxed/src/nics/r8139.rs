@@ -8,7 +8,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::nic::r8139::{self, Next, RING, SPILL};
 use jinxed::nic::{is_card, wires};
 
-use super::{until, Dma, Regs, BUF};
+use super::{until, dma, Dma, Regs, BUF};
 use crate::pci;
 
 /// The state of each frame sent, and where it is.
@@ -67,7 +67,7 @@ impl R8139 {
         if !is_card(mac) {
             return None;
         }
-        let (rx, tx) = (Dma::new(frames, RING + SPILL)?, Dma::new(frames, TX_N * BUF)?);
+        let (rx, tx) = (dma(frames, RING + SPILL)?, dma(frames, TX_N * BUF)?);
         let mut c = R8139 { regs, rx, rx_at: 0, tx, tx_next: 0, mac };
         c.start().then_some(c)
     }
