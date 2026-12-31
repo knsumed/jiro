@@ -532,7 +532,8 @@ impl Notes {
     /// `quiet`: only what is urgent shows. True if something changed.
     pub fn tick(&mut self, now: u64, quiet: bool, held: Option<u32>) -> bool {
         let mut changed = false;
-        while let Some(i) = self.all().iter().position(|n| quiet && n.state == State::Waiting && !n.urgent) {
+        while let Some(i) = self.all().iter().position(|n| quiet && matches!(n.state, State::Waiting | State::Shown) && !n.urgent) {
+            changed |= self.list[i].state == State::Shown;
             self.hide(i);
         }
         while let Some(i) = self.all().iter().position(|n| n.state == State::Shown && held != Some(n.id) && self.until(n).is_some_and(|t| t <= now)) {

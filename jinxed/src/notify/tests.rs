@@ -66,14 +66,18 @@ fn they_show_in_turn_and_end() {
     // Another program's are not its own to change.
     assert!(!n.close(2, ids[1]) && n.close(1, ids[1]) && !n.close(1, ids[1]));
     assert_eq!(n.next_event(1), Some((ids[1], CLOSED)));
-    // Do not disturb: only the urgent one shows, and it stays.
-    n.tick(5000, true, None);
+    // Do not disturb: those in sight go at once; only the urgent one shows,
+    // and it stays.
+    let seen = send(&mut n, 1, "title\tseen", 5000).unwrap();
+    n.tick(5000, false, None);
+    assert!(shown(&n).contains(&seen));
+    assert!(n.tick(5000, true, None) && shown(&n).is_empty());
     send(&mut n, 1, "title\tquiet", 9000).unwrap();
     let loud = send(&mut n, 1, "title\tloud\nurgent", 9000).unwrap();
     n.tick(9000, true, None);
     assert_eq!(shown(&n), [loud]);
     assert!(!n.tick(u64::MAX, true, None));
-    assert_eq!((n.all().len(), n.unread), (6, 6), "without the one taken back");
+    assert_eq!((n.all().len(), n.unread), (7, 7), "without the one taken back");
     n.clear();
     assert_eq!((n.all().len(), n.unread, n.next_due()), (0, 0, None));
 }
