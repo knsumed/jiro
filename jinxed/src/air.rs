@@ -46,6 +46,8 @@ pub enum Trouble {
     /// This file for it is not on the disk.
     NoProgram(&'static str),
     Broken(&'static str),
+    /// A switch of the laptop keeps its radio off.
+    Dark,
 }
 
 fn kept() -> Option<&'static mut Kept> {
@@ -360,6 +362,7 @@ fn lack(what: &mut Buf<64>) -> &'static str {
                 let _ = write!(what, " {}", path);
                 key!("a file for the adapter is missing:")
             }
+            Trouble::Dark => key!("a switch or key of this PC keeps Wi-Fi off"),
             Trouble::Broken(why) => {
                 let _ = write!(what, " {}", why);
                 key!("the Wi-Fi adapter stopped working:")

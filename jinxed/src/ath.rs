@@ -181,6 +181,13 @@ pub fn step(deliver: &mut dyn FnMut(&[u8])) -> bool {
         m.broken(now);
         return false;
     }
+    if m.chip().is_some_and(|c| c.dark.get()) {
+        if air::troubled() != Trouble::Dark {
+            trouble(Trouble::Dark);
+            air::off();
+        }
+        return false;
+    }
     let Some((card, mac)) = m.chip().and_then(|c| Some((c, c.mac()?))) else { return false };
     trouble(Trouble::None);
     air::work(m.dev.vendor_device(), "ath9k (wi-fi)", mac, now, &mut Way(card), |st, air| {
@@ -237,6 +244,10 @@ impl Radio for Way {
 
     fn leave(&mut self) {
         self.0.leave()
+    }
+
+    fn n(&self, channel: u8) -> bool {
+        self.0.n(channel)
     }
 
     fn streams(&self) -> usize {

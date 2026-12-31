@@ -17,14 +17,14 @@
 //! ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 //! OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-const UNUSED: u8 = 0xFF;
+pub(super) const UNUSED: u8 = 0xFF;
 /// The most power the tables can say, and the most jinxed asks for, in
 /// 0.5 dBm: 20 dBm with the antenna, the limit for 2.4 GHz in Europe and for
 /// the lower half of 5 GHz there, and below the one of most other countries.
 /// From 5725 MHz on it is 14 dBm there.
-const MAX_POWER: i32 = 63;
+pub(super) const MAX_POWER: i32 = 63;
 
-fn legal(mhz: u32) -> i32 {
+pub(super) fn legal(mhz: u32) -> i32 {
     if mhz < 5725 { 40 } else { 28 }
 }
 
@@ -213,6 +213,16 @@ impl Eeprom {
         [2, 1].map(|bit| self.b[6] & bit != 0)
     }
 
+    /// Whether it may do 802.11n there.
+    pub fn n(&self) -> [bool; 2] {
+        [0x20, 0x10].map(|bit| self.b[6] & bit == 0)
+    }
+
+    /// How the laptop's switch for the radio is wired (rfSilent).
+    pub fn switch(&self) -> u16 {
+        self.word(20)
+    }
+
     fn band(&self, mhz: u32) -> Option<&'static Band> {
         self.at.bands[(mhz > 4800) as usize].as_ref()
     }
@@ -272,7 +282,10 @@ impl Eeprom {
     /// EEPROM does not say.
     pub fn power(&self, mhz: u32, chains: usize) -> Option<Power> {
         let band = self.band(mhz)?;
-        let gain = (0..self.at.chains).map(|i| self.b[band.modal + self.at.antenna + i]).max()? as i32;
+        let gain = (0..self.at.chains).map(|i| self.b[band.modal + self.at.antenna + i]);
+        // Signed in an AR9287's only. One that loses power is no reason to be
+        // louder.
+        let gain = gain.map(|g| if self.at.len == TWO.len { (g as i8).max(0) as i32 } else { g as i32 }).max()?;
         // Two antennas together are 3 dB louder.
         let top = (legal(mhz) - gain - if chains > 1 { 6 } else { 0 }).clamp(0, MAX_POWER);
         let cap = |i: usize, p: u8| (p as i32).min(top).min(self.limit(band.modes[i], mhz, chains)) as u8;

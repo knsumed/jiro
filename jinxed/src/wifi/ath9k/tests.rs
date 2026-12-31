@@ -116,7 +116,7 @@ fn from_its_start_to_a_network() {
     assert_eq!((b.fault(), b.mac(), b.version.get()), (None, Some([2, 0x15, 0x6D, 1, 2, 3]), (1, 4)));
     // The address, the tables and the power are in the registers.
     assert_eq!((fake.regs[&0x8000], fake.regs[&0x8004] & 0xFFFF), (0x016D_1502, 0x0302));
-    assert!(tables::COMMON.iter().all(|(r, _)| fake.regs.contains_key(&(*r as u32))));
+    assert!(tables::COMMON.iter().all(|(r, _)| fake.regs.contains_key(r)));
     assert_eq!(fake.regs[&0x9934], 0x2828_2828, "15 dBm, and 5 more as the chip counts");
 
     b.tune(6, None);

@@ -5,7 +5,7 @@ use super::super::super::frame::tests::{RSN_WPA2, RSN_WPA3};
 use super::super::super::station::tests::{Via, World, AP, OWN, TEXT};
 use super::super::super::station::{Block, Radio, State};
 use super::super::ar9002::{Chip, Kind};
-use super::super::eeprom::{Layout, BOTH, SMALL, TWO};
+use super::super::eeprom::{Eeprom, Layout, BOTH, SMALL, TWO};
 use super::*;
 use std::boxed::Box;
 use std::cell::RefCell;
@@ -31,6 +31,8 @@ pub enum Trick {
     Garbage,
     /// It forgets to say that a frame came, sometimes.
     Forgets,
+    /// Each frame comes in two descriptors, and the second has it all.
+    Splits,
 }
 
 pub struct Model {
@@ -212,6 +214,17 @@ impl Model {
         assert!(b.len() <= (self.get(at, 3) & 0xFFF) as usize);
         self.bytes(self.get(at, 1), b.len().next_multiple_of(4))[..b.len()].copy_from_slice(&b);
         self.came += 1;
+        if self.trick == Trick::Splits {
+            for (i, v) in [(4, 0x0B << 24), (5, 0x1000 | 64), (12, 3)] {
+                self.put(at, i, v);
+            }
+            self.end = Some(at);
+            self.into = Some(self.get(at, 0)).filter(|&l| l != 0);
+            self.trick = Trick::None;
+            self.hear(f, channel);
+            self.trick = Trick::Splits;
+            return;
+        }
         let garbage = self.trick == Trick::Garbage && self.random() % 2 == 0;
         for (i, v) in [(4, 0x0B << 24), (5, b.len() as u32), (8, 45 << 24), (12, 3)] {
             // But that it came: a ring that stands still ends with the next
@@ -356,6 +369,17 @@ fn rom(at: &Layout) -> Vec<u16> {
     all
 }
 
+/// The same, with this byte in it.
+fn with(mut rom: Vec<u16>, start: u32, at: usize, v: u8) -> Vec<u16> {
+    let start = start as usize;
+    let old = rom[start + at / 2];
+    let mut b = old.to_le_bytes();
+    b[at % 2] = v;
+    rom[start + at / 2] = u16::from_le_bytes(b);
+    rom[start + 1] ^= old ^ u16::from_le_bytes(b);
+    rom
+}
+
 /// Polls to the end what only waits for the model.
 fn whole<T>(f: impl Future<Output = T>) -> T {
     let mut f = Box::pin(f);
@@ -428,6 +452,9 @@ impl Radio for Pc {
     }
     fn leave(&mut self) {
         self.card.leave()
+    }
+    fn n(&self, channel: u8) -> bool {
+        self.card.n(channel)
     }
     fn streams(&self) -> usize {
         self.card.streams()
@@ -526,9 +553,14 @@ fn cards_that_do_not_work() {
     let after = |trick: Trick, card: usize| {
         let mut pc = Pc::new(CARDS[card]);
         pc.m.borrow_mut().trick = trick;
-        pc.card.tune(6, None);
-        (0..2000).for_each(|t| pc.pass(4 * t));
-        assert!(!pc.card.has_room());
+        for t in 0..2000 {
+            // It goes on where nothing is heard.
+            if t == 0 || pc.card.ready() {
+                pc.card.tune(t as u8 % 13 + 1, None);
+            }
+            pc.pass(4 * t);
+            assert!(!pc.card.has_room());
+        }
         pc.card.fault()
     };
     for card in 0..CARDS.len() {
@@ -545,10 +577,8 @@ fn cards_that_do_not_work() {
     assert_eq!(life(0x0008_00FF, rom(&BOTH), 0x2A), Some("its chip is not known"));
     assert_eq!(life(0x001C_03FF, rom(&BOTH), 0x2A), Some("its chip is not known"));
     assert_eq!(life(CARDS[0].1, vec![0xFFFF; 8192], 0x2A), Some("its EEPROM is not readable"));
-    let mut bad = rom(&TWO);
-    // No sensor: byte 31, and the checksum.
-    bad[128 + 15] ^= 0x100;
-    bad[128 + 1] ^= 0x100;
+    // No sensor.
+    let bad = with(rom(&TWO), TWO.start, 31, 0);
     assert_eq!(life(CARDS[3].1, bad, 0x2E), Some("its EEPROM is of a kind that is not known"));
 }
 
@@ -615,6 +645,114 @@ fn after_a_sleep() {
     assert_eq!(m.borrow().channel(), 36);
 }
 
+/// Keys that another system left are gone, and the chip looks for none.
+#[test]
+fn no_keys_in_the_chip() {
+    for card in CARDS {
+        let mut pc = Pc::new(card);
+        pc.m.borrow_mut().regs[0x8800 / 4..0x9800 / 4].fill(0x5A5A_5A5A);
+        pc.card.tune(6, None);
+        (0..10).for_each(|t| pc.pass(4 * t));
+        assert!(pc.card.ready());
+        let m = pc.m.borrow();
+        assert!(m.regs[0x8800 / 4..0x9800 / 4].iter().enumerate().all(|(i, &v)| v == if i % 8 == 5 { 7 } else { 0 }));
+        assert_eq!(m.regs[0x8048 / 4] & 0x18, 0x18);
+    }
+}
+
+/// The laptop's switch, wired either way: nothing is sent while it is off.
+#[test]
+fn a_switch_of_the_laptop() {
+    for (card, pins) in [(0, 10), (2, 12), (3, 11)] {
+        for reversed in [0, 2] {
+            let (id, number, at) = CARDS[card];
+            // On pin 3.
+            let mut pc = Pc::with(wire(with(rom(at), at.start, 20, 1 | reversed | 3 << 2), number), id);
+            let turn = |m: &RefCell<Model>, on: bool| m.borrow_mut().regs[0x4048 / 4] = ((on == (reversed == 0)) as u32) << (pins + 3);
+            turn(pc.m, false);
+            pc.card.tune(6, None);
+            (0..100).for_each(|t| pc.pass(4 * t));
+            assert!(pc.card.dark.get() && !pc.card.ready() && pc.m.borrow().resets < 2);
+            turn(pc.m, true);
+            (100..200).for_each(|t| pc.pass(4 * t));
+            assert!(!pc.card.dark.get() && pc.card.ready() && pc.card.has_room());
+            let polarity = pc.m.borrow().regs[0x4050 / 4];
+            assert_eq!(polarity, if reversed == 0 { 8 } else { 0 });
+            turn(pc.m, false);
+            pc.pass(1000);
+            assert!(pc.card.dark.get() && !pc.card.has_room() && !pc.m.borrow().into_on);
+            assert_eq!((pc.card.fault(), pc.card.falls.get()), (None, 0));
+        }
+    }
+    let mut pc = Pc::with(wire(with(rom(&TWO), TWO.start, 20, 1), CARDS[3].1), 0x2E);
+    pc.pass(0);
+    assert!(pc.card.dark.get());
+}
+
+/// What the maker did not get allowed is not offered, nor used.
+#[test]
+fn cards_without_802_11n() {
+    let flags = |id, card: usize, flags| Pc::with(wire(with(rom(CARDS[card].2), CARDS[card].2.start, 6, flags), CARDS[card].1), id);
+    let has = |mut pc: Pc| {
+        pc.pass(0);
+        assert_eq!(pc.card.fault(), None);
+        [pc.card.n(6), pc.card.n(36)]
+    };
+    assert_eq!(has(flags(0x2A, 0, 3)), [true, true]);
+    assert_eq!(has(flags(0x2A, 0, 0x23)), [false, true]);
+    assert_eq!(has(flags(0x2A, 0, 0x13)), [true, false]);
+    assert_eq!(has(flags(0x2C, 2, 2)), [false, false]);
+
+    let mut pc = flags(0x2B, 2, 0x22);
+    pc.pass(0);
+    let m = pc.m;
+    let mut w = World::with(RSN_WPA2, 6, Some(Box::new(pc))).n().joined(RSN_WPA2);
+    m.borrow_mut().rates.clear();
+    traffic(&mut w, 100);
+    assert!(m.borrow().rates.iter().all(|r| r & HT == 0));
+}
+
+/// An antenna that loses power counts as one without gain.
+#[test]
+fn the_gain_of_an_ar9287() {
+    let limits = |gain| {
+        let rom = with(with(rom(&TWO), TWO.start, 96 + TWO.antenna, gain), TWO.start, 96 + TWO.antenna + 1, gain);
+        let p = Eeprom::new(&TWO, rom[0], &rom[TWO.start as usize..][..TWO.len / 2]).unwrap().power(2437, 2).unwrap();
+        (p.cck, p.ofdm, p.ht)
+    };
+    assert_eq!(limits(0xFE), limits(0));
+    // 20 dBm at most, less 3 for two antennas and 8 for the gain.
+    assert!(limits(16).1.iter().all(|&p| p <= 18));
+}
+
+/// Such a card answers on 5 GHz only: the look around goes over the rest.
+#[test]
+fn a_card_for_5_ghz_only() {
+    let (id, number, at) = CARDS[0];
+    let mut pc = Pc::with(wire(with(rom(at), at.start, 6, 1), number), id);
+    pc.pass(0);
+    let m = pc.m;
+    let w = World::with(RSN_WPA2, 36, Some(Box::new(pc)));
+    let mut w = w.joined(RSN_WPA2);
+    traffic(&mut w, 10);
+    assert_ne!(m.borrow().channel(), 6);
+}
+
+/// Neither half of a frame that did not fit is taken for one.
+#[test]
+fn frames_in_two_pieces() {
+    let (w, (_, m)) = world(RSN_WPA2, 6, CARDS[0]);
+    let mut w = w.joined(RSN_WPA2);
+    for i in 0..200 {
+        m.borrow_mut().trick = if i % 2 == 0 { Trick::Splits } else { Trick::None };
+        let f = w.sealed(0, 100 + i, 0, 0, &OWN, TEXT);
+        w.got.clear();
+        w.hear(&f);
+        assert_eq!(w.got.len(), i as usize % 2);
+        w.run(10);
+    }
+}
+
 #[test]
 fn air_times() {
     // 1500 bytes with 1 Mb/s, 54 Mb/s, and MCS 7; 14 bytes with 24 Mb/s.
@@ -631,21 +769,19 @@ fn air_times() {
 fn registers_as_ath9k_has_them() {
     // The third has its power set by a sensor.
     let cases = [
-        (0, false, 2437, 0x710059e5736c6423u64),
-        (0, false, 5180, 0x2f2bb349e17fb06d),
-        (0, true, 2462, 0x682a4ee8570120db),
-        (0, true, 5785, 0x1287bff0b3993a28),
-        (2, false, 2412, 0x0fe178483ca3137c),
-        (3, false, 2472, 0x889d13b4191ba3a4),
-        (4, false, 2437, 0x411f59dc872a9568),
+        (0, None, 2437, 0x710059e5736c6423u64),
+        (0, None, 5180, 0x2f2bb349e17fb06d),
+        (0, Some((36, 1)), 2462, 0x682a4ee8570120db),
+        (0, Some((36, 1)), 5785, 0x1287bff0b3993a28),
+        (2, None, 2412, 0xb14048f2d24bfb3f),
+        (3, None, 2472, 0x889d13b4191ba3a4),
+        (4, None, 2437, 0x411f59dc872a9568),
+        // This one says that its tables start at 0 dBm, which it has none of.
+        (3, Some((32, 0)), 2442, 0x7b762ca8c6b41292),
     ];
-    let sums = cases.map(|(card, sensor, freq, _)| {
+    let sums = cases.map(|(card, change, freq, _)| {
         let (id, number, at) = CARDS[card];
-        let mut rom = rom(at);
-        if sensor {
-            rom[256 + 18] ^= 1;
-            rom[256 + 1] ^= 1;
-        }
+        let rom = change.map_or(rom(at), |(i, v)| with(rom(at), at.start, i, v));
         let w = wire(rom, number);
         let c = Card::new(w, 0, id);
         let kind = [Kind::Ar9280, Kind::Ar9280, Kind::Ar9285, Kind::Ar9287, Kind::Ar9287][card];
@@ -653,7 +789,7 @@ fn registers_as_ath9k_has_them() {
             assert!(mac::power_on(&c).await && mac::awake(&c).await);
             w.0.borrow_mut().regs.fill(0);
             let mut chip = Chip::new(&c, kind, number >> 8 & 0xF, c.id).await.unwrap();
-            assert!(chip.reset(&c, freq, &OWN, true).await, "{:?}", c.fault());
+            assert!(chip.reset(&c, freq, &OWN, true).await == End::Works, "{:?}", c.fault());
             for i in 0..3 {
                 c.set_now(100_000 * (i + 1));
                 chip.care(&c, freq > 4800).await;
@@ -661,10 +797,11 @@ fn registers_as_ath9k_has_them() {
             }
         });
         // Not those that only one of the two writes: the mask for more than
-        // one address, and the noise, measured at other times.
+        // one address, the keys, and the noise, measured at other times; nor
+        // the two where `board_small` follows OpenBSD.
         let m = w.0.borrow();
         let regs = m.regs.iter().enumerate().map(|(i, v)| (4 * i as u32, *v));
-        let regs = regs.filter(|r| r.1 != 0 && !matches!(r.0, 0x407C | 0x7000..0x7100 | 0x80E0 | 0x80E4 | 0x9860));
+        let regs = regs.filter(|r| r.1 != 0 && !matches!(r.0, 0x407C | 0x7000..0x7100 | 0x80E0 | 0x80E4 | 0x8800..0x9800 | 0x9860) && !(card == 2 && matches!(r.0, 0x9834 | 0x9960)));
         regs.fold(0xCBF2_9CE4_8422_2325, |h, r| (h ^ (r.0 as u64) << 32 ^ r.1 as u64).wrapping_mul(0x100_0000_01B3))
     });
     assert_eq!(sums, cases.map(|c| c.3), "{sums:#x?}");

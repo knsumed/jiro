@@ -24,7 +24,7 @@ use super::eeprom::{Eeprom, Layout, Power, BOTH, SMALL, TWO};
 use super::pci::Card;
 use super::tables::Table;
 use super::tables9002::*;
-use super::mac;
+use super::mac::{self, End, Switch};
 use crate::device::Regs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub struct Chip {
     kind: Kind,
     revision: u32,
     pub eeprom: Eeprom,
+    pub switch: Option<Switch>,
     /// The antennas to send and to hear with, a bit each.
     pub tx: u8,
     pub rx: u8,
@@ -83,18 +84,31 @@ impl Chip {
             c.fail("its EEPROM has no band");
             return None;
         }
-        // An AR9287 without a sensor has no way to know its power, and the
-        // power tables of the others start 5 dB below 0 at the lowest.
+        // An AR9287 without a sensor has one reading for each gain: the code
+        // that the references have for it needs two for a line. The power
+        // tables of the others start 5 dB below 0 at the lowest.
         if kind == Ar9287 && !by_sensor(kind, &eeprom) || !(-5..=0).contains(&start(kind, &eeprom)) {
             c.fail("its EEPROM is of a kind that is not known");
             return None;
         }
+        let pins = match kind {
+            Ar9280 => 10,
+            Ar9285 => 12,
+            Ar9287 => 11,
+        };
+        let switch = match Switch::new(eeprom.switch(), pins, (0x4048, pins), [0x404C, 0x4050, 0x4054, 0x405C, 0x9800]) {
+            Ok(s) => s,
+            Err(why) => {
+                c.fail(why);
+                return None;
+            }
+        };
         let (rx, tx) = eeprom.chains();
         let all = if kind == Ar9285 { 1 } else { 3 };
         let some = |m: u8| if m & all == 0 { all } else { m & all };
         let clock = device == 0x0029 && eeprom.revision() & 0xFF > 0xA && eeprom.byte(31) == 0;
         let noise = [[0; 5]; 2];
-        Some(Chip { kind, revision, tx: some(tx), rx: some(rx), clock, eeprom, noise, gains: [0; 22], sensor: 0, warmer: 0, iq: false, long_at: 0 })
+        Some(Chip { kind, revision, tx: some(tx), rx: some(rx), clock, eeprom, switch, noise, gains: [0; 22], sensor: 0, warmer: 0, iq: false, long_at: 0 })
     }
 
     /// The MAC's clock in MHz.
@@ -108,10 +122,10 @@ impl Chip {
     }
 
     /// A reset, and all registers again, for `mhz` (ath9k_hw_reset).
-    pub async fn reset<R: Regs>(&mut self, c: &Card<R>, mhz: u32, own: &Mac, short_slot: bool) -> bool {
+    pub async fn reset<R: Regs>(&mut self, c: &Card<R>, mhz: u32, own: &Mac, short_slot: bool) -> End {
         let high = mhz > 4800;
         if !mac::awake(c).await {
-            return false;
+            return End::Broken;
         }
         c.write(0x981C, 0);
         let busy = c.read(0x840) != 0 || c.read(8) & 4 != 0;
@@ -121,7 +135,7 @@ impl Chip {
             _ => mac::reset(c, busy).await,
         };
         if !done || !mac::awake(c).await {
-            return false;
+            return End::Broken;
         }
         // The clocks (init_pll).
         c.write(0x7014, 0x142C);
@@ -135,6 +149,9 @@ impl Chip {
             c.set(0x8358, 1 << 31);
         }
         self.load_all(c, high).await;
+        if let Some(s) = &self.switch {
+            s.connect(c);
+        }
         c.set(0x8048, mac::DEAF);
         c.modify(0x8344, 0x80, if self.kind == Ar9287 { 0x0210_0040 } else { 0x0010_0040 });
         // Channels of 20 MHz (set_channel_regs), and the antennas.
@@ -148,7 +165,7 @@ impl Chip {
         self.sensors(c).await;
         if !self.power(c, mhz).await {
             c.fail("its EEPROM has no usable calibration");
-            return false;
+            return End::Broken;
         }
 
         c.write(0xA200, if high { 0x104 } else { 4 });
@@ -178,12 +195,12 @@ impl Chip {
         c.pause((c.read(0x9914) & 0x3FFF) / 10 + 100).await;
         if !self.calibrate_first(c, high).await {
             c.note.set("the calibration did not end (a noisy place?)");
-            return false;
+            return End::Noisy;
         }
         self.ears(c);
         c.write(0x1F04, 3);
         self.long_at = c.now() + 1000;
-        true
+        End::Works
     }
 
     pub fn times<R: Regs>(&self, c: &Card<R>, high: bool, short_slot: bool) {
@@ -217,7 +234,7 @@ impl Chip {
                 let two = async |t: &Two| {
                     for &(r, five, low) in t {
                         let v = if high { five } else { low };
-                        c.put(r as u32, if r == 0x7894 && self.clock { v & !0x40_0000 } else { v }).await;
+                        c.put(r, if r == 0x7894 && self.clock { v & !0x40_0000 } else { v }).await;
                     }
                 };
                 two(AR9280_MODES).await;
@@ -629,14 +646,13 @@ fn by_sensor(kind: Kind, e: &Eeprom) -> bool {
 fn start(kind: Kind, e: &Eeprom) -> i32 {
     match kind {
         Ar9280 if e.revision() & 0xFF >= 21 => e.byte(41) as i8 as i32,
-        Ar9287 => e.byte(32) as i8 as i32,
         _ => -5,
     }
 }
 
 async fn load<R: Regs>(c: &Card<R>, t: &Table) {
     for &(r, v) in t {
-        c.put(r as u32, v).await;
+        c.put(r, v).await;
     }
 }
 

@@ -19,7 +19,7 @@
 use super::tables::Table;
 
 /// Registers with their values for 5 GHz and for 2.4 GHz.
-pub type Two = [(u16, u32, u32)];
+pub type Two = [(u32, u32, u32)];
 
 /// ar9280Modes_9280_2
 #[rustfmt::skip]

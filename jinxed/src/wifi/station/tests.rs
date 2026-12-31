@@ -66,6 +66,10 @@ impl Radio for Air {
         self.via.as_ref().map_or((20, false), |v| v.widest(channel))
     }
 
+    fn n(&self, channel: u8) -> bool {
+        self.via.as_ref().is_none_or(|v| v.n(channel))
+    }
+
     fn streams(&self) -> usize {
         self.via.as_ref().map_or(1, |v| v.streams())
     }

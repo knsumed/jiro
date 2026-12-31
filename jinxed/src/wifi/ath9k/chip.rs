@@ -205,9 +205,9 @@ impl Chip {
         // The first of them shares its register with another value.
         for &(r, v) in tables::NOISE {
             if r == 0xA208 {
-                b.modify(r as u32, v & 0x3F, 0x3F).await;
+                b.modify(r, v & 0x3F, 0x3F).await;
             } else {
-                b.write(r as u32, v).await;
+                b.write(r, v).await;
             }
         }
         self.channel = channel;
@@ -336,7 +336,7 @@ async fn apply(b: &Bus, s: &Steps) {
 
 async fn load(b: &Bus, t: &tables::Table) {
     for &(r, v) in t {
-        b.write(r as u32, v).await;
+        b.write(r, v).await;
     }
 }
 

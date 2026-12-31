@@ -73,8 +73,66 @@ pub async fn reset<R: Regs>(c: &Card<R>, cold: bool) -> bool {
     done
 }
 
+/// How a reset ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    Works,
+    /// Its calibration did not: a noisy place, as a rule.
+    Noisy,
+    Broken,
+}
+
+/// The laptop's switch for the radio, on a pin of the chip.
+pub struct Switch {
+    pin: u32,
+    /// The radio is off while the pin is this.
+    off: bool,
+    /// The register and the bit that say what it is.
+    at: (u32, u32),
+    /// Those that connect it: the pin's direction, its polarity, what comes
+    /// in, from which pin, and what the radio listens to.
+    wires: [u32; 5],
+}
+
+impl Switch {
+    /// From `rfSilent` in the EEPROM: none, or one on a pin that the chip,
+    /// which has `pins`, may not have.
+    pub fn new(silent: u16, pins: u32, at: (u32, u32), wires: [u32; 5]) -> Result<Option<Switch>, &'static str> {
+        let pin = silent as u32 >> 2 & if pins > 12 { 0x3F } else { 7 };
+        match silent & 1 {
+            0 => Ok(None),
+            _ if pin >= pins => Err("its EEPROM has a switch that the chip has not"),
+            _ => Ok(Some(Switch { pin, off: silent & 2 != 0, at: (at.0, at.1 + pin), wires })),
+        }
+    }
+
+    pub fn is_off<R: Regs>(&self, c: &Card<R>) -> bool {
+        (c.read(self.at.0) >> self.at.1 & 1 != 0) == self.off
+    }
+
+    /// So that the chip obeys it, whatever jinxed does (OpenBSD's
+    /// rfsilent_init).
+    pub fn connect<R: Regs>(&self, c: &Card<R>) {
+        let [direction, polarity, comes_in, from, radio] = self.wires;
+        c.set(comes_in, 1 << 15);
+        c.clear(from, 0xF0);
+        c.clear(direction, 3 << (2 * self.pin));
+        c.set(radio, 1 << 13);
+        if !self.off {
+            c.set(polarity, 1 << self.pin);
+        }
+    }
+}
+
 /// Its address, as a station (reset_opmode).
 pub fn station<R: Regs>(c: &Card<R>, mac: &Mac) {
+    // Keys that another system left would be used. In pairs: the chip takes
+    // the first word of each with the second.
+    for entry in 0..128 {
+        for i in 0..8 {
+            c.write(0x8800 + 32 * entry + 4 * i, if i == 5 { 7 } else { 0 });
+        }
+    }
     c.write(0x8000, u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]));
     c.write(STA_ID1, 0x9880_0000 | u16::from_le_bytes([mac[4], mac[5]]) as u32);
     c.write(0x80E0, !0);
@@ -154,7 +212,8 @@ pub fn listen<R: Regs>(c: &Card<R>, all: bool) {
     c.clear(0x34, 0x10);
     c.write(0x8040, !0);
     c.write(0x8044, !0);
-    c.clear(0x8048, DEAF);
+    // The station has its own keys: the chip opens and closes nothing.
+    c.modify(0x8048, 0x18, DEAF);
 }
 
 /// Both directions stop (abort_tx_dma, stopdmarecv). It may fail: a reset

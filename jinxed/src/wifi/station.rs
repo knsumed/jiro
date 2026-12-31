@@ -51,6 +51,10 @@ pub trait Radio {
     fn widest(&self, _channel: u8) -> (u8, bool) {
         (20, false)
     }
+    /// Whether it may use 802.11n on this channel.
+    fn n(&self, _channel: u8) -> bool {
+        true
+    }
     /// How many streams of 802.11n it hears at once.
     fn streams(&self) -> usize {
         1
@@ -495,6 +499,7 @@ impl Station {
         self.drop_all();
         self.sweep.channel = 0;
         self.signal = t.bss.signal as i32 * 16;
+        t.bss.ht &= radio.n(t.bss.channel);
         self.target = Some(t);
         let (name, secret) = (t.net.name, t.net.secret);
         self.phase = Phase::Tune;
@@ -793,7 +798,9 @@ impl Station {
         let mut w = Writer::new(&mut self.out, frame::PROBE_REQUEST, 0, to, &self.mac, to, self.seq);
         w.element(frame::E_SSID, name.get());
         rates(&mut w, on);
-        ht(&mut w, radio.streams(), 20);
+        if radio.n(on) {
+            ht(&mut w, radio.streams(), 20);
+        }
         let n = w.len;
         radio.send(&self.out[..n], false);
     }

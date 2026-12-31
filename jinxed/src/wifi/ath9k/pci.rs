@@ -30,7 +30,8 @@ use super::super::station::{Peer, ASK_UP_TO, CHANNELS};
 use super::super::Mac;
 use super::ar9002::{self, Chip, Kind};
 use super::common::{mhz, Steps, HIGH};
-use super::{mac, rest, Goal};
+use super::mac::{self, End};
+use super::{rest, Goal};
 use crate::device::Regs;
 
 /// By the numbers in their configuration space.
@@ -160,6 +161,8 @@ pub struct Card<R> {
     on: Cell<u8>,
     mac: Cell<Mac>,
     high: Cell<bool>,
+    /// Whether 802.11n is allowed, on 2.4 and on 5 GHz.
+    n: Cell<[bool; 2]>,
     streams: Cell<usize>,
     /// The antennas to send with, a bit each.
     tx: Cell<u8>,
@@ -167,6 +170,8 @@ pub struct Card<R> {
     /// It may use the PC's memory: not before its first reset, as it may
     /// still have the rings of who was here before.
     pub master: Cell<bool>,
+    /// The laptop's switch keeps the radio off.
+    pub dark: Cell<bool>,
     /// `run` has something to do before the next tick.
     pub busy: Cell<bool>,
     spent: Cell<u32>,
@@ -201,10 +206,12 @@ impl<R: Regs> Card<R> {
             on: Cell::new(0),
             mac: Cell::new([0; 6]),
             high: Cell::new(false),
+            n: Cell::new([false; 2]),
             streams: Cell::new(1),
             tx: Cell::new(1),
             fault: Cell::new(None),
             master: Cell::new(false),
+            dark: Cell::new(false),
             busy: Cell::new(false),
             spent: Cell::new(0),
             out: Cell::new(0),
@@ -248,6 +255,10 @@ impl<R: Regs> Card<R> {
         if let Some(g) = self.want.get() {
             self.tune(g.channel, None);
         }
+    }
+
+    pub fn n(&self, channel: u8) -> bool {
+        self.n.get()[(channel > 14) as usize]
     }
 
     pub fn streams(&self) -> usize {
@@ -376,6 +387,14 @@ impl<R: Regs> Card<R> {
         (self.mem + at) as u32
     }
 
+    /// It neither hears nor sends, and does not use the rings.
+    async fn deaf(&self) {
+        self.on.set(0);
+        mac::halt(self).await;
+        self.write(0x981C, 0);
+        self.done.set(self.out.get());
+    }
+
     /// Both rings from their start: only while the card uses neither.
     fn rings(&self) {
         for c in [&self.out, &self.done, &self.into] {
@@ -423,7 +442,8 @@ impl<R: Regs> Card<R> {
             let (rate, size, rssi, end) = (status(0) >> 24, status(1), (status(4) >> 24) as i8, status(8));
             let len = (size & 0xFFF) as usize;
             let part = lost || size & 0x1000 != 0;
-            let whole = !part && !self.more.replace(part);
+            let before = self.more.replace(part);
+            let whole = !part && !before;
             // No checksum error, none of the radio's, a rate there is.
             if whole && end & 0x16 == 2 && rate < 0x90 && (14..=ROOM).contains(&len) {
                 // SAFETY: the card is done with this buffer until it is
@@ -557,22 +577,40 @@ async fn work<R: Regs>(c: &Card<R>) -> Result<(), &'static str> {
     if is_group(&own) || own == [0; 6] {
         return Err("its EEPROM has no address");
     }
-    c.high.set(chip.eeprom.bands()[1] && kind == Kind::Ar9280);
+    let bands = [chip.eeprom.bands()[0], chip.eeprom.bands()[1] && kind == Kind::Ar9280];
+    c.high.set(bands[1]);
+    // An AR2427 is an AR9285 sold without 802.11n.
+    c.n.set(if c.id == 0x002C { [false; 2] } else { chip.eeprom.n() });
     c.streams.set(chip.rx.count_ones() as usize);
     c.tx.set(chip.tx);
     c.mac.set(own);
 
-    let mut fails = 0;
+    if let Some(s) = &chip.switch {
+        s.connect(c);
+    }
+
+    // Resets in a row that failed, and channels where it did not calibrate.
+    let (mut fails, mut noisy) = (0, 0);
     loop {
         c.reap();
         let (want, have) = (c.want.get(), c.have.get());
         let stuck = c.flying() != 0 && c.now() > c.since.get() + STUCK;
         let gone = c.read(0x4020) != number;
+        if !gone && chip.switch.as_ref().is_some_and(|s| s.is_off(c)) {
+            if !c.dark.replace(true) {
+                c.deaf().await;
+                c.have.set(None);
+            }
+            c.busy.set(false);
+            rest().await;
+            continue;
+        }
+        c.dark.set(false);
         if gone || stuck {
             c.note.set(if gone { "it lost its registers" } else { "frames did not go out" });
             c.falls.set(c.falls.get() + 1);
         } else if want == have || want.is_none() {
-            if have.is_some_and(|g| g.peer.is_some()) {
+            if c.on.get() != 0 && have.is_some_and(|g| g.peer.is_some()) {
                 chip.care(c, c.on.get() > 14).await;
             }
             c.busy.set(false);
@@ -589,17 +627,25 @@ async fn work<R: Regs>(c: &Card<R>) -> Result<(), &'static str> {
                 rest().await;
                 c.reap();
             }
-            c.on.set(0);
+            c.deaf().await;
             c.have.set(None);
-            mac::halt(c).await;
-            if !chip.reset(c, freq, &own, slot).await {
-                fails += 1;
-                if fails >= 3 {
-                    return Err("it does not start");
+            if bands[(freq > 4800) as usize] {
+                let end = chip.reset(c, freq, &own, slot).await;
+                fails = if end == End::Works { 0 } else { fails + 1 };
+                match end {
+                    End::Works => noisy = 0,
+                    _ if fails < 3 => continue,
+                    // Not on this channel, but maybe on another.
+                    End::Noisy if noisy < CHANNELS => (fails, noisy) = (0, noisy + 1),
+                    _ => return Err("it does not start"),
                 }
+            }
+            if !bands[(freq > 4800) as usize] || noisy != 0 {
+                // It hears nothing there; whoever looks for networks goes on.
+                c.deaf().await;
+                c.have.set(want);
                 continue;
             }
-            fails = 0;
             // Before it is told where the rings are.
             if !c.master.replace(true) {
                 c.busy.set(true);

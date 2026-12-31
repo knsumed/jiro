@@ -180,7 +180,9 @@ pub fn board_small(e: &Eeprom, usb: bool) -> Steps {
     let halves = |i: usize| (modal(i) & 0xF, modal(i) >> 4);
     let rev = e.revision();
     s.write(0x9964, e.long(2412, 4));
-    s.set(0x9960, e.long(2412, 0));
+    // Written whole, as OpenBSD's athn does: ath9k adds the bits to what the
+    // tables left, which is the maker's value only if that has them all.
+    s.write(0x9960, e.long(2412, 0));
     s.modify(TIMING4, (modal(22) << 5 & 0x7E0) | (modal(23) & 0x1F), 0x7FF);
     let mut attenuation = 23;
     if rev >= 3 {
@@ -226,7 +228,7 @@ pub fn board_small(e: &Eeprom, usb: bool) -> Steps {
     }
     s.field(0x9844, 0x3F80, modal(9));
     s.field(0x9850, 0xFF, modal(12));
-    s.set(0x9834, modal(15) * 0x0101_0000 | modal(17) * 0x0101);
+    s.write(0x9834, modal(15) * 0x0101_0000 | modal(17) * 0x0101);
     s.field(RF_CTL3, 0xFF_0000, modal(16));
     s.field(0x9864, 0xF_F000, modal(18));
     s.field(0x99B8, 0xFF, modal(18));
