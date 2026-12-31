@@ -621,7 +621,7 @@ pub enum Action {
     ShutDown,
     /// The taskbar's settings changed: save them.
     TaskbarChanged,
-    /// The bar's sign of the desktops: all windows are shown.
+    /// A right click on the bar's desktops: all windows are shown.
     Overview,
     /// "more settings…": the settings window, at a section.
     Settings(crate::settings::Section),
@@ -677,6 +677,8 @@ pub struct Desktop {
     pub can_lock: bool,
     /// The window drawn with the focus.
     lit: Option<u32>,
+    /// The windows the bar's small desktops show, and where, as last drawn.
+    places: [(u32, u8, Rect); MAX_WINDOWS],
 }
 
 impl Default for Desktop {
@@ -712,6 +714,7 @@ impl Desktop {
             hover_launcher: None,
             can_lock: false,
             lit: None,
+            places: [(0, 0, Rect::EMPTY); MAX_WINDOWS],
         }
     }
 
@@ -724,6 +727,18 @@ impl Desktop {
                 if let Some(area) = self.get(id).filter(|w| w.shows()).map(|w| w.area()) {
                     self.damage(area);
                 }
+            }
+        }
+        // The small desktops of the bar show where every window is.
+        let mut places = [(0, 0, Rect::EMPTY); MAX_WINDOWS];
+        for (p, w) in places.iter_mut().zip(self.windows().filter(|w| !w.minimized)) {
+            *p = (w.id, w.desk, w.frame);
+        }
+        if places != self.places {
+            self.places = places;
+            let l = self.layout();
+            if l.shown {
+                self.damage(l.desks);
             }
         }
         core::mem::replace(&mut self.damage, Region::EMPTY)
@@ -1152,7 +1167,8 @@ impl Desktop {
         self.show_desk(n);
     }
 
-    /// The bar's sign: which desktops have windows.
+    /// Which desktops have windows.
+    #[cfg(test)]
     pub fn desks(&self) -> [bool; DESKS as usize] {
         core::array::from_fn(|n| self.windows().any(|w| w.desk as usize == n))
     }
@@ -1634,8 +1650,9 @@ impl Desktop {
             self.set_menu(true);
             return Action::None;
         }
-        if l.desks.contains(x, y) {
-            return Action::Overview;
+        if let Some(n) = (0..DESKS).find(|&n| l.desk(n).contains(x, y)) {
+            self.show_desk(n);
+            return Action::None;
         }
         if l.show_desktop.is_some_and(|r| r.contains(x, y)) {
             self.minimize_all();
@@ -1692,6 +1709,9 @@ impl Desktop {
         let l = self.layout();
         if !l.takes(x, y) {
             return Action::None;
+        }
+        if l.desks.contains(x, y) {
+            return Action::Overview;
         }
         let mut p = match self.launcher_at(&l, x, y) {
             Some(i) => {

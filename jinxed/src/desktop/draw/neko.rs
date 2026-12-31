@@ -70,10 +70,7 @@ pub fn window(c: &mut Canvas, a: &Assets, k: &Kit, w: &Window, focused: bool) {
     c.fill(t, bar);
     c.fill(Rect::new(t.x, t.bottom(), t.w, 1), mac::CARD_EDGE);
     let icon = Rect::new(t.x + 6, t.y + (t.h - 16) / 2, 16, 16);
-    match item_of(w.kind) {
-        Some(item) => app_icon(c, a, item, icon, ink, 16),
-        None => k.icons[icon_of_window(w.kind)].draw(c, icon.x, icon.y, 16),
-    }
+    window_icon(c, a, k, w, icon, ink);
     let clip = c.clip();
     c.set_clip(clip.intersect(w.title_text()));
     c.text(w.title_text().x, t.y + (t.h - CELL_H) / 2, title(w), ink, &font_of(w));
@@ -84,6 +81,14 @@ pub fn window(c: &mut Canvas, a: &Assets, k: &Kit, w: &Window, focused: bool) {
         }
     }
     c.fill(w.content(), mac::BACK);
+}
+
+/// The icon of `w`'s program, 16 wide.
+fn window_icon(c: &mut Canvas, a: &Assets, k: &Kit, w: &Window, at: Rect, ink: Color) {
+    match item_of(w.kind) {
+        Some(item) => app_icon(c, a, item, at, ink, 16),
+        None => k.icons[icon_of_window(w.kind)].draw(c, at.x, at.y, 16),
+    }
 }
 
 /// The letters of `w`'s title: choose's are all words of arcane's own.
@@ -126,7 +131,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &Lay
     crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, s.list);
     crate::control::button(c, l.control, s.control, true);
     crate::taskbar::draw_signs(c, &l.signs);
-    super::bar::desks(c, d, l.desks, accent(), mac::GREY, mac::RAISED);
+    super::bar::desks(c, d, l, [accent(), mac::CARD_EDGE, mac::BUTTON, mac::GREY, mac::CREAM], &mut |c, w, r| window_icon(c, a, k, w, r, mac::INK));
     if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
         crate::battery::draw(c, a, r, l.vertical(), s);
     }

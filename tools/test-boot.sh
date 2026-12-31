@@ -471,11 +471,11 @@ pixel_near gf-again 434 238 e62828
 pixel gf-back 434 238 e62828 not
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/neko-disk.img boot build/arcane.img neko-control \
-  $(mouse 1125,782 click pause1 shot:gc-open 1080,539 click 1037,596 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
+  $(mouse 901,782 click pause1 shot:gc-open 856,539 click 813,596 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
   meta_l-a pause1 down down ret until:screen-20 pause2 shot:gc-shot $(keys "ls /arcane/home/pictures" "go settings") pause3
-pixel gc-open 1000 700 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((1000, 700)))')" not
-same_box gc-open gc-set 800 525 320 28 not
-same_box gc-open gc-set 950 575 180 45 not
+pixel gc-open 776 700 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((776, 700)))')" not
+same_box gc-open gc-set 576 525 320 28 not
+same_box gc-open gc-set 726 575 180 45 not
 # (above the lines of text that move when jyu has one more)
 same_box gc-shot gc-closed 690 60 380 140
 serial_has neko-control "screen-20"
@@ -3035,7 +3035,7 @@ box=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=4 BOOT_TIMEOUT=150 BOOT_DISK=build/firewall-disk.img \
   BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
-  boot build/arcane.img firewall pause4 $(keys "go inet6 net") until:port:8080:is:closed:to:others pause5 $(mouse 1159,781 click pause2 shot:fw-ask 995,418 click) pause8 shot:fw-in \
+  boot build/arcane.img firewall pause4 $(keys "go inet6 net") until:port:8080:is:closed:to:others pause5 $(mouse 935,781 click pause2 shot:fw-ask 771,418 click) pause8 shot:fw-in \
   $(keys "firewall" "run inet6 wall" "cat /arcane/system/firewall.txt") pause1
 kill "$box" 2>/dev/null
 serial_has firewall "firewall: port 8080 is closed to others: /arcane/home/inet6"
@@ -3173,10 +3173,10 @@ serial_has battery "power: battery low"
 serial_has battery "battery: 10%, in use, 30 min left"
 serial_has battery "mains:   not plugged in"
 # Its icon, left of the clock: nearly full, then a sliver in the accent.
-colours_in battery-mains 1093 770 83 24 ecdfd4
-same_box battery-mains battery-42 1093 770 84 24 not
-same_box battery-42 battery-low 1093 770 84 24 not
-colours_in battery-low 1093 770 83 24 dbc46a
+colours_in battery-mains 869 770 83 24 ecdfd4
+same_box battery-mains battery-42 869 770 84 24 not
+same_box battery-42 battery-low 869 770 84 24 not
+colours_in battery-low 869 770 83 24 dbc46a
 # The settings' page, with the time that is left.
 same_box battery-42 battery-low-gone 420 406 500 60 not
 # The boxes: the button chosen, gone after the answer.
@@ -3346,8 +3346,8 @@ BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/mic.img BOOT_EXTRA="-a
 for l in "microphone: /arcane/home/snd asks to hear" "snd may hear" "snd hears" "snd: another one may not" "snd: the first goes on" "snd: another one may again"; do serial_has microphone "$l"; done
 count microphone -eq "$(grep -ac "asks to hear" build/microphone.serial)" 2 "questions, the second once the leave was taken back"
 count microphone -ge "$(grep -ac "snd: a break" build/microphone.serial)" 1 "breaks (it may fall behind too)"
-for s in on locked; do colours_in microphone-$s 1000 768 104 28 ff4d4d; done
-if same_box microphone-on microphone-off 1000 768 104 28 not | grep -q PASS; then echo "PASS [microphone] the sign goes"; else echo "FAIL [microphone] the sign stays"; ok=0; fi
+for s in on locked; do colours_in microphone-$s 776 768 104 28 ff4d4d; done
+if same_box microphone-on microphone-off 776 768 104 28 not | grep -q PASS; then echo "PASS [microphone] the sign goes"; else echo "FAIL [microphone] the sign stays"; ok=0; fi
 # Allowed already, but whoever logs in to a text session sees no sign: it ends.
 # Another file there has no leave.
 printf 'firewall 1\nwall on\nallow 2 /arcane/home/snd\n' > build/mic-root/arcane/system/camera.txt
@@ -4886,13 +4886,13 @@ rm -f build/notify-disk.img
 jfs/target/release/mkjfs --free 24 build/notify-disk.img build/notify-root >/dev/null
 cp build/notify-disk.img build/notify-apart.img
 press="mon:mouse_button:1 mon:mouse_button:0 pause1"
-# (the bell is at 1159,781; its list has "do not disturb" at 838,746)
+# (the bell is at 935,781; its list has "do not disturb" at 614,746)
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=240 BOOT_DISK=build/notify-disk.img boot build/arcane.img notify shot:n-before \
   $(keys "notify \"Hello there\" from jsh") pause1 shot:n-toast pause7 shot:n-after \
   $(keys "run desktop.elf notify") pause3 shot:n-buttons $(mouse 1190,733 click) pause1 \
   $(keys "run desktop.elf flood") pause9 print pause2 shot:n-shot \
-  mon:mouse_move:-31:48 $press shot:n-list mon:mouse_move:-160:-17 mon:mouse_move:-161:-18 $press mon:mouse_move:161:18 mon:mouse_move:160:17 $press shot:n-quiet \
+  mon:mouse_move:-127:24 mon:mouse_move:-128:24 $press shot:n-list mon:mouse_move:-160:-17 mon:mouse_move:-161:-18 $press mon:mouse_move:161:18 mon:mouse_move:160:17 $press shot:n-quiet \
   $(keys "notify hidden" "notify -u fire") pause1 shot:n-urgent $(keys "cat /arcane/system/taskbar.txt" "notify") pause30 $(keys "tasks") pause1
 # On a text screen, a line.
 # shellcheck disable=SC2046
@@ -4966,7 +4966,7 @@ serial_has languages "cat: not found: nothing"
 serial_has languages "LANG=C.UTF-8 LANGUAGE=-"
 serial_has languages "settings: region"
 same_box l-english l-french 200 240 190 400 not
-same_box l-english l-french 1150 775 120 20 not
+same_box l-english l-french 926 775 120 20 not
 same_box l-menu-en l-menu 200 420 160 180 not
 same_box l-files l-files-fr 200 200 160 240 not
 same_box l-files l-files-fr 1006 155 138 26 not

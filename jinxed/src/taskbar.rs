@@ -51,8 +51,10 @@ pub const SHOW_DESKTOP: i32 = 10;
 pub const BELL: i32 = 34;
 /// The control centre's button beside it.
 pub const CONTROL: i32 = 34;
-/// The desktops' sign beside that.
-pub const DESKS: i32 = 28;
+/// Of the taskbar's length, what the small desktops take at most: one part in
+/// this many.
+const DESKS_PART: i32 = 5;
+const DESKS: i32 = crate::desktop::DESKS as i32;
 /// What is left of a hidden taskbar: a line on the screen's edge.
 pub const HIDDEN: i32 = 2;
 pub const EDIT_W: i32 = 600;
@@ -346,7 +348,7 @@ pub struct Layout {
     /// There as long as a program sees through the camera, and as long as one
     /// hears by the microphone.
     pub signs: [Option<Rect>; 2],
-    /// The sign of which desktop is shown.
+    /// The desktops, small, side by side (`desk`).
     pub desks: Rect,
     /// Where windows go: the screen, less a taskbar that always shows.
     pub work: Rect,
@@ -434,13 +436,13 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
             })
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
+        l.desks = take(true, DESKS * (inner.w * h / w).min(h / DESKS_PART / DESKS)).unwrap_or(Rect::EMPTY);
         l.clock = take(c.clock, CLOCK_H_VERTICAL);
         l.battery = take(battery, crate::battery::WIDGET_H_VERTICAL);
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.signs = records().map(|on| take(on, CONTROL));
-        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
         if c.centred {
@@ -456,13 +458,13 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
             })
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
+        l.desks = take(true, DESKS * (inner.h * w / h).min(w / DESKS_PART / DESKS)).unwrap_or(Rect::EMPTY);
         l.clock = take(c.clock, CLOCK_W);
         l.battery = take(battery, crate::battery::WIDGET_W);
         l.volume = take(c.volume, VOLUME_W);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.signs = records().map(|on| take(on, CONTROL));
-        l.desks = take(true, DESKS).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;
         if c.centred {
@@ -488,6 +490,12 @@ impl Layout {
     /// Is the pointer at `x, y` on the taskbar?
     pub fn takes(&self, x: i32, y: i32) -> bool {
         self.shown && self.bar.contains(x, y)
+    }
+
+    /// Desktop `i`, small.
+    pub fn desk(&self, i: u8) -> Rect {
+        let (r, i, n) = (self.desks, i as i32, DESKS);
+        if self.vertical() { Rect::new(r.x, r.y + i * (r.h / n), r.w, r.h / n) } else { Rect::new(r.x + i * (r.w / n), r.y, r.w / n, r.h) }
     }
 
     /// The neko look: where the name `letters` long goes, by launcher `i`.

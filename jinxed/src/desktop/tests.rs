@@ -526,7 +526,7 @@ fn the_desktop_follows_the_screen() {
     let d = full();
     assert_eq!(taskbar(), Rect::new(0, 1044, 1920, 36));
     assert_eq!(show_desktop_button().right(), 1920);
-    assert!(clock_rect().right() <= 1920 && clock_rect().x > 1600);
+    assert!(clock_rect().right() <= 1920 && clock_rect().x > 1280);
     assert_eq!(menu_rect().bottom(), 1044);
     assert_eq!(d.pointer, (960, 540));
     set_size(W, H);
@@ -1059,6 +1059,27 @@ fn several_desktops() {
     assert_eq!(d.focused(), Some(e), "held by its title, it comes too");
     d.show_desk(DESKS);
     assert_eq!(d.desk, 2);
+}
+
+#[test]
+fn the_small_desktops_of_the_bar() {
+    let mut d = d0();
+    let l = d.layout();
+    let a = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();
+    assert!(d.take_damage().all().bottom() > l.desks.y, "a window came");
+    d.take_damage();
+    let t = d.get(a).unwrap().title_bar();
+    d.pointer(t.x + 60, t.y + 5, true, false, 0);
+    d.take_damage();
+    d.pointer(t.x + 50, t.y + 5, true, false, 1);
+    assert!(d.take_damage().all().right() >= l.desks.right(), "it moves there too");
+    d.pointer(t.x + 50, t.y + 5, false, false, 2);
+    d.take_damage();
+    let third = l.desk(2);
+    d.pointer(third.x + 5, third.y + 5, true, false, 9);
+    assert_eq!((d.desk, d.focused()), (2, None));
+    d.pointer(third.x + 5, third.y + 5, false, false, 10);
+    assert_eq!(d.pointer(third.x + 5, third.y + 5, false, true, 11), Action::Overview, "the right button: all of them, large");
 }
 
 #[test]

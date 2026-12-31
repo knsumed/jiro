@@ -49,7 +49,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, s.list);
     crate::control::button(c, l.control, s.control, false);
     crate::taskbar::draw_signs(c, &l.signs);
-    desks(c, d, l.desks, accent(), GREY, DARK_LINE);
+    desks(c, d, l, [accent(), DARK_LINE, BUTTON_BG, GREY, TEXT_BRIGHT], &mut |_, _, _| {});
     if let Some(u) = under {
         let mut border = [line; 4];
         border[arcane_corner] = accent();
@@ -108,15 +108,32 @@ fn arcane_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: b
     }
 }
 
-/// Two and two squares, one for each desktop: the one shown, those with
-/// windows, the others.
-pub(super) fn desks(c: &mut Canvas, d: &Desktop, r: Rect, here: Color, used: Color, free: Color) {
-    const SIDE: i32 = 7;
-    let (x, y) = (r.x + (r.w - 2 * SIDE - 2) / 2, r.y + (r.h - 2 * SIDE - 2) / 2);
-    for (i, on) in d.desks().into_iter().enumerate() {
-        let i = i as i32;
-        let col = if i == d.desk as i32 { here } else if on { used } else { free };
-        c.fill(Rect::new(x + i % 2 * (SIDE + 2), y + i / 2 * (SIDE + 2), SIDE, SIDE), col);
+/// The desktops, small, with their windows where they are: a tint for the one
+/// shown, then the lines between them, a window, its edge, and the window with
+/// the keys. `icon` draws a window's in its middle, 16 wide.
+pub(super) fn desks(c: &mut Canvas, d: &Desktop, l: &Layout, [here, line, back, edge, front]: [Color; 5], icon: &mut dyn FnMut(&mut Canvas, &Window, Rect)) {
+    let (w, h) = l.screen;
+    let clip = c.clip();
+    for i in 0..DESKS {
+        let r = l.desk(i);
+        c.fill(if l.vertical() { Rect::new(r.x, r.y, r.w, 1) } else { Rect::new(r.x, r.y, 1, r.h) }, line);
+        let r = if l.vertical() { Rect::new(r.x, r.y + 1, r.w, r.h - 1) } else { Rect::new(r.x + 1, r.y, r.w - 1, r.h) };
+        if i == d.desk {
+            c.fill_alpha(r, here, 110);
+        }
+        c.set_clip(clip.intersect(r));
+        for win in d.windows().filter(|w| w.desk == i && !w.minimized) {
+            let f = win.frame;
+            // At least a few pixels: a small window is still one.
+            let small = Rect::new(r.x + f.x * r.w / w, r.y + f.y * r.h / h, (f.w * r.w / w).max(4), (f.h * r.h / h).max(4));
+            let focused = d.focused() == Some(win.id);
+            c.fill(small, if focused { front } else { back });
+            c.frame(small, edge);
+            if small.w >= 18 && small.h >= 18 {
+                icon(c, win, Rect::new(small.x + (small.w - 16) / 2, small.y + (small.h - 16) / 2, 16, 16));
+            }
+        }
+        c.set_clip(clip);
     }
 }
 

@@ -100,8 +100,9 @@ fn the_bottom_layout_matches_the_mockup() {
     assert_eq!(l.launcher(0), Rect::new(94, 765, 36, 35));
     assert_eq!(l.launcher(1).x, 94 + 38);
     assert_eq!(l.show_desktop, Some(Rect::new(1270, 765, 10, 35)));
-    assert_eq!(l.clock, Some(Rect::new(1166, 765, 104, 35)));
-    assert_eq!(l.volume, Some(Rect::new(1122, 765, 44, 35)));
+    assert_eq!(l.clock, Some(Rect::new(942, 765, 104, 35)));
+    assert_eq!(l.volume, Some(Rect::new(898, 765, 44, 35)));
+    assert_eq!((l.desk(0), l.desk(3)), (Rect::new(1046, 765, 56, 35), Rect::new(1214, 765, 56, 35)));
     assert_eq!(l.work, Rect::new(0, 0, 1280, 764));
     assert_eq!(l.mark(l.launcher(0), false), Rect::new(94 + 12, 796, 12, 2));
     assert_eq!(l.mark(l.launcher(0), true).w, 20);
