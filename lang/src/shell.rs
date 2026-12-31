@@ -500,7 +500,7 @@ pub const ROWS: &[Row] = &[
     ["network: no card (jinxed knows most wired cards of PCs and virtual machines, and phones and adapters on USB)", "réseau : pas de carte (jinxed connaît la plupart des cartes filaires des PC et des machines virtuelles, et les téléphones et adaptateurs USB)", "red: sin tarjeta (jinxed conoce la mayoría de las tarjetas con cable de los PC y las máquinas virtuales, y teléfonos y adaptadores USB)", "Netzwerk: keine Karte (jinxed kennt die meisten kabelgebundenen Karten von PCs und virtuellen Maschinen sowie Telefone und Adapter an USB)"],
     ["  health:       {}", "  santé :       {}", "  salud:        {}", "  Zustand:      {}"],
     ["  temperature:  {} °C", "  température : {} °C", "  temperatura:  {} °C", "  Temperatur:   {} °C"],
-    ["  on for:       {} hours", "  allumé :      {} heures", "  encendido:    {} horas", "  in Betrieb:   {} Stunden"],
+    ["  on for:       {} h", "  allumé :      {} h", "  encendido:    {} h", "  in Betrieb:   {} h"],
     ["  life left:    {}%", "  vie restante : {} %", "  vida:         {} %", "  Lebensdauer:  {} %"],
     ["  bad sectors:  {}", "  secteurs abîmés : {}", "  sectores malos: {}", "  defekte Sektoren: {}"],
     ["  written:      {} MiB", "  écrit :       {} Mio", "  escrito:      {} MiB", "  geschrieben:  {} MiB"],

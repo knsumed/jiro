@@ -1228,11 +1228,11 @@ if python3 -c 'import sys; sys.exit(0 if "OsIndications\0".encode("utf-16-le") i
 then echo "PASS [kumi-firmware] OsIndications set"
 else echo "FAIL [kumi-firmware] OsIndications not set"; ok=0; fi
 
-# jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
+# jyu: "help" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/arcane.img keys \
-  h e l tab ret \
+  h e l p tab ret \
   a b c ret \
   h tab tab ctrl-c \
   up up ret

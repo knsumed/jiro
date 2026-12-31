@@ -469,7 +469,7 @@ pub const ROWS: &[Row] = &[
     ["good", "bonne", "buena", "gut"],
     ["failing: copy your files now", "il lâche : copiez vos fichiers maintenant", "falla: copie sus archivos ahora", "fällt aus: Dateien jetzt sichern"],
     [" · {} °C", " · {} °C", " · {} °C", " · {} °C"],
-    [" · {} hours", " · {} heures", " · {} horas", " · {} Stunden"],
+    [" · {} h", " · {} h", " · {} h", " · {} h"],
     [" · {}% life left", " · {} % de vie restante", " · {} % de vida", " · {} % Lebensdauer"],
     ["battery", "batterie", "batería", "Akku"],
     ["mains", "secteur", "corriente", "Netzstrom"],

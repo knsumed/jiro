@@ -461,7 +461,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("disk"), if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
         (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
-        (key!("wi-fi"), air.strip_suffix(" (wi-fi)").unwrap_or("ath9k_htc"), !air.is_empty()),
+        (key!("wi-fi"), air.strip_suffix(" (wi-fi)").unwrap_or("802.11"), !air.is_empty()),
         (key!("bluetooth"), "USB (HCI)", crate::bluetooth::there()),
     ]
 }

@@ -74,14 +74,14 @@ pub fn nvme(b: &[u8; 512]) -> Health {
 }
 
 impl Health {
-    /// One line: "good · 35 °C · 1200 hours".
+    /// One line: "good · 35 °C · 1200 h".
     pub fn line(&self, out: &mut impl Write) -> fmt::Result {
         out.write_str(if self.good { t!("good") } else { t!("failing: copy your files now") })?;
         if let Some(c) = self.celsius {
             say!(out, " · {} °C", c)?;
         }
         if let Some(h) = self.hours {
-            say!(out, " · {} hours", h)?;
+            say!(out, " · {} h", h)?;
         }
         if let Some(l) = self.left {
             say!(out, " · {}% life left", l)?;
@@ -96,7 +96,7 @@ impl Health {
             sayln!(out, "  temperature:  {} °C", c)?;
         }
         if let Some(h) = self.hours {
-            sayln!(out, "  on for:       {} hours", h)?;
+            sayln!(out, "  on for:       {} h", h)?;
         }
         if let Some(l) = self.left {
             sayln!(out, "  life left:    {}%", l)?;
@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(h, Health { good: true, celsius: Some(35), hours: Some(1234), left: Some(98), bad: Some(3), mib: Some(2) });
         let mut s = String::new();
         h.line(&mut s).unwrap();
-        assert_eq!(s, "good · 35 °C · 1234 hours · 98% life left");
+        assert_eq!(s, "good · 35 °C · 1234 h · 98% life left");
     }
 
     #[test]
