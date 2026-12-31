@@ -1,8 +1,9 @@
 //! Network devices on USB: a phone that shares its connection (RNDIS on
 //! Android, NCM on newer ones) and USB Ethernet adapters (CDC ECM or NCM, or
-//! ASIX's own way: `asix`). Realtek's (RTL8152, RTL8153, RTL8156), in most
-//! docks, have a second configuration that is CDC, which `find_net` in the
-//! bin takes: their own program then starts the PHY, and follows the cable.
+//! their maker's own way: `adapter`). Realtek's of a version that is not
+//! known there have a second configuration that is CDC, which `find_net` in
+//! the bin takes: their own program then starts the PHY, and follows the
+//! cable.
 //! What a configuration descriptor says of them, RNDIS's messages, and how
 //! frames are wrapped in bulk transfers; the transfers are in the bin.
 
@@ -21,6 +22,13 @@ pub enum Kind {
     Ax772,
     /// ASIX's of a gigabit: frames, then a header for each.
     Ax179,
+    /// Each frame after 24 bytes, several in a transfer or over two.
+    Realtek,
+    /// Each frame after 4 bytes; those sent, after 8.
+    Smsc,
+    /// Frames as they are; those that come, with a byte after them that
+    /// says how they came.
+    MosChip,
 }
 
 impl Kind {
@@ -31,6 +39,9 @@ impl Kind {
             Kind::Rndis => "USB (RNDIS)",
             Kind::Ax772 => "USB (AX88772)",
             Kind::Ax179 => "USB (AX88179)",
+            Kind::Realtek => "USB (RTL815x)",
+            Kind::Smsc => "USB (LAN95xx)",
+            Kind::MosChip => "USB (MCS7830)",
         }
     }
 }
@@ -117,6 +128,8 @@ pub fn mac(d: &[u8]) -> Option<Mac> {
 
 /// Bytes in one transfer, either way: a frame and what goes with it.
 pub const BUF: usize = 2048;
+/// The same of adapters that gather frames.
+pub const BIG: usize = 2 * BUF;
 
 /// What came of a frame whose rest is in the next transfer.
 pub struct Carry {
@@ -148,6 +161,34 @@ impl Carry {
                 self.have = 0;
                 f(self.b.get(4..4 + len));
             }
+        }
+    }
+
+    /// The frames of a transfer of Realtek's: 24 bytes that begin with the
+    /// length, the frame and its CRC, then up to 7 bytes. One that does not
+    /// end in this transfer goes on in the next, if this one was full.
+    fn realtek(&mut self, b: &[u8], f: &mut dyn FnMut(Option<&[u8]>)) {
+        let mut rest = b;
+        while !rest.is_empty() {
+            let len = if self.have < 24 { 0 } else { u16::from_le_bytes([self.b[0], self.b[1]]) as usize & 0x7FFF };
+            let end = if self.have < 24 { 24 } else { 24 + len.next_multiple_of(8) };
+            if self.have >= 24 && (len < 4 || end > self.b.len()) {
+                // Not a header: the next transfer may start with one.
+                self.have = 0;
+                return;
+            }
+            let n = rest.len().min(end - self.have);
+            self.b[self.have..self.have + n].copy_from_slice(&rest[..n]);
+            self.have += n;
+            rest = &rest[n..];
+            // The last one in a transfer has no bytes after it.
+            if end > 24 && self.have >= 24 + len && (self.have == end || rest.is_empty()) {
+                f(self.b.get(24..24 + len - 4));
+                self.have = 0;
+            }
+        }
+        if b.len() < BIG {
+            self.have = 0;
         }
     }
 }
@@ -239,11 +280,11 @@ impl Layout {
 /// the device sees the end of it.
 pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mut [u8; BUF]) -> Option<usize> {
     let at = match kind {
-        Kind::Ecm => 0,
+        Kind::Ecm | Kind::MosChip => 0,
         Kind::Rndis => 44,
         Kind::Ncm => layout.frame(),
         Kind::Ax772 => 4,
-        Kind::Ax179 => 8,
+        Kind::Ax179 | Kind::Realtek | Kind::Smsc => 8,
     };
     let end = at + frame.len();
     let short = end % mps.max(1) as usize != 0;
@@ -254,14 +295,18 @@ pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mu
     out[..at].fill(0);
     out[at..end].copy_from_slice(frame);
     let mut put = |at: usize, b: &[u8]| out[at..at + b.len()].copy_from_slice(b);
+    // The byte below is part of the frame.
+    let long = (frame.len() + !short as usize) as u32;
     match kind {
-        Kind::Ecm => {}
-        // The byte below is part of the frame.
-        Kind::Ax772 => {
-            let n = (frame.len() + !short as usize) as u32;
-            put(0, &(n | !n << 16).to_le_bytes());
+        Kind::Ecm | Kind::MosChip => {}
+        Kind::Ax772 => put(0, &(long | !long << 16).to_le_bytes()),
+        Kind::Ax179 => put(0, &long.to_le_bytes()),
+        // The first and the last part of a frame at once.
+        Kind::Realtek => put(0, &(long | 3 << 30).to_le_bytes()),
+        Kind::Smsc => {
+            put(0, &(long | 3 << 12).to_le_bytes());
+            put(4, &long.to_le_bytes());
         }
-        Kind::Ax179 => put(0, &(frame.len() as u32 + !short as u32).to_le_bytes()),
         Kind::Rndis => {
             for (i, w) in [1, end as u32, 36, frame.len() as u32].into_iter().enumerate() {
                 put(4 * i, &w.to_le_bytes());
@@ -291,6 +336,25 @@ pub fn unwrap(kind: Kind, carry: &mut Carry, b: &[u8], f: &mut dyn FnMut(&[u8]))
     match kind {
         Kind::Ecm => frame(Some(b)),
         Kind::Ax772 => carry.stream(b, &mut frame),
+        Kind::Realtek => carry.realtek(b, &mut frame),
+        Kind::Smsc => {
+            let mut at = 0;
+            while let Some(head) = le32(b, at) {
+                let len = (head >> 16 & 0x3FFF) as usize;
+                // It came whole.
+                if head & 0x8000 == 0 {
+                    frame(b.get(at + 4..at + 4 + len));
+                }
+                at += 4 + len.next_multiple_of(4);
+            }
+        }
+        // Whole, neither too short nor too long, and its CRC was right. Its
+        // type may look like a wrong length: that does not count.
+        Kind::MosChip => {
+            if let Some((_, b)) = b.split_last().filter(|(s, _)| *s & 0x3D == 0x20) {
+                frame(Some(b));
+            }
+        }
         Kind::Ax179 => {
             // Last: how many headers, and where they are.
             let Some(end) = b.len().checked_sub(4) else { return };
@@ -505,7 +569,7 @@ mod tests {
     fn hostile_transfers() {
         let mut out = [0; BUF];
         let mut x = 1u32;
-        for kind in [Kind::Ecm, Kind::Ncm, Kind::Rndis] {
+        for kind in [Kind::Ecm, Kind::Ncm, Kind::Rndis, Kind::Smsc, Kind::MosChip] {
             for _ in 0..20_000 {
                 let n = wrap(kind, Layout::PLAIN, 0, 512, &[1; 100], &mut out).unwrap();
                 for _ in 0..3 {

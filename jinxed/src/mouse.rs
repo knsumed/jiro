@@ -9,7 +9,10 @@
 //! with buttons at the side (ID 4) has the turn in that byte's low 4 bits,
 //! and the two buttons in bits 4 and 5.
 
+pub mod alps;
+pub mod elantech;
 pub mod gestures;
+pub mod pad;
 pub mod port;
 pub mod touchpad;
 

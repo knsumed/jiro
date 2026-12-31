@@ -5,6 +5,7 @@
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
+use jinxed::mouse::pad::SILENT_MS;
 use jinxed::mouse::Packet;
 use jinxed::ticks;
 
@@ -25,7 +26,7 @@ const QUEUE_SIZE: usize = 64;
 static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
 static mut HEAD: usize = 0; // next byte to read
 static mut TAIL: usize = 0; // next free slot
-static mut MOUSE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
+static mut MOUSE: [(u8, bool); QUEUE_SIZE] = [(0, false); QUEUE_SIZE];
 static mut MOUSE_HEAD: usize = 0;
 static mut MOUSE_TAIL: usize = 0;
 static mut PACKETS: [Packet; QUEUE_SIZE] = [Packet::NOTHING; QUEUE_SIZE];
@@ -227,13 +228,20 @@ pub fn push_packet(p: Packet) {
     }
 }
 
-/// Queues a mouse byte (PS/2 packets), likewise.
+/// Ticks in a row that found nothing of the mouse. By the ticks that looked,
+/// not the time: while interrupts are off, what the mouse has to say waits,
+/// and that is no silence.
+static QUIET: AtomicU32 = AtomicU32::new(0);
+
+/// Queues a mouse byte (PS/2 packets), likewise, and whether the mouse was
+/// silent for a while before it.
 pub fn push_mouse_byte(b: u8) {
+    let paused = QUIET.swap(0, Relaxed) as u64 * 1000 / pit::HZ > SILENT_MS;
     crate::rng::stir(b as u64, true);
     unsafe {
         let next = (MOUSE_TAIL + 1) % QUEUE_SIZE;
         if next != MOUSE_HEAD {
-            (*addr_of_mut!(MOUSE))[MOUSE_TAIL] = b;
+            (*addr_of_mut!(MOUSE))[MOUSE_TAIL] = (b, paused);
             MOUSE_TAIL = next;
         }
     }
@@ -267,6 +275,7 @@ pub fn look() -> bool {
     if !ps2mouse::there() || NOISE.load(Relaxed) > NOISE_MAX {
         return false;
     }
+    QUIET.store(QUIET.load(Relaxed).saturating_add(1), Relaxed);
     let mut n = 0;
     while n < MOST {
         // SAFETY: as in `take_scancode`.
@@ -327,8 +336,8 @@ pub fn next_packet() -> Option<Packet> {
     }
 }
 
-/// Next byte from the mouse, if any. Call with interrupts off.
-pub fn next_mouse_byte() -> Option<u8> {
+/// Next byte from the mouse, if any, and whether it came after a silence. Call with interrupts off.
+pub fn next_mouse_byte() -> Option<(u8, bool)> {
     unsafe {
         if MOUSE_HEAD == MOUSE_TAIL {
             return None;

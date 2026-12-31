@@ -14,8 +14,8 @@ pub const MAGIC: u8 = 0x47;
 pub const MODE: u8 = 0xC1;
 
 /// A finger is on the pad from this pressure on, and off it below the other.
-const ON: u8 = 30;
-const OFF: u8 = 25;
+pub(super) const ON: u8 = 30;
+pub(super) const OFF: u8 = 25;
 /// Units (about 85 a mm) for one pixel (slow, normal, fast), and for one
 /// click of a wheel.
 const PIXEL: [i32; 3] = [6, 4, 3];
@@ -36,6 +36,49 @@ pub fn can(caps: [u8; 3]) -> (bool, bool) {
     (extended && caps[2] & 2 != 0, extended && caps[2] & 0x80 != 0)
 }
 
+/// The buttons of a pointing stick beside a pad, which turns the wheels while
+/// its middle one is held.
+#[derive(Default)]
+pub struct Stick {
+    pub buttons: u8,
+    /// Its middle button is down: what the stick moved since the last click
+    /// of a wheel, and whether it turned one.
+    held: Option<(i32, i32, bool)>,
+    /// The middle button clicked: it is still to be let go of.
+    clicked: bool,
+}
+
+impl Stick {
+    const fn new() -> Stick {
+        Stick { buttons: 0, held: None, clicked: false }
+    }
+
+    /// What packet `p` of its own comes to, with the buttons `others` that
+    /// are down beside it.
+    pub fn packet(&mut self, mut p: Packet, others: u8) -> Packet {
+        self.buttons = p.buttons() & !MIDDLE;
+        if p.middle {
+            let (x, y, turned) = self.held.get_or_insert((0, 0, false));
+            (*x, *y) = (*x + p.dx as i32, *y + p.dy as i32);
+            (p.dh, p.dz) = ((*x / STICK_CLICK) as i8, (*y / STICK_CLICK) as i8);
+            (*x, *y) = (*x % STICK_CLICK, *y % STICK_CLICK);
+            *turned |= p.dh != 0 || p.dz != 0;
+            (p.dx, p.dy) = (0, 0);
+        } else {
+            self.clicked = self.held.take().is_some_and(|h| !h.2);
+        }
+        p.set_buttons(self.buttons | others | if self.clicked { MIDDLE } else { 0 });
+        p
+    }
+
+    /// The end of a click that no byte tells of, once there are no more bytes.
+    pub fn owed(&mut self, others: u8) -> Option<Packet> {
+        let mut p = Packet::default();
+        p.set_buttons(self.buttons | others);
+        core::mem::take(&mut self.clicked).then_some(p)
+    }
+}
+
 pub struct Touchpad {
     bytes: [u8; 6],
     n: usize,
@@ -49,13 +92,8 @@ pub struct Touchpad {
     far: i32,
     most: u8,
     /// The pointing stick behind it, its buttons, and the pad's own.
-    stick: Decoder,
-    stick_buttons: u8,
-    /// Its middle button is down: what the stick moved since the last click
-    /// of a wheel, and whether it turned one.
-    held: Option<(i32, i32, bool)>,
-    /// The middle button clicked: it is still to be let go of.
-    clicked: bool,
+    decoder: Decoder,
+    stick: Stick,
     pad_buttons: u8,
 }
 
@@ -70,10 +108,8 @@ impl Touchpad {
             since: 0,
             far: 0,
             most: 0,
-            stick: Decoder::new(0),
-            stick_buttons: 0,
-            held: None,
-            clicked: false,
+            decoder: Decoder::new(0),
+            stick: Stick::new(),
             pad_buttons: 0,
         }
     }
@@ -101,20 +137,8 @@ impl Touchpad {
         let w = (b[0] & 0x30) >> 2 | (b[0] & 4) >> 1 | (b[3] & 4) >> 2;
         if w == 3 {
             // A packet of the stick's, in three of the six.
-            let mut p = [b[1], b[4], b[5]].into_iter().filter_map(|b| self.stick.feed(b)).last()?;
-            self.stick_buttons = p.buttons() & !MIDDLE;
-            if p.middle {
-                let (x, y, turned) = self.held.get_or_insert((0, 0, false));
-                (*x, *y) = (*x + p.dx as i32, *y + p.dy as i32);
-                (p.dh, p.dz) = ((*x / STICK_CLICK) as i8, (*y / STICK_CLICK) as i8);
-                (*x, *y) = (*x % STICK_CLICK, *y % STICK_CLICK);
-                *turned |= p.dh != 0 || p.dz != 0;
-                (p.dx, p.dy) = (0, 0);
-            } else {
-                self.clicked = self.held.take().is_some_and(|h| !h.2);
-            }
-            p.set_buttons(self.buttons() | if self.clicked { MIDDLE } else { 0 });
-            return Some(p);
+            let p = [b[1], b[4], b[5]].into_iter().filter_map(|b| self.decoder.feed(b)).last()?;
+            return Some(self.stick.packet(p, self.pad_buttons));
         }
         if w == 2 {
             // Of an extended kind, not asked for: no place of a finger.
@@ -172,14 +196,12 @@ impl Touchpad {
 
 impl Touchpad {
     fn buttons(&self) -> u8 {
-        self.pad_buttons | self.stick_buttons
+        self.pad_buttons | self.stick.buttons
     }
 
-    /// The end of a click that no byte tells of, once there are no more bytes.
+    /// The end of a click of the stick's.
     pub fn owed(&mut self) -> Option<Packet> {
-        let mut p = Packet::default();
-        p.set_buttons(self.buttons());
-        core::mem::take(&mut self.clicked).then_some(p)
+        self.stick.owed(self.pad_buttons)
     }
 }
 
