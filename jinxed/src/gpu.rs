@@ -316,7 +316,7 @@ impl Gpu {
     /// Looks at what the device is done with.
     fn reap(&mut self) {
         // A device that never stops telling must not stop jinxed here.
-        for _ in 0..QUEUE_SIZE {
+        for _ in 0..self.control.l.size {
             let Some((i, _)) = self.control.done() else { break };
             // Only the start of a chain that is on its way.
             let slot = (i as usize / 3).min(SLOTS - 1);
@@ -324,7 +324,7 @@ impl Gpu {
                 self.slots[slot].busy = false;
             }
         }
-        for _ in 0..QUEUE_SIZE {
+        for _ in 0..self.cursors.l.size {
             if self.cursors.done().is_none() {
                 break;
             }
