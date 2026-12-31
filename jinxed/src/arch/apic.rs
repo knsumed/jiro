@@ -238,6 +238,10 @@ pub fn join(vector: u8) {
 /// The timer of this CPU, not the first: on while it runs tasks.
 pub fn turns(on: bool) {
     if let Some(r) = regs() {
+        if on {
+            // (`ring` had it come once.)
+            r.wr(TIMER, r.rd(TIMER) | PERIODIC);
+        }
         r.wr(INITIAL, if on { TURN.load(Relaxed) } else { 0 });
     }
 }
@@ -252,15 +256,16 @@ pub fn measure() {
     }
 }
 
-/// This CPU's timer comes as `vector` in `ns`, less than a turn, whatever it
-/// was used for. False if it cannot.
+/// This CPU's timer comes as `vector` in `ns`, less than a turn, and once:
+/// again and again after so short a time, it would leave the CPU nothing.
+/// `turns` gives it back. False if it cannot.
 pub fn ring(vector: u8, ns: u64) -> bool {
     let turn = TURN.load(Relaxed) as u64;
     // One that hardly counts is of no use for this.
     let (Some(r), true) = (regs(), turn > 1000) else { return false };
     // (A sleep of the machine clears these.)
     r.wr(DIVIDE, SLOWER);
-    r.wr(TIMER, PERIODIC | vector as u32);
+    r.wr(TIMER, vector as u32);
     r.wr(INITIAL, (turn * ns / 10_000_000).clamp(1, turn) as u32);
     true
 }

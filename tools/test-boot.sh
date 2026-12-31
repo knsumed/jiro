@@ -1822,7 +1822,7 @@ fi
 # meant to hurt.
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_UNTIL=60 BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-calls $(keys "cd linux" "run sandbox") until:no:namespaces \
-  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "run edges") until:edges:settings $(keys "tasks")
+  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "run edges") until:edges%:settings $(keys "tasks")
 for line in "sandbox: rejects ok" "sandbox: answers ok" "sandbox: traps ok" "sandbox: kills ok" "sandbox: strict ok" "sandbox: threads ok" "sandbox: inherits ok" "sandbox: many ok" \
   "sandbox: again ok" "sandbox: no namespaces ok" "trace: calls ok" "trace: memory ok" "trace: breakpoint ok" "trace: signals ok" "trace: events ok" \
   "trace: hostile ok" "trace: attach ok" "trace: seize ok" "ipc: shared memory ok" "ipc: semaphores ok" "ipc: messages ok" "ipc: queues ok" "ipc: locks ok" \
