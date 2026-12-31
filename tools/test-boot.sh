@@ -3196,8 +3196,8 @@ off battery-text-on
 BOOT_VGA=std boot build/arcane.img battery-none $(keys "battery") shot:battery-none
 serial_has battery-none "power: ACPI, 1 tables"
 serial_has battery-none "battery: none"
-pixel battery-none 1092 780 3a3050 not
-pixel battery-none 1176 780 3a3050
+pixel battery-none 868 780 3a3050 not
+pixel battery-none 952 780 3a3050
 # shellcheck disable=SC2046
 BOOT_MENU="down down ret" BOOT_EXTRA="$fake" boot build/arcane.img battery-safe $(keys "battery")
 serial_has battery-safe "battery: none"
