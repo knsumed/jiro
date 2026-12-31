@@ -3467,7 +3467,7 @@ if python3 -c "import PIL" 2>/dev/null; then
   }
   for kind in iso bulk; do
     n=camera-$kind
-    allow=1120,733 bar="960 768 160 28"; [ $kind = iso ] || rm -f build/camera-root/arcane/system/appearance.txt
+    allow=1120,733 bar="736 768 160 28"; [ $kind = iso ] || rm -f build/camera-root/arcane/system/appearance.txt
     # shellcheck disable=SC2046
     camera_boot $n $kind $(mouse $(keys "run camera") until:camera.jx:asks pause2 shot:$n-ask $allow click until:camera:on pause4 shot:$n-live1 pause1 shot:$n-live2 spc pause4 shot:$n-photo \
       esc pause4 shot:$n-off $(keys "ls pictures" "run video") until:video:asks pause3 click until:video:ok pause2 \
@@ -4939,7 +4939,7 @@ same_box n-before n-toast 968 660 300 96 not
 same_box n-before n-after 968 400 300 356
 same_box n-before n-toast 0 660 960 80
 # Do not disturb: "fire" alone, though the list was open.
-pixel n-list 1000 600 161020
+pixel n-list 776 600 161020
 same_box n-before n-quiet 968 400 300 356
 same_box n-before n-urgent 968 400 300 250
 same_box n-before n-urgent 968 660 300 96 not
