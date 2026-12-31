@@ -88,6 +88,23 @@ pub fn speed_of_17(v: u16) -> Option<Speed> {
     Some(Speed { mbit: *mbit, full: v & 1 << 13 != 0 })
 }
 
+/// The same from the registers any PHY has, for one that says it is done:
+/// what this end offers (4) and the other (5), and for a gigabit (9, 10).
+/// None if they have nothing in common.
+pub fn agreed(ours: u16, theirs: u16, ours_fast: u16, theirs_fast: u16) -> Option<Speed> {
+    // The other end's bits are two places further.
+    let fast = ours_fast & theirs_fast >> 2;
+    if fast & 0b11 << 8 != 0 {
+        return Some(Speed { mbit: 1000, full: fast & 1 << 9 != 0 });
+    }
+    let mbit = match ours & theirs {
+        both if both & 0b11 << 7 != 0 => 100,
+        both if both & 0b11 << 5 != 0 => 10,
+        _ => return None,
+    };
+    Some(Speed { mbit, full: full_duplex(ours, theirs) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +148,19 @@ mod tests {
             assert_eq!((out[0], out[1], out[12]), (0x8001, 0x8110, 0x8001 ^ 0xCCC));
             assert!(!chip.borrow().on);
         }
+    }
+
+    #[test]
+    fn what_two_ends_agree_on() {
+        let speed = |mbit, full| Some(Speed { mbit, full });
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x300, 0x3800), speed(1000, true));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x300, 0x0400), speed(1000, false));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0x200, 0x0400), speed(100, true));
+        assert_eq!(agreed(0x1E1, 0xCDE1, 0, 0x3800), speed(100, true));
+        assert_eq!(agreed(0x1E1, 0x00E1, 0x300, 0), speed(100, false));
+        assert_eq!(agreed(0x1E1, 0x0061, 0x300, 0), speed(10, true));
+        assert_eq!(agreed(0x1E1, 0x0021, 0x300, 0), speed(10, false));
+        assert_eq!(agreed(0x1E1, 1, 0x300, 0), None);
     }
 
     #[test]

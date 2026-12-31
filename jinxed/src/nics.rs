@@ -8,6 +8,7 @@ pub mod bge;
 pub mod i8255x;
 pub mod msk;
 pub mod ne2k;
+pub mod nfe;
 pub mod pcnet;
 pub mod r8139;
 pub mod tulip;
