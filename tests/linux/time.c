@@ -12,6 +12,14 @@ int main(void) {
     clock_gettime(CLOCK_MONOTONIC, &b);
     long ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
     if (ms < 190 || ms > 400) { printf("time: slept %ld ms\n", ms); return 1; }
+    /* Waits end between the 4 ms ticks: a hundred of 1 ms would take 400. */
+    req.tv_nsec = 1000 * 1000;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 100; i++) nanosleep(&req, 0);
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    ms = (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000;
+    printf("time: 100 waits of 1 ms took %ld ms\n", ms);
+    if (ms < 100 || ms > 330) return 1;
     time_t now = time(0);
     struct tm *t = gmtime(&now);
     if (t->tm_year + 1900 < 2024) { printf("time: year %d\n", t->tm_year + 1900); return 1; }

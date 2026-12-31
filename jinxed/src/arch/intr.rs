@@ -66,6 +66,11 @@ pub fn start() -> Option<&'static str> {
     name
 }
 
+/// Whether the local APIC's timer gives the ticks.
+pub fn by_apic() -> bool {
+    APIC.load(Relaxed)
+}
+
 /// What gives the ticks now.
 pub fn source() -> &'static str {
     if APIC.load(Relaxed) { "local APIC timer" } else { "PIT" }

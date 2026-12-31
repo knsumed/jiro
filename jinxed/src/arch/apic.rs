@@ -242,6 +242,29 @@ pub fn turns(on: bool) {
     }
 }
 
+/// Finds out how fast the timer of the first CPU goes, which has nothing to
+/// do while the old one gives the ticks: for `ring`.
+pub fn measure() {
+    if let Some(r) = regs() {
+        r.wr(DIVIDE, SLOWER);
+        TURN.store(in_10_ms(r).max(1), Relaxed);
+        r.wr(INITIAL, 0);
+    }
+}
+
+/// This CPU's timer comes as `vector` in `ns`, less than a turn, whatever it
+/// was used for. False if it cannot.
+pub fn ring(vector: u8, ns: u64) -> bool {
+    let turn = TURN.load(Relaxed) as u64;
+    // One that hardly counts is of no use for this.
+    let (Some(r), true) = (regs(), turn > 1000) else { return false };
+    // (A sleep of the machine clears these.)
+    r.wr(DIVIDE, SLOWER);
+    r.wr(TIMER, PERIODIC | vector as u32);
+    r.wr(INITIAL, (turn * ns / 10_000_000).clamp(1, turn) as u32);
+    true
+}
+
 /// An I/O APIC, mapped.
 #[derive(Clone, Copy)]
 struct Io {

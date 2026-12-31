@@ -111,7 +111,7 @@ fn current() -> usize {
 
 /// Since boot, in ms, but for the time the machine slept.
 pub fn now_ms() -> u64 {
-    unsafe { TICKS * MS_PER_TICK }
+    now_ns() / 1_000_000
 }
 
 /// The same in ns, finer than the ticks where the CPU's counter tells the
@@ -119,11 +119,13 @@ pub fn now_ms() -> u64 {
 pub fn now_ns() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = loop {
-        let ms = now_ms();
+        // SAFETY: only read.
+        let ticks = || unsafe { addr_of_mut!(TICKS).read_volatile() };
+        let before = ticks();
         let more = irq::since_tick();
         // (A tick may come in between.)
-        if ms == now_ms() {
-            break ms * 1_000_000 + more;
+        if before == ticks() {
+            break before * MS_PER_TICK * 1_000_000 + more;
         }
     };
     LAST.fetch_max(now, Relaxed).max(now)
@@ -674,6 +676,19 @@ pub fn leave() -> ! {
     }
 }
 
+/// In how many ns the first sleeper wakes, if that is before the next tick.
+pub fn wakes_in() -> Option<u64> {
+    if crate::suspend::busy() || intr::trying() || !arch::clock::steady() {
+        return None;
+    }
+    jinxed::ticks::before_tick(table().next_until()?, now_ns(), pit::HZ)
+}
+
+/// The sleepers whose time has come can run: between two ticks.
+pub fn wake_sleepers() {
+    table().tick(now_ms());
+}
+
 /// The CPUs that run tasks from now on. Those of the others wait for one.
 pub fn cpus(all: u64) {
     table().cpus = all;
@@ -788,7 +803,7 @@ pub fn yield_now() {
 }
 
 pub fn sleep(ms: i64) {
-    let until = now_ms().saturating_add(ms.max(0) as u64);
+    let until = after_ns((ms.max(0) as u64).saturating_mul(1_000_000));
     table().block(current(), Wake { until: Some(until), ..Wake::default() });
     schedule();
 }

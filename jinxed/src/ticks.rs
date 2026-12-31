@@ -73,6 +73,14 @@ pub fn into(last: u64, now: u64, khz: u64, hz: u64) -> u64 {
     ns.min((1_000_000_000 / hz - 1) as u128) as u64
 }
 
+/// How long, in ns, a timer beside the ticks must run to end a wait at `until`
+/// (ms), when it is `now` (ns). None if the next tick ends it as well.
+pub fn before_tick(until: u64, now: u64, hz: u64) -> Option<u64> {
+    let tick = 1_000_000_000 / hz;
+    let until = until.saturating_mul(1_000_000);
+    (until < (now / tick + 1) * tick).then(|| until.saturating_sub(now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +135,18 @@ mod tests {
         assert_eq!(into(1000, 3000, 2_000_000, 250), 1000, "2000 cycles at 2 GHz");
         assert_eq!(into(0, u64::MAX, 1, 250), 3_999_999, "a tick that does not come");
         assert_eq!(into(9, 5, 1_000_000, 250), 0, "a counter behind the first CPU's");
+    }
+
+    #[test]
+    fn a_wait_ends_between_ticks() {
+        assert_eq!(before_tick(5, 4_200_000, 250), Some(800_000));
+        assert_eq!(before_tick(7, 7_999_999, 250), Some(0), "over already");
+        assert_eq!(before_tick(8, 7_000_000, 250), None, "the tick's own time");
+        assert_eq!(before_tick(9, 7_000_000, 250), None);
+        assert_eq!(before_tick(u64::MAX, 7_000_000, 250), None);
+        // The time stands still at the end of a tick (`into`): what is before
+        // the next one is reached all the same.
+        assert!(before_tick(3, 0, 250).is_some() && 3_999_999 / 1_000_000 >= 3);
     }
 
     #[test]

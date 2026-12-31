@@ -201,14 +201,24 @@ pub fn rest() {
         }
         apic::turns(false);
     }
+    // A wait that ends before the next tick. On the first CPU only where its
+    // timer does not give the ticks.
+    // shortcut: only a CPU that rests does this; while all are busy, waits
+    // end with the ticks.
+    let rings = (me != 0 || !intr::by_apic()) && sched::wakes_in().is_some_and(|ns| apic::ring(TURN, ns));
     IDLE.fetch_or(1 << me, Relaxed);
     release();
     irq::wait();
     acquire();
     irq::due();
     IDLE.fetch_and(!(1 << me), Relaxed);
+    if rings {
+        sched::wake_sleepers();
+    }
     if me != 0 {
         apic::turns(true);
+    } else if rings {
+        apic::turns(false);
     }
 }
 
@@ -477,9 +487,12 @@ extern "C" fn first_steps() -> ! {
 pub fn begin() -> (usize, usize) {
     let platform = intr::platform();
     let all = platform.cpus.ids();
+    idt::set_handler(TURN, irq::turn_stub());
+    if !intr::by_apic() && apic::callable().is_some() {
+        apic::measure();
+    }
     let Some(page) = wake::page(power::ram()).filter(|_| all.len() > 1) else { return (all.len().max(1), 1) };
     let Some(own) = apic::callable() else { return (all.len(), 1) };
-    idt::set_handler(TURN, irq::turn_stub());
     idt::set_handler(CALL, irq::call_stub());
     IDS[0].store(own, Relaxed);
     let mut cpu = 1;

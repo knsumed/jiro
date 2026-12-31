@@ -428,6 +428,11 @@ impl Table {
         self.wake_if(|w| w.until.is_some_and(|t| t <= now));
     }
 
+    /// When the first sleeper's time comes, in ms.
+    pub fn next_until(&self) -> Option<u64> {
+        self.tasks[..self.top].iter().filter_map(|t| if let State::Blocked(w) = t.state { w.until } else { None }).min()
+    }
+
     /// `slot` ended with `outcome`. Its waiters get the outcome; its ended
     /// children are freed and its running ones become background tasks.
     /// What it started goes to `heir` (JSH, or who takes them in: `lx::heir`),
