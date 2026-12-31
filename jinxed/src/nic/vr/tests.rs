@@ -187,6 +187,8 @@ impl Card {
         unsafe {
             let d = at(m.rx);
             if *d & OWNED == 0 {
+                m.r[INT_STATUS as usize] |= 1 << 5;
+                m.r[COMMAND as usize] &= !RX_ON;
                 return false;
             }
             assert_eq!(*d.add(1), RX_KIND | BUF as u32);
@@ -304,6 +306,11 @@ fn a_burst_fills_the_ring() {
         });
         assert_eq!(got, RX_N);
     }
+    // Its own queue ran over, with nothing in the ring.
+    c.0.borrow_mut().r[COMMAND as usize] &= !RX_ON;
+    c.0.borrow_mut().r[INT_STATUS as usize + 1] = 1 << 2;
+    d.receive(|_| panic!("nothing came"));
+    assert!(c.comes(&[1; 100]));
 }
 
 #[test]

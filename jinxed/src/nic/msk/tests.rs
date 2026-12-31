@@ -459,8 +459,11 @@ fn a_full_ring_to_send_waits_for_the_card() {
     c.0.borrow_mut().held = true;
     assert!(d.send(&[1; 60]));
     let resets = c.0.borrow().resets;
-    for _ in 0..12 {
+    for _ in 0..11 {
+        // Frames that come in meanwhile are no sign that it sends.
+        c.comes(&[3; 100]);
         d.link();
+        d.receive(|_| {});
     }
     assert_eq!(c.0.borrow().resets, resets + 1);
     assert!(d.link() && d.send(&[1; 60]));

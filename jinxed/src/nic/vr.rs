@@ -91,6 +91,8 @@ const PHY_WRITE: u8 = 1 << 5;
 const PHY_READ: u8 = 1 << 6;
 /// Of INT_STATUS: the bus failed.
 const BUS_BAD: u16 = 1 << 6;
+/// Of INT_STATUS: no buffer for a frame, or its queue ran over.
+const RX_STOPPED: u16 = 1 << 5 | 1 << 10;
 
 // Descriptors: 4 words, each with the address of the next one.
 const OWNED: u32 = 1 << 31;
@@ -405,9 +407,13 @@ impl<R: Regs> Vr<R> {
             self.came = (self.came + 1) % RX_N;
             n += 1;
         }
-        if n > 0 {
-            // It stops when it finds no buffer.
+        if n > 0 || status & RX_STOPPED != 0 {
+            // It waits when it finds no buffer, or is even off then.
             fence(Ordering::SeqCst);
+            if self.regs.r8(COMMAND) & RX_ON == 0 {
+                self.regs.w32(RX_RING, self.rings.at(RX_AT + 16 * self.came));
+                self.set(COMMAND, 0, RX_ON);
+            }
             self.set(COMMAND, 0, RX_GO);
         }
     }

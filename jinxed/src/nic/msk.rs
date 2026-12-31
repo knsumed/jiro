@@ -780,8 +780,13 @@ impl<R: Regs> Msk<R> {
     pub fn link(&mut self) -> bool {
         // While another card is used nobody reads what this one reports: it
         // may well have sent them.
-        let told = self.rings.r32(self.skip + REPORTS_AT + 8 * self.report + 4) & OWNED != 0;
-        let waits = self.link.is_some() && self.tx_sent != self.tx_next && !told;
+        let told = || {
+            (0..REPORTS)
+                .map(|i| self.skip + REPORTS_AT + 8 * ((self.report + i) % REPORTS))
+                .take_while(|o| self.rings.r32(o + 4) & OWNED != 0)
+                .any(|o| self.rings.r32(o + 4) >> 24 & 0x7F == SENT)
+        };
+        let waits = self.link.is_some() && self.tx_sent != self.tx_next && !told();
         if self.lost || self.stall.stuck(waits, self.tx_sent) {
             (self.link, self.lost) = (None, true);
             // Off the bus, all of it is ones.
