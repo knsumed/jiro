@@ -1040,18 +1040,31 @@ pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
 
 /// The clock is at `now` (ms): programs whose timer rings get its signal.
 pub fn tick(now: u64) {
-    for (at, lx) in super::all_mut() {
-        for (which, sig) in RINGS.into_iter().enumerate() {
-            let (rings, every) = lx.itimers[which];
-            if rings == 0 || lx.leader == 0 {
-                continue;
-            }
-            let now = itimer_now(lx, which, now);
-            if rings <= now {
-                lx.itimers[which].0 = if every == 0 { 0 } else { now + every };
-                send(at, None, Info::kernel(sig), false);
-            }
+    let ring = |at: u64, lx: &mut Lx, which: usize| {
+        let (rings, every) = lx.itimers[which];
+        if rings == 0 || lx.leader == 0 {
+            return;
         }
+        let now = itimer_now(lx, which, now);
+        if rings <= now {
+            lx.itimers[which].0 = if every == 0 { 0 } else { now + every };
+            send(at, None, Info::kernel(RINGS[which]), false);
+        }
+    };
+    for (at, lx) in super::all_mut() {
+        ring(at, lx, 0);
+    }
+    // What counts the CPU time: only of the programs that spend some now. To
+    // look at every task for each program there is would take longer than a
+    // tick when there are many.
+    for slot in sched::on_cpus() {
+        let at = sched::linux_of(slot);
+        if at == 0 {
+            continue;
+        }
+        let lx = lx_at(at);
+        ring(at, lx, 1);
+        ring(at, lx, 2);
         // (Its `Job` is the main thread's.)
         if lx.leader != 0 {
             if let Some(slot) = sched::slot_of(lx.leader).filter(|&s| super::jobs::at(s).limits[RLIMIT_CPU][0] != u64::MAX) {

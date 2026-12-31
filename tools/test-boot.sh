@@ -1629,7 +1629,7 @@ serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
-# As many as the memory lets jinxed have (255 at most), told at the start.
+# As many as the memory lets jinxed have (1023 at most), told at the start.
 most=$(sed -n 's/^tasks: on (\([0-9]*\) at once.*/\1/p' build/hostile.serial); most=${most:-0}
 if [ "$most" -ge 80 ] && [ "$n" -ge $((most - 1)) ] && [ "$n" -le "$most" ]; then echo "PASS [hostile] swarm fills the table ($n)"
 else echo "FAIL [hostile] swarm listed $n times, expected $most or one less"; ok=0; fi
@@ -1747,7 +1747,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
   $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /arcane/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
-  "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
+  "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 1022 (errno 11)" "program killed by signal 9" \
   "memory: big ok (1536 MiB)" "memory: 1162 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
   "threads: timer ok" "attack2: pollmem ok" \

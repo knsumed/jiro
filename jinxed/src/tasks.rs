@@ -264,7 +264,7 @@ impl Table {
 
     /// The slot holding the task with this id, if it is still there.
     pub fn find(&self, id: u32) -> Option<usize> {
-        (0..self.top).find(|&s| self.tasks[s].state != State::Free && self.tasks[s].id == id)
+        (0..self.top).find(|&s| self.tasks[s].id == id && self.tasks[s].state != State::Free)
     }
 
     /// A task that can be stopped: not jsh, not already ended.
@@ -343,6 +343,11 @@ impl Table {
     /// The CPU that runs the task in `slot`, or has still to leave it.
     pub fn cpu_of(&self, slot: usize) -> Option<usize> {
         self.on[slot].checked_sub(1).map(usize::from)
+    }
+
+    /// The tasks on a CPU now.
+    pub fn on_cpus(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.top).filter(|&s| self.on[s] != 0)
     }
 
     /// The CPUs the task in `slot` may run on, of those there are. If all it

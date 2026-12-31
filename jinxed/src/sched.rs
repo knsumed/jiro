@@ -247,6 +247,11 @@ pub fn current_slot() -> usize {
     current()
 }
 
+/// The slots of the tasks that are on a CPU now.
+pub fn on_cpus() -> impl Iterator<Item = usize> {
+    table().on_cpus()
+}
+
 /// The slot of the live task `id`.
 pub fn slot_of(id: u32) -> Option<usize> {
     table().find_live(id)
