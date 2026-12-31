@@ -4,6 +4,7 @@
 //! `netdev` asks for frames on every timer tick.
 
 pub mod alc;
+pub mod bge;
 pub mod i8255x;
 pub mod ne2k;
 pub mod pcnet;

@@ -30,6 +30,7 @@ use jinxed::x509;
 
 use crate::e1000::{self, E1000};
 use crate::nics::alc::{self, Alc};
+use crate::nics::bge::{self, Bge};
 use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip::Tulip, vmxnet3::Vmxnet3};
 use crate::pci;
 use crate::r8169::{self, R8169};
@@ -61,6 +62,7 @@ pub enum Card {
     Dec(Tulip),
     Ne2k(Ne2k),
     Atheros(Alc),
+    Broadcom(Bge),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
     /// Wi-Fi: which one and on which network, and its address.
@@ -81,6 +83,7 @@ macro_rules! driver {
             Card::Dec($c) => $do,
             Card::Ne2k($c) => $do,
             Card::Atheros($c) => $do,
+            Card::Broadcom($c) => $do,
             Card::Usb(..) => $usb,
             Card::Air(..) => $air,
         }
@@ -99,6 +102,7 @@ impl Card {
         let c = c.or_else(|| Pcnet::init(dev, frames).map(Card::Amd));
         let c = c.or_else(|| Tulip::init(dev, frames).map(Card::Dec));
         let c = c.or_else(|| alc::init(dev, frames, ram).map(Card::Atheros));
+        let c = c.or_else(|| bge::init(dev, frames, ram).map(Card::Broadcom));
         c.or_else(|| Ne2k::init(dev, frames).map(Card::Ne2k))
     }
 
@@ -122,6 +126,7 @@ impl Card {
             Card::Amd(_) => "pcnet",
             Card::Dec(_) => "tulip",
             Card::Ne2k(_) => "ne2000",
+            Card::Broadcom(_) => "bcm57xx",
             Card::Usb(_, _, name) => name,
             Card::Air(..) => wifi::driver(),
         }

@@ -4,6 +4,7 @@
 //! several cards, the one to use.
 
 pub mod alc;
+pub mod bge;
 pub mod e1000;
 pub mod i8255x;
 pub mod ne2k;
