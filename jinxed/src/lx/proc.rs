@@ -587,6 +587,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     let child = unsafe { &mut *(at as *mut Lx) };
     unsafe { core::ptr::copy_nonoverlapping(lx as *const Lx, child as *mut Lx, 1) };
     child.users = 1;
+    child.slots = [0; MAX_TASKS / 64];
     child.leader = 0;
     (child.pages, child.shown) = (0, 0);
     // Nothing waits for the child yet, and timers are not inherited.

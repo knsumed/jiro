@@ -223,6 +223,7 @@ fn spawn_under(parent: usize, name: &str, background: bool, ours: bool, load: im
             (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
             s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp, space.compat) };
+            crate::lx::moves_in(space.linux, slot);
             s.space = Some(space);
             table().set_ready(slot);
             Ok(id)
@@ -265,6 +266,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     (s.ours, s.trusted) = (false, false);
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
+    crate::lx::moves_in(space.linux, slot);
     s.space = Some(space);
     t.set_ready(slot);
     Ok((slot, id))
@@ -374,14 +376,14 @@ pub fn linux_of(slot: usize) -> u64 {
 
 /// The page tables of the Linux program whose state is at `linux`.
 pub fn root_of(linux: u64) -> Option<u64> {
-    let slot = (1..MAX_TASKS).find(|&s| linux != 0 && linux_of(s) == linux)?;
+    let slot = crate::lx::slots(linux).find(|&s| linux_of(s) == linux)?;
     slots()[slot].space.map(|s| s.root)
 }
 
 /// Each live thread (slot) of the Linux program whose state is at `linux`.
 pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
-    for slot in 1..MAX_TASKS {
-        if linux != 0 && linux_of(slot) == linux {
+    for slot in crate::lx::slots(linux) {
+        if linux_of(slot) == linux {
             f(slot);
         }
     }
@@ -405,7 +407,7 @@ pub fn group_size(group: u32) -> usize {
 /// Each live task of `group`: its slot, id and Linux state (0: none).
 pub fn each_in_group(group: u32, mut f: impl FnMut(usize, u32, u64)) {
     for slot in 1..MAX_TASKS {
-        let t = *table().get(slot);
+        let t = table().get(slot);
         if live(slot) && t.group == group {
             f(slot, t.id, linux_of(slot));
         }
@@ -421,7 +423,7 @@ pub fn is_thread(slot: usize) -> bool {
 /// state at `linux`), each with `outcome`.
 pub fn stop_siblings(linux: u64, outcome: Outcome) {
     let me = current();
-    for slot in 1..MAX_TASKS {
+    for slot in crate::lx::slots(linux) {
         let same = slots()[slot].space.is_some_and(|s| s.linux == linux);
         if slot != me && same && !matches!(table().get(slot).state, State::Free | State::Ended(_)) {
             let _ = finish(slot, outcome);
@@ -435,6 +437,7 @@ pub fn stop_siblings(linux: u64, outcome: Outcome) {
 pub fn replace_space(new: Space, name: &str) -> Space {
     let s = &mut slots()[current()];
     unsafe { arch::load_cr3(new.root) };
+    crate::lx::moves_in(new.linux, current());
     let old = s.space.replace(new).expect("exec without a space");
     (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
     gdt::set_tls(0);

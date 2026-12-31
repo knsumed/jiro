@@ -578,7 +578,8 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
                 arcane[nj] = id;
                 nj += 1;
             }
-        } else if !sched::is_thread(slot) && (if pid == -1 { at != mine } else { super::jobs::at(slot).pgid == of }) && !targets[..nt].contains(&at) {
+        } else if !sched::is_thread(slot) && (if pid == -1 { at != mine } else { super::jobs::at(slot).pgid == of }) {
+            // (One main thread each: none is there twice.)
             targets[nt] = at;
             nt += 1;
         }

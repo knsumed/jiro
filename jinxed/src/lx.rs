@@ -93,6 +93,9 @@ pub struct Lx {
     pub cwd: Path,
     /// Tasks using it: its threads.
     pub users: u32,
+    /// The slots its threads are in, or were: `sched::each_thread` looks at no
+    /// others.
+    slots: [u64; MAX_TASKS / 64],
     /// The task id of its main thread: its Linux process id.
     pub leader: u32,
     /// The jsh task it belongs to (its own processes share the memory cap).
@@ -191,6 +194,22 @@ pub fn group_pages(lx: &Lx) -> u64 {
         return lx.pages;
     }
     all().filter(|o| o.group == lx.group).map(|o| o.pages).sum()
+}
+
+/// The task in `slot` uses the program state at `at` from now on.
+pub fn moves_in(at: u64, slot: usize) {
+    if at != 0 {
+        signal::lx_at(at).slots[slot / 64] |= 1 << (slot % 64);
+    }
+}
+
+/// The slots the tasks that use the program state at `at` can be in.
+pub fn slots(at: u64) -> impl Iterator<Item = usize> {
+    // (A copy: it may end meanwhile.)
+    let all = if at == 0 { [0; MAX_TASKS / 64] } else { signal::lx_at(at).slots };
+    all.into_iter().enumerate().flat_map(|(i, bits)| {
+        core::iter::successors(Some(bits), |b| Some(b & b.wrapping_sub(1))).take_while(|&b| b != 0).map(move |b| 64 * i + b.trailing_zeros() as usize)
+    })
 }
 
 /// A task using the program state at `at` ended: true if it was the last.
