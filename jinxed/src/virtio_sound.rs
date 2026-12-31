@@ -86,6 +86,38 @@ pub fn slots(size: u16, most: usize) -> usize {
     (size as usize / 3).min(most)
 }
 
+/// How fast sound is given. A device that cannot play may give it back at
+/// once: until it can again, it gets as much as the clock would play.
+#[derive(Default)]
+pub struct Pace {
+    fails: bool,
+    /// The frames the clock has played since.
+    due: usize,
+}
+
+impl Pace {
+    /// A message came back with `status`.
+    pub fn back(&mut self, status: u32) {
+        self.fails = status != OK;
+    }
+
+    /// `frames` more have passed.
+    pub fn pass(&mut self, frames: usize) {
+        self.due = (self.due + frames).min(2 * FRAMES);
+    }
+
+    /// Whether another message may be given now.
+    pub fn more(&mut self) -> bool {
+        if self.fails && self.due < FRAMES {
+            return false;
+        }
+        if self.fails {
+            self.due -= FRAMES;
+        }
+        true
+    }
+}
+
 /// The bytes of sound in a message that came back with `len` bytes written
 /// and `status`: whole frames.
 pub fn heard(len: u32, status: u32) -> usize {

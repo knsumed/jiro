@@ -160,6 +160,9 @@ impl Disk {
         hosts(frames, ram, |host| {
             let (targets, units) = host.targets();
             let before = n;
+            // Those on a parallel bus reset it after an error, and go on:
+            // one bad disk hides no other. (Two may take a minute.)
+            let mut errors = if matches!(host, Host::Siop(_) | Host::Esp(_)) { 1 } else { 0 };
             for target in 0..targets {
                 // A MegaRAID shows its arrays, and the disks themselves only
                 // when there is no array.
@@ -170,6 +173,10 @@ impl Disk {
                 match host.command(target, 0, &jinxed::usb::msc::INQUIRY, jinxed::usb::msc::INQUIRY_LEN as u32, false) {
                     Ok((None, _)) => continue,
                     Ok(_) => {}
+                    Err(_) if errors > 0 => {
+                        errors -= 1;
+                        continue;
+                    }
                     // It stopped answering.
                     Err(_) => return,
                 }

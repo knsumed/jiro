@@ -362,17 +362,21 @@ impl<R: Regs, M: Regs> Bus for Esp<R, M> {
                 Some((end, way)) => self.dma_over(status, end, way)?,
                 None => 0,
             };
+            // What the disk wants now.
+            let phase = status & PHASE;
             match doing {
                 Doing::Selecting => match (step, rest) {
                     // The disk took the message and the command.
                     (3 | 4, 0) => {}
+                    // It had enough before the command's end.
+                    (3, _) if phase == STATUS_IN => {}
                     // It wants no message; or did not take the command yet.
                     (0, _) => self.go(CLEAR_ATN),
                     (2, _) => {}
                     _ => return Err(Astray),
                 },
                 Doing::Data => data.left(rest)?,
-                Doing::Telling if rest == 0 => {}
+                Doing::Telling if rest == 0 || phase == STATUS_IN => {}
                 Doing::Hearing if happened & DONE != 0 && self.waiting() > 0 => {
                     match messages.heard(r.r8(FIFO), &mut data) {
                         Some(Said::Fine) => {}
@@ -399,9 +403,8 @@ impl<R: Regs, M: Regs> Bus for Esp<R, M> {
                 }
                 _ => return Err(Astray),
             }
-            // What the disk wants now.
-            let phase = status & PHASE;
-            if phase != DATA_IN && phase != STATUS_IN {
+            // What a disk left of a write would come before its status.
+            if phase != DATA_IN {
                 self.go(FLUSH);
             }
             doing = match phase {

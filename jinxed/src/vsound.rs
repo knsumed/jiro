@@ -10,7 +10,7 @@ use jinxed::mixer::OUT_RATE;
 use jinxed::nic::virtq::{NEXT, WRITE};
 use jinxed::storage::virtio::{modern, COMMON_LEN, DRIVER_OK};
 use jinxed::usb::audio::Resample;
-use jinxed::virtio_sound::{self as wire, heard, slots, stream, Request, Stream, BYTES, FRAMES, INFO, OK, STREAMS};
+use jinxed::virtio_sound::{self as wire, heard, slots, stream, Pace, Request, Stream, BYTES, FRAMES, INFO, OK, STREAMS};
 
 use crate::gpu::{negotiate, Queue, READY, STATUS};
 use crate::pci;
@@ -24,9 +24,6 @@ const WAIT_US: u32 = 1_000_000;
 /// the device says of it.
 const SLOTS: usize = 5;
 const MIC_SLOTS: usize = 16;
-/// So many messages the device could not play, one after the other (it may
-/// give them back at once): it is used no more. Half a second of sound.
-const BAD: usize = 50;
 const SLOT: u64 = 2048;
 const HEAD: u64 = 1920;
 const SAID: u64 = 1928;
@@ -56,8 +53,7 @@ pub struct Card {
     asked: u16,
     /// One was refused, and none is made any more.
     refused: bool,
-    /// Messages that were not played, since the last that was.
-    bad: usize,
+    pace: Pace,
     out: Way,
     /// What the resampling left over of the last 10 ms, and how much.
     left: [i16; 2 * FRAMES],
@@ -144,7 +140,7 @@ impl Card {
             Some(s) => Way::new(s, record, MIC_SLOTS, frames),
             None => None,
         };
-        let mut card = Card { control, page, asked: 0, refused: false, bad: 0, out, left: [0; 2 * FRAMES], n_left: 0, mic, listens: false };
+        let mut card = Card { control, page, asked: 0, refused: false, pace: Pace::default(), out, left: [0; 2 * FRAMES], n_left: 0, mic, listens: false };
         for r in card.out.is.ready(card.out.slots as u32) {
             card.ask(r);
         }
@@ -181,11 +177,6 @@ impl Card {
         self.asked == 0
     }
 
-    /// It does not play what it is given.
-    pub fn broken(&self) -> bool {
-        self.bad >= BAD
-    }
-
     pub fn hears(&self) -> bool {
         self.mic.is_some()
     }
@@ -197,12 +188,15 @@ impl Card {
         // jinxed here.
         for _ in 0..SLOTS {
             let Some((slot, _)) = self.out.back() else { break };
-            let played = self.out.mem.r32(slot as u64 * SLOT + SAID) == OK;
-            self.bad = if played { 0 } else { self.bad + 1 };
+            self.pace.back(self.out.mem.r32(slot as u64 * SLOT + SAID));
         }
+        self.pace.pass(OUT_RATE / crate::arch::pit::HZ as usize);
         for slot in 0..self.out.slots {
             if self.out.busy[slot] {
                 continue;
+            }
+            if !self.pace.more() {
+                break;
             }
             let to = self.out.sound(slot);
             let mut n = core::mem::take(&mut self.n_left);

@@ -252,11 +252,6 @@ pub fn tick() {
         Some(Card::Virtio(c)) => c.tick(own),
         None => {}
     }
-    // Programs go on as fast as the clock, not as such a card.
-    if matches!(card(), Some(Card::Virtio(c)) if c.broken()) {
-        // SAFETY: as in `woken`; its memory stays the device's.
-        unsafe { *addr_of_mut!(CARD) = None };
-    }
     // Nothing hears the programs, but they go on, as fast as the clock.
     const TICK: usize = 2 * OUT_RATE / crate::arch::pit::HZ as usize;
     if first.is_none() {

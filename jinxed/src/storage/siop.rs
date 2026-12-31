@@ -53,8 +53,6 @@ pub struct Chip {
     pub targets: u16,
     /// Its clock, of 40 or 80 MHz, divided for the bus.
     divide: u8,
-    /// Its buffer (FIFO) for what goes to the bus is larger than 128 bytes.
-    long: bool,
 }
 
 impl Chip {
@@ -62,21 +60,19 @@ impl Chip {
         if vendor != VENDOR {
             return None;
         }
-        let (targets, divide, long) = match device {
+        let (targets, divide) = match device {
             // 810, 815, 810AP.
-            0x01 | 0x04 | 0x05 => (8, 3, false),
-            // 820; 825 and 825A.
-            0x02 => (16, 3, false),
-            0x03 => (16, 3, revision >= 0x10),
-            0x06 => (8, 5, false), // 860
+            0x01 | 0x04 | 0x05 => (8, 3),
+            0x02 | 0x03 => (16, 3), // 820; 825 and 825A
+            0x06 => (8, 5), // 860
             // 875, which had 80 MHz before it had a multiplier; 875J.
-            0x0F if revision < 2 => (16, 5, true),
-            0x0F | 0x8F => (16, 3, true),
+            0x0F if revision < 2 => (16, 5),
+            0x0F | 0x8F => (16, 3),
             // 896, 895, 885, 895A.
-            0x0B | 0x0C | 0x0D | 0x12 => (16, 3, true),
+            0x0B | 0x0C | 0x0D | 0x12 => (16, 3),
             _ => return None,
         };
-        Some(Chip { targets, divide, long })
+        Some(Chip { targets, divide })
     }
 }
 
@@ -92,7 +88,6 @@ const SSTAT0: u64 = 0x0D;
 const ISTAT: u64 = 0x14;
 const CTEST3: u64 = 0x1B;
 const DFIFO: u64 = 0x20;
-const CTEST5: u64 = 0x22;
 const DBC: u64 = 0x24;
 const DSP: u64 = 0x2C;
 const DSPS: u64 = 0x30;
@@ -112,6 +107,9 @@ const RESET_CHIP: u8 = 0x40;
 const RESET_BUS: u8 = 0x08;
 const SCRIPT_SAID: u8 = 0x04;
 const CLEAR_FIFO: u8 = 0x04;
+/// STEST3: the lines are driven high too; drops what waits at the bus.
+const DRIVE_HIGH: u8 = 0x80;
+const CLEAR_BUS_FIFO: u8 = 0x02;
 /// ISTAT: the bus, or the program, has something to say.
 const BUS_SAID: u8 = 0x02;
 const DMA_SAID: u8 = 0x01;
@@ -119,6 +117,11 @@ const DMA_SAID: u8 = 0x01;
 /// answered to be selected.
 const MISMATCH: u16 = 0x80;
 const NOBODY: u16 = 0x0400;
+/// What makes the controller say something: all but "done", "selected" and
+/// "reselected", and nobody answered; of the program, all. The others are
+/// noted in the same registers all the same, and are there with the next.
+const BUS_NEWS: u16 = 0x048F;
+const DMA_NEWS: u8 = 0x7D;
 
 /// How long the controller may take to stop its program, and to empty its
 /// buffer, in µs.
@@ -285,12 +288,12 @@ impl<R: Regs> spi::Bus for Siop<R> {
         r.w8(SCNTL1, 0);
         r.w8(SCNTL3, self.chip.divide);
         r.w8(SXFER, 0); // asynchronous
-        r.w8(DIEN, 0x7D);
-        r.w8(SIEN0, 0x8F); // all but "done", "selected" and "reselected"
-        r.w8(SIEN1, 0x04); // nobody answered
+        r.w8(DIEN, DMA_NEWS);
+        r.w8(SIEN0, BUS_NEWS as u8);
+        r.w8(SIEN1, (BUS_NEWS >> 8) as u8);
         r.w8(STEST1, 0);
         r.w8(STEST2, 0);
-        r.w8(STEST3, 0x80); // drives the lines high too
+        r.w8(STEST3, DRIVE_HIGH);
         r.w8(STIME0, 0x0B); // 100 ms for a disk to answer
         r.w8(SCID, 0x40 | ID as u8); // may be selected again by a disk
         r.w8(RESPID0, 1 << ID);
@@ -346,10 +349,11 @@ impl<R: Regs> spi::Bus for Siop<R> {
             if !said || left == 0 || bus == u16::MAX {
                 return Err(Astray);
             }
+            (bus, dma) = (bus & BUS_NEWS, dma & DMA_NEWS);
             if bus & NOBODY != 0 {
                 return Ok(None);
             }
-            if bus == MISMATCH {
+            if bus == MISMATCH && dma == 0 {
                 // The disk went on to something else in the middle of a move.
                 let moving = r.r32(DSP) == self.at + 8 * (DATA as u32 + 1);
                 if moving && data.now < data.len {
@@ -363,7 +367,7 @@ impl<R: Regs> spi::Bus for Siop<R> {
                 self.go(PHASES);
                 continue;
             }
-            if bus != 0 || dma & 0x7F != SCRIPT_SAID {
+            if bus != 0 || dma != SCRIPT_SAID {
                 return Err(Astray);
             }
             let next = match r.r32(DSPS) {
@@ -441,13 +445,9 @@ impl<R: Regs> Siop<R> {
         let r = &self.regs;
         let mut rest = r.r32(DBC) & 0xFF_FFFF;
         if write {
-            // Those read from memory that wait in the controller.
-            let fifo = r.r8(DFIFO) as u32;
-            rest += if self.chip.long {
-                (fifo | (r.r8(CTEST5) as u32 & 3) << 8).wrapping_sub(rest) & 0x3FF
-            } else {
-                fifo.wrapping_sub(rest) & 0x7F
-            };
+            // Those read from memory that wait in the controller. (The larger
+            // buffer some have is off, as they start: 7 bits count it.)
+            rest += (r.r8(DFIFO) as u32).wrapping_sub(rest) & 0x7F;
             rest += (r.r8(SSTAT0) & 0x60).count_ones();
         }
         rest
@@ -456,6 +456,7 @@ impl<R: Regs> Siop<R> {
     /// Drops what waits in the controller for a move that is over.
     fn empty(&self) {
         let r = &self.regs;
+        r.w8(STEST3, DRIVE_HIGH | CLEAR_BUS_FIFO);
         r.w8(CTEST3, r.r8(CTEST3) | CLEAR_FIFO);
         if !r.until(FIFO_US, || r.r8(CTEST3) & CLEAR_FIFO == 0) {
             r.w8(CTEST3, r.r8(CTEST3) & !CLEAR_FIFO);
